@@ -6,7 +6,7 @@ const subtle = globalThis.crypto.subtle, encoder = new TextEncoder(), decoder = 
 export const EXTENSION_ID = 'oekjjadnainlmdbgbdjokegaikafafke';
 export const MAX_MESSAGE = 512 * 1024; // the helper's frame limit
 export const GRANTS = Object.freeze(['online', 'copy']);
-const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1';
+const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1', PROTOCOL = 2; // 2: every edit carries who wrote it (authorship.mjs)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 unambiguous symbols: 16 of them carry 80 bits
 const ROOM = /^[A-Za-z0-9_-]{22}$/, IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 // Participant message type -> the action the owner must allow. Unknown types end the connection.
@@ -177,6 +177,7 @@ export class OwnerRoom {
     if (entry.state === 'joining') {
       const name = message.t === 'join' && validUsername(message.name);
       if (!name) throw Error('Invalid join');
+      if (message.protocol !== PROTOCOL) { await this.#send(peer, entry, { t: 'refused', reason: 'Update the extension on both computers to share this project' }); throw Error('Other protocol'); }
       // Stage 4: checkJoin verifies a signed identity against the signed member list; a listed member resumes on any coordinator.
       const verdict = this.checkJoin ? await this.checkJoin({ name, id: message.id, proof: message.proof, roomId: this.roomId, binding: entry.binding, retired: entry.retired }) : null;
       if (verdict?.refuse) { await this.#send(peer, entry, { t: 'refused', code: verdict.code === 'resume' ? 'resume' : undefined, reason: String(verdict.refuse) }); throw Error('Refused member'); }
@@ -190,7 +191,7 @@ export class OwnerRoom {
       const resume = base64url(random(16)), grant = verdict?.grant ?? (valid ? this.#resume.get(name).grant : 'online'); this.#resume.set(name, { token: resume, grant });
       Object.assign(entry, { state: 'joined', name, grant, id: verdict?.grant ? message.id : null });
       this.transport.admit(peer);
-      await this.#send(peer, entry, { t: 'welcome', grant: entry.grant, participants: this.participants.map(p => p.name), resume });
+      await this.#send(peer, entry, { t: 'welcome', protocol: PROTOCOL, grant: entry.grant, participants: this.participants.map(p => p.name), resume });
       this.onJoin(peer, name);
       return;
     }
@@ -230,13 +231,14 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
       state = 'welcome';
       // Stage 4: the identity signs this connection's own key exchange, so a captured proof cannot open another connection.
       const proof = identity ? { id: identity.key, proof: await identity.sign(joinBinding(roomId, bytes.slice(1, 1 + POINT), bytes.slice(1 + POINT), name)) } : {};
-      send(await channel.seal({ t: 'join', name, ...(resume ? { resume } : {}), ...proof }));
+      send(await channel.seal({ t: 'join', protocol: PROTOCOL, name, ...(resume ? { resume } : {}), ...proof }));
       return;
     }
     if (state !== 'welcome' && state !== 'joined') return;
     const message = await channel.open(bytes); // the owner's reply also proves it knows the passcode
     if (state === 'welcome') {
       if (message.t === 'refused') { const reason = String(message.reason ?? 'The owner refused this join'); end(reason, Object.assign(Error(reason), { code: message.code === 'resume' ? 'resume' : 'refused' })); return; }
+      if (message.t === 'welcome' && message.protocol !== PROTOCOL) { const reason = 'Update the extension on both computers to share this project'; end(reason, Object.assign(Error(reason), { code: 'refused' })); return; }
       if (message.t !== 'welcome' || !GRANTS.includes(message.grant)) throw Error('Malformed welcome');
       state = 'joined'; grant = message.grant;
       settle.resolve({ grant, participants: Array.isArray(message.participants) ? message.participants.map(String) : [], resume: ROOM.test(message.resume) ? message.resume : null });

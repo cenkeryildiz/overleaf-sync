@@ -12,6 +12,7 @@ import { OwnerSync } from './lan-sync.mjs';
 import { handleSnapshotRequest, streamFiles, SnapshotReceiver, ProjectTree, within, rekey } from './lan-transfer.mjs';
 import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
+import { validSource, portable } from './authorship.mjs';
 
 const LOCAL = 'owner';
 // network: true binds this computer's private LAN address (the helper refuses public ones); tests keep the loopback default.
@@ -67,6 +68,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view' };
  *           persist(path, text), apply(op, by) }   persist runs after every committed entry (the editor mirrors it when open);
  *           apply performs one checked file-tree change (put ops carry `bytes`) on the owner's project and editor, or throws.
  * permission(info) is the owner-permission hook (see report): info = {peer, name, action:'view'|'edit', message}; return false to deny.
+ * onEntry(path, {v, id, by, src, ops, own}) reports every committed entry, before persist (AG-07 history).
  * Events: onRemote(path, {op, v, by}), onCursor({name, path, row, column}), onPeers(names[]), onLost().
  */
 /**
@@ -75,7 +77,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view' };
  * `checkJoin` admits members by signed identity (lan-room.mjs); `onMember(peer, m, name)` receives membership documents;
  * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill).
  */
-export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, network = false, secrets,
+export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, secrets,
   client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false }) {
   const OWNER_CID = client.cid, NAME = client.name;
   const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set();
@@ -86,6 +88,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
   const queue = task => { const run = fsTail.then(task); fsTail = run.catch(() => {}); return run; }; // one structural change at a time
   const names = () => room.participants.map(p => p.name);
   const local = (path, m) => {
+    if (Array.isArray(m.ops)) onEntry(path, { v: m.v, id: m.id, by: m.t === 'ack' ? NAME : m.by, src: m.src, ops: m.ops, own: m.t === 'ack' });
     if (m.t === 'remote') { onRemote(path, { op: m.ops, v: m.v - 1, by: m.by, id: m.id }); source.persist?.(path, syncs.get(path).text); }
     else if (m.t === 'ack' || m.t === 'refused') { const key = `${path}\0${m.id}`, w = waiting.get(key); if (w) { waiting.delete(key); m.t === 'ack' ? w.resolve(m.v - 1) : w.reject(Error(`The edit was refused (${m.reason})`)); } }
   };
@@ -96,10 +99,10 @@ export async function startHost({ helper, source, permission = () => true, onRem
   const sync = path => {
     let entry = syncs.get(path);
     if (!entry) {
-      const seeded = Object.hasOwn(seed, path) ? seed[path] : null, current = seeded ? { text: seeded.text, version: seeded.version } : source.text(path); // null: not a text file of this project
+      const seeded = Object.hasOwn(seed, path) ? seed[path] : null, current = seeded ? { text: seeded.text, version: seeded.version, spans: seeded.spans } : source.text(path); // null: not a text file of this project
       if (!current) return null;
       const ref = { path };
-      entry = new OwnerSync({ room: hub(ref), ot, text: current.text, version: current.version, log: seeded?.log ?? [], headId: seeded?.headId ?? null }); entry.ref = ref;
+      entry = new OwnerSync({ room: hub(ref), ot, text: current.text, version: current.version, log: seeded?.log ?? [], headId: seeded?.headId ?? null, spans: current.spans ?? null }); entry.ref = ref;
       entry.fillable = fillable;
       syncs.set(path, entry);
     }
@@ -108,11 +111,12 @@ export async function startHost({ helper, source, permission = () => true, onRem
   /** Checks, applies (owner first: the host is the authority) and broadcasts one file-tree change. Resolves with source.apply's result. */
   const change = (op, by, bytes, ref = null) => queue(async () => {
     if (stopped) throw Error('Sharing stopped');
-    const checked = tree.check(op?.kind === 'put' ? { ...op, size: bytes?.length } : op);
+    const checked = tree.check(op?.kind === 'put' ? { ...op, size: bytes?.length } : op), src = validSource(op.src) ? op.src : op.src === undefined ? 'd' : null;
+    if (src === null) throw Error('Update the extension');
     if (checked.kind === 'put' && !(bytes instanceof Uint8Array)) throw Error('The upload was incomplete or damaged');
     let done; if (checked.from) moving = { from: checked.from, done: new Promise(resolve => { done = resolve; }) };
     try {
-      const result = await source.apply?.(checked.kind === 'put' ? { ...checked, bytes } : checked, by);
+      const result = await source.apply?.(checked.kind === 'put' ? { ...checked, bytes } : checked, by, src);
       const seq = ++fsSeq;
       for (const [from, to] of tree.apply(checked)) {
         if (to === null) removed.add(from); else { removed.delete(to); aliases.delete(to); aliases.set(from, to); }
@@ -131,7 +135,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
       }
       let xfer = null;
       if (checked.kind === 'put') ({ xfer } = await streamFiles(m => room.broadcast({ t: 'fs', k: 'blob', m }), { files: [{ path: checked.path, bytes }] }));
-      await room.broadcast({ t: 'fs', k: 'change', seq, by, ref, op: checked, xfer });
+      await room.broadcast({ t: 'fs', k: 'change', seq, by, src, ref, op: checked, xfer });
       return result;
     } finally { if (done) { moving = null; done(); } }
   });
@@ -182,7 +186,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     if (m.k === 'join') {
       if (!entry) return room.sendTo(peer, { t: 'refused', reason: 'no_such_file', path: m.path });
       if (entry.text.length > entry.limits.snapshotBytes / 2) return room.sendTo(peer, { t: 'refused', reason: 'too_large', path: m.path });
-      return room.sendTo(peer, { t: 'doc', path: m.path, v: entry.version, text: entry.text, at: entry.headId });
+      return room.sendTo(peer, { t: 'doc', path: m.path, v: entry.version, text: entry.text, at: entry.headId, spans: portable(entry.spans) });
     }
     if (!entry) throw Error('Unknown file');
     entry.handle(peer, m, name);
@@ -222,13 +226,14 @@ export async function startHost({ helper, source, permission = () => true, onRem
     /** An owner file-tree change ({kind, ...}; put carries `bytes`): checked, applied through source.apply, then sent to everyone. */
     fs: op => { const { bytes, ...rest } = op ?? {}; return change(rest, NAME, bytes); },
     join(path) { const entry = sync(path); return entry && { text: entry.text, v: entry.version }; },
+    get name() { return NAME; },
     /** An owner edit {op, v} from the native editor; resolves with the version the editor must report as applied. */
     edit(path, update) {
       path = current(path); if (removed.has(path) && !syncs.has(path)) return Promise.reject(Error('The file was deleted'));
       const entry = sync(path), n = (counters.get(path) ?? 0) + 1; counters.set(path, n);
       if (!entry) return Promise.reject(Error('Unknown file'));
       const key = `${path}\0${OWNER_CID}.${n}`, done = new Promise((resolve, reject) => waiting.set(key, { resolve, reject }));
-      try { entry.handle(LOCAL, { t: 'update', k: 'op', cid: OWNER_CID, n, base: update.v, ops: update.op }, NAME); } catch (error) { waiting.delete(key); return Promise.reject(error); }
+      try { entry.handle(LOCAL, { t: 'update', k: 'op', cid: OWNER_CID, n, base: update.v, src: update.src ?? 'd', ops: update.op }, NAME); } catch (error) { waiting.delete(key); return Promise.reject(error); }
       return done;
     },
     /** Every shared document's current text, version and log (the handover seed of the next coordinator). */

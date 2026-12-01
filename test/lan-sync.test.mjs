@@ -169,7 +169,7 @@ test('unknown base: a participant ahead of a restored owner is told to take a sn
 
 test('owner rejects replayed, tampered, hijacked, skipped, oversized and out-of-range ops', async () => {
   const w = world({ text: 'abc', limits: { logEntries: 2 } }), a = await w.connect('Ada'), b = await w.connect('Grace'); await live(a, b);
-  const cid = a.sync.cid, msg = (n, base, ops) => ({ t: 'update', k: 'op', cid, n, base, ops });
+  const cid = a.sync.cid, msg = (n, base, ops) => ({ t: 'update', k: 'op', cid, n, base, src: 'd', ops });
   const first = msg(1, 0, ins(0, 'X'));
   w.owner.handle(a.peer, first, 'Ada'); assert.equal(w.owner.version, 1);
   w.owner.handle(a.peer, first, 'Ada'); assert.equal(w.owner.version, 1);                                                     // duplicate: acknowledged, not applied twice
@@ -190,7 +190,7 @@ test('owner rejects replayed, tampered, hijacked, skipped, oversized and out-of-
 
 test('through the real channel a tampering participant is dropped while others keep editing', async () => {
   const w = world({ text: 'abc' }), a = await w.connect('Ada'), b = await w.connect('Grace'); await live(a, b);
-  await a.session.send({ t: 'update', k: 'op', cid: 'f'.repeat(32), n: 1, base: 0, ops: ins(0, 'X') }); await a.session.send({ t: 'update', k: 'op', cid: 'f'.repeat(32), n: 1, base: 0, ops: ins(0, 'Y') });
+  await a.session.send({ t: 'update', k: 'op', cid: 'f'.repeat(32), n: 1, base: 0, src: 'd', ops: ins(0, 'X') }); await a.session.send({ t: 'update', k: 'op', cid: 'f'.repeat(32), n: 1, base: 0, src: 'd', ops: ins(0, 'Y') });
   await until(() => a.sync.state === 'locked' || w.room.participants.length === 1);
   b.sync.edit(ins(3, '!')); await until(() => w.owner.text.includes('!')); assert.equal(w.room.participants.length, 1);
 });

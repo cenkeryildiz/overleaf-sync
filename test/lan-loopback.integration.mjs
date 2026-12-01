@@ -120,7 +120,7 @@ test('forged, replayed, stale, skipped, oversized and malformed frames and reque
     const adaFrame = Buffer.from((await ada.call('frames')).sent.at(-1), 'base64'), seenFor = name => owner.seen.filter(s => s.name === name).length;
     const sentFrame = async eve => Buffer.from((await eve.call('frames')).sent.at(-1), 'base64');
     const raw = frame => ({ data: Buffer.from(frame).toString('base64') });
-    const op = (eve, v, extra = {}) => ({ message: { t: 'update', k: 'op', cid: v.cid, n: 1, base: v.version, ops: [{ p: 0, i: 'x' }], ...extra } });
+    const op = (eve, v, extra = {}) => ({ message: { t: 'update', k: 'op', cid: v.cid, n: 1, base: v.version, src: 'd', ops: [{ p: 0, i: 'x' }], ...extra } });
     const attacks = {
       'replayed frame': { prepare: eve => eve.call('edit', { ops: [{ p: 0, i: 'e' }] }), hit: async eve => eve.call('rawSend', raw(await sentFrame(eve))) },
       'frame from another session': { hit: eve => eve.call('rawSend', raw(adaFrame)) },

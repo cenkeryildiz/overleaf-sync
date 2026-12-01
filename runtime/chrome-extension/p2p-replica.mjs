@@ -3,12 +3,13 @@
 // whoever coordinates next starts from the same numbering, text and recent log (lan-host.mjs `seed`). Fed by joinSession's
 // onTap; it only reads messages and sends its own 'join' requests and handover catch-up ('fill'). Memory only.
 import { ot } from './lan-ot.mjs';
+import { validKey, applyOps, checked, whole } from './authorship.mjs';
 export const LIMITS = Object.freeze({ entries: 2000, bytes: 2 * 1024 * 1024, docs: 1000, wait: 5_000 });
 const isInt = n => Number.isSafeInteger(n) && n >= 0, size = v => JSON.stringify(v).length;
 const within = (path, root) => path === root || path.startsWith(root + '/');
 
 export class Replica {
-  docs = new Map(); // path -> { text, v, at, log: [{v,id,by,ops,len}], bytes }
+  docs = new Map(); // path -> { text, v, at, spans, log: [{v,id,by,src,ops,len}], bytes }
   #session = null; #waits = new Map();
   constructor({ name, limits = {} }) { Object.assign(this, { name, limits: { ...LIMITS, ...limits } }); }
   /** Ask the coordinator on `session` for every shared text file; their replies (re)start the documents. */
@@ -20,7 +21,7 @@ export class Replica {
   tap(m, session) {
     if (!m || typeof m.path !== 'string' && m.t !== 'fs') return;
     if (m.t === 'doc') return this.#doc(m, session);
-    if (m.t === 'remote' || (m.t === 'ack' && Array.isArray(m.ops))) return this.#entry(m.path, { v: m.v, id: m.id, by: m.t === 'ack' ? this.name : m.by, ops: m.ops, len: m.len }, session);
+    if (m.t === 'remote' || (m.t === 'ack' && Array.isArray(m.ops))) return this.#entry(m.path, { v: m.v, id: m.id, by: m.t === 'ack' ? this.name : m.by, src: m.src, ops: m.ops, len: m.len }, session);
     if (m.t === 'sync' && Array.isArray(m.entries)) { for (const e of m.entries) if (Array.isArray(e?.ops)) this.#entry(m.path, e, session); return; }
     if (m.t === 'filled' || (m.t === 'refused' && String(m.reason).startsWith('fill'))) { this.#waits.get(`fill\0${m.path}`)?.(m); return; }
     if (m.t === 'fs' && m.k === 'change' && m.op && typeof m.op === 'object') this.#tree(m.op, session);
@@ -32,16 +33,16 @@ export class Replica {
     if (session !== this.#session) return;
     if (d && d.v === m.v && d.at === at && d.text === m.text) return; // the same history: keep the log
     if (this.docs.size >= this.limits.docs && !d) return;
-    this.docs.set(m.path, { text: m.text, v: m.v, at, base: at, log: [], bytes: 0 }); // base: the id at the version before the log
+    this.docs.set(m.path, { text: m.text, v: m.v, at, base: at, spans: checked(m.spans, m.text.length) ?? whole(m.text.length), log: [], bytes: 0 }); // base: the id at the version before the log
   }
   #entry(path, e, session) {
     if (session !== this.#session) return;
     const d = this.docs.get(path);
     if (!d || !isInt(e?.v) || e.v <= d.v || typeof e.id !== 'string') return;
     try {
-      if (e.v !== d.v + 1) throw Error('gap');
-      const text = ot.apply(d.text, e.ops), entry = { v: e.v, id: e.id, by: String(e.by ?? ''), ops: e.ops, len: text.length };
-      Object.assign(d, { text, v: e.v, at: e.id }); d.log.push(entry); d.bytes += size(entry);
+      if (e.v !== d.v + 1 || !validKey(e.src)) throw Error('gap');
+      const text = ot.apply(d.text, e.ops), entry = { v: e.v, id: e.id, by: String(e.by ?? ''), src: e.src, ops: e.ops, len: text.length };
+      Object.assign(d, { text, v: e.v, at: e.id, spans: applyOps(d.spans, e.ops, e.src) }); d.log.push(entry); d.bytes += size(entry);
       while (d.log.length > this.limits.entries || d.bytes > this.limits.bytes) { const old = d.log.shift(); d.bytes -= size(old); d.base = old.id; }
     } catch { this.docs.delete(path); session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); }
   }
@@ -55,7 +56,7 @@ export class Replica {
     return new Promise(resolve => { const clock = setTimeout(() => { this.#waits.delete(key); resolve(null); }, this.limits.wait); this.#waits.set(key, value => { clearTimeout(clock); this.#waits.delete(key); resolve(value); }); });
   }
   /** What a successor coordinator starts from: per document text, version, log tail and the id of its last entry. */
-  seed() { return Object.fromEntries([...this.docs].map(([path, d]) => [path, { text: d.text, version: d.v, log: d.log.map(e => ({ ...e })), headId: d.at }])); }
+  seed() { return Object.fromEntries([...this.docs].map(([path, d]) => [path, { text: d.text, version: d.v, log: d.log.map(e => ({ ...e })), headId: d.at, spans: d.spans }])); }
   heads() { return Object.fromEntries([...this.docs].map(([path, d]) => [path, { v: d.v, at: d.at }])); }
 
   /**

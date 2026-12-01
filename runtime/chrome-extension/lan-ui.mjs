@@ -99,7 +99,7 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   const gone = () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); panel.remove(); events.onStopped?.(); };
   try {
     host = await startHost({
-      helper, source, onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onLost: gone,
+      helper, source, onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onEntry: (...a) => events.onEntry?.(...a), onLost: gone,
       onPeers: names => { render(names); events.onPeers?.(names); }, onPool: info => events.onPool?.(info),
       permission: info => events.permission?.(info) !== false,
       network: !globalThis.LATEX_LAN_LOOPBACK, // the loopback browser fixture sets this; real use shares on the local network
@@ -144,7 +144,7 @@ export function joinForm(hash, events) {
           screen.remove(); resolve(joined); return;
         }
         const shared = await joinSession({ link: link.value.trim(), passcode, username: name.value, onRemote: (...a) => events.onRemote?.(...a),
-          onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g), onPresence: n => events.onPeers?.(n), onEnd: reason => { events.onEnd?.(reason); },
+          onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onEntry: (...a) => events.onEntry?.(...a), onGrant: g => events.onGrant?.(g), onPresence: n => events.onPeers?.(n), onEnd: reason => { events.onEnd?.(reason); },
           onLost: (...a) => events.onLost?.(...a), onResumed: c => events.onResumed?.(c), onGroup: m => events.onGroup?.(m), WebSocketImpl: viaHelper ? helperSocket() : globalThis.WebSocket });
         const template = await (await fetch('/extension/native-template.json')).json();
         const { api, project, docIds } = await memoryProjects(shared, template);

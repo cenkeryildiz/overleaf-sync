@@ -4,12 +4,13 @@
 // (server wins ties). Production wiring supplies the editor's own sharejs-text-ot; this repo contains no importable transform.
 //
 // Protocol (participant -> owner use the existing 'update'/'snapshot' types; owner -> participant types are unrestricted):
-//   {t:'update',k:'op',cid,n,base,ops}   one op at a time; id = cid.n; the owner transforms it against the log after `base`
+//   {t:'update',k:'op',cid,n,base,src,ops}   src: who wrote it (authorship.mjs), required; one op at a time; id = cid.n; the owner transforms it against the log after `base`
 //   {t:'update',k:'sync',cid,base}       rejoin: owner replies {t:'sync',entries,done,head} with every log entry after `base`
 //   {t:'snapshot'}                       owner replies {t:'snapshot',v,text}; adopting one is always an explicit step
 //   owner: {t:'ack',id,v,len} | {t:'remote',v,id,by,ops,len} | {t:'refused',reason,id?} (a refused sync adds hi: the sender's last applied n)
 // A rejoining participant replays the missed entries exactly like live ones (own entries acknowledge its pending head, others
 // transform its pending ops), then resumes sending, so no owner-side chain transform is needed and a replayed id never applies twice.
+import { validSource, validKey, applyOps, checked, whole } from './authorship.mjs';
 export const LIMITS = Object.freeze({ pendingOps: 200, pendingBytes: 256 * 1024, opBytes: 128 * 1024, logEntries: 5000, logBytes: 4 * 1024 * 1024, pageBytes: 200 * 1024, snapshotBytes: 300 * 1024 });
 const CID = /^[0-9a-f]{32}$/;
 const size = value => JSON.stringify(value).length;
@@ -18,14 +19,15 @@ const noop = () => {};
 
 export class OwnerSync {
   #log = []; #head = null; #bytes = 0; #index = new Map(); #clients = new Map(); #owner = 0; #ops = false; // #ops: an op of this coordinator's own epoch was committed
-  constructor({ room, ot, text = '', version = 0, limits = {}, log = [], headId = null }) {
+  constructor({ room, ot, text = '', version = 0, limits = {}, log = [], headId = null, spans = null }) {
     Object.assign(this, { room, ot, text, version, limits: { ...LIMITS, ...limits } });
+    this.spans = checked(spans, text.length) ?? whole(text.length, spans === null ? 'b' : 'u');
     this.#head = headId; // id of the entry at `version` when the seed carries no log (a room reopened from a saved copy)
     // Stage 4 handover: a successor coordinator continues the previous coordinator's numbering and log (p2p-replica.mjs).
     // Seeded ids acknowledge a resubmission without applying it again; their original submission is unknown, so it is not compared.
     for (const e of log) {
       if (!isInt(e?.v) || typeof e.id !== 'string' || !Array.isArray(e.ops)) throw Error('Malformed seed');
-      const entry = { v: e.v, id: e.id, by: String(e.by ?? ''), ops: e.ops, len: e.len };
+      const entry = { v: e.v, id: e.id, by: String(e.by ?? ''), src: validKey(e.src) ? e.src : 'u', ops: e.ops, len: e.len };
       this.#log.push(entry); this.#bytes += size(entry); this.#index.set(e.id, { v: e.v, len: e.len, submitted: null });
       const [cid, n] = e.id.split('.'); const c = this.#clients.get(cid);
       if (CID.test(cid) && isInt(Number(n))) { if (!c) this.#clients.set(cid, { name: entry.by, hi: Number(n) }); else c.hi = Math.max(c.hi, Number(n)); }
@@ -33,12 +35,12 @@ export class OwnerSync {
     if (log.length && log.at(-1).v !== version) throw Error('Seed log does not end at the seeded version');
   }
   /** Version and text of this document, the log tail after `base` (or null when it no longer covers it) and the client high marks. */
-  state() { return { text: this.text, version: this.version, log: this.log }; }
+  state() { return { text: this.text, version: this.version, log: this.log, spans: this.spans }; }
   get log() { return this.#log.map(e => ({ ...e })); }
   /** Id of the entry at the current version (null for an unedited document): identifies this history, not just its length. */
   get headId() { return this.#log.at(-1)?.id ?? this.#head; }
   /** The owner's own edits enter the same ordered log; `ops` apply to the current `this.text` (the editor mirrors the result). */
-  localEdit(ops) { this.#ops = true; return this.#commit(`owner.${++this.#owner}`, 'Owner', ops, null, `[${this.version},${JSON.stringify(ops)}]`); }
+  localEdit(ops, src = 'd') { this.#ops = true; return this.#commit(`owner.${++this.#owner}`, 'Owner', ops, null, `[${this.version},${JSON.stringify(ops)},${src}]`, src); }
   /** Pass as OwnerRoom's onMessage. Throwing drops the peer: only malformed, replayed or tampered input throws. */
   handle(peer, message, name) {
     if (message.t === 'snapshot') return this.#snapshot(peer);
@@ -62,10 +64,10 @@ export class OwnerSync {
     const first = this.#log[0]?.v ?? this.version + 1;
     return base < first - 1 ? 'base_too_old' : this.#log.slice(base - first + 1);
   }
-  #commit(id, by, ops, except, submitted) {
+  #commit(id, by, ops, except, submitted, src) {
     const text = this.ot.apply(this.text, ops);
-    this.text = text; this.version++;
-    const entry = { v: this.version, id, by, ops, len: text.length };
+    this.text = text; this.version++; this.spans = applyOps(this.spans, ops, src);
+    const entry = { v: this.version, id, by, src, ops, len: text.length };
     this.#log.push(entry); this.#bytes += size(entry); this.#index.set(id, { v: entry.v, len: entry.len, submitted });
     while (this.#log.length > this.limits.logEntries || this.#bytes > this.limits.logBytes) {
       const old = this.#log.shift(); this.#bytes -= size(old); this.#index.delete(old.id);
@@ -74,9 +76,10 @@ export class OwnerSync {
     return entry;
   }
   #op(peer, name, m) {
-    const { cid, n, base, ops } = m;
+    const { cid, n, base, ops, src } = m;
     if (!isInt(n) || n < 1 || !isInt(base) || !Array.isArray(ops) || size(ops) > this.limits.opBytes) throw Error('Malformed op');
-    const client = this.#bind(cid, name), id = `${cid}.${n}`, submitted = `[${base},${JSON.stringify(ops)}]`, seen = this.#index.get(id);
+    if (!validSource(src)) return this.#refuse(peer, 'update_extension', `${cid}.${n}`); // never recorded as typed directly
+    const client = this.#bind(cid, name), id = `${cid}.${n}`, submitted = `[${base},${JSON.stringify(ops)},${src}]`, seen = this.#index.get(id);
     if (seen) { // the same op again: acknowledge, never apply twice; different content under a used id is tampering
       if (seen.submitted !== null && seen.submitted !== submitted) throw Error('Op id reused with different content');
       return this.#send(peer, { t: 'ack', id, v: seen.v, len: seen.len });
@@ -88,8 +91,8 @@ export class OwnerSync {
     try { for (const entry of since) cur = this.ot.transformX(cur, entry.ops)[0]; this.ot.apply(this.text, cur); }
     catch { return this.#refuse(peer, 'invalid_op', id); }
     client.hi = n; this.#ops = true;
-    const entry = this.#commit(id, name, cur, peer, submitted);
-    this.#send(peer, { t: 'ack', id, v: entry.v, len: entry.len, ops: cur }); // ops: the applied form, so every replica can follow the log
+    const entry = this.#commit(id, name, cur, peer, submitted, src);
+    this.#send(peer, { t: 'ack', id, v: entry.v, len: entry.len, src, ops: cur }); // ops: the applied form, so every replica can follow the log
   }
   #sync(peer, name, m) {
     if (!isInt(m.base)) throw Error('Malformed sync');
@@ -119,12 +122,12 @@ export class OwnerSync {
     if (!Array.isArray(m.entries) || m.entries.length > this.limits.logEntries || size(m.entries) > this.limits.logBytes) throw Error('Malformed fill');
     if (this.#ops || !this.fillable?.(peer, name)) return this.#refuse(peer, 'fill_closed');
     let text = this.text;
-    try { for (const [i, e] of m.entries.entries()) { if (e?.v !== this.version + 1 + i || typeof e.id !== 'string' || !Array.isArray(e.ops)) throw Error(); text = this.ot.apply(text, e.ops); } }
+    try { for (const [i, e] of m.entries.entries()) { if (e?.v !== this.version + 1 + i || typeof e.id !== 'string' || !validKey(e.src) || !Array.isArray(e.ops)) throw Error(); text = this.ot.apply(text, e.ops); } }
     catch { return this.#refuse(peer, 'fill_mismatch'); }
     for (const e of m.entries) if (!this.#index.has(e.id)) {
       const [cid, n] = e.id.split('.'), c = this.#clients.get(cid);
       if (CID.test(cid) && isInt(Number(n))) { if (!c) this.#clients.set(cid, { name: String(e.by ?? ''), hi: Number(n) }); else c.hi = Math.max(c.hi, Number(n)); }
-      this.#commit(e.id, String(e.by ?? ''), e.ops, null, null);
+      this.#commit(e.id, String(e.by ?? ''), e.ops, null, null, e.src);
     }
     this.#send(peer, { t: 'filled', v: this.version });
   }
@@ -159,21 +162,21 @@ export class ParticipantSync {
   /** Host or connection lost: editing locks, pending edits stay in memory for explicit reconciliation. */
   hostLost() { this.#send = null; this.#inflight = false; if (this.state === 'live' || this.state === 'syncing') this.#set('locked', 'The host is unreachable'); }
   requestSnapshot() { if (this.#send) this.#transmit({ t: 'snapshot' }); }
-  edit(ops) {
+  edit(ops, src = 'd') {
     if (this.state !== 'live') throw Error(`Editing is paused (${this.state})`);
     const bytes = size(ops);
     if (!Array.isArray(ops) || bytes > this.limits.opBytes) throw Error('Edit is too large');
     if (this.#pending.length >= this.limits.pendingOps || this.#pending.reduce((n, p) => n + p.bytes, bytes) > this.limits.pendingBytes) throw Error('Too many unsent edits; stop editing and save a copy');
     const text = this.ot.apply(this.text, ops); // throws on an invalid op before anything is queued
     this.text = text; const id = `${this.cid}.${++this.#n}`;
-    this.#pending.push({ id, n: this.#n, ops, bytes }); this.#flush();
+    this.#pending.push({ id, n: this.#n, src, ops, bytes }); this.#flush();
     return id;
   }
   #flush() {
     const head = this.#pending[0];
     if (this.state !== 'live' || this.#inflight || !head || !this.#send) return;
     this.#inflight = true;
-    this.#transmit({ t: 'update', k: 'op', cid: this.cid, n: head.n, base: this.version, ops: head.ops });
+    this.#transmit({ t: 'update', k: 'op', cid: this.cid, n: head.n, base: this.version, src: head.src, ops: head.ops });
   }
   #diverge(reason) { this.#inflight = false; this.#set('diverged', reason); }
   /** One owner log entry, in order: own = acknowledgement of the pending head, other = remote edit transformed past the pending ops. */

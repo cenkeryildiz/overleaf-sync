@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Agent access, suggestions and History. Flat, one solid button per group, quiet metadata; pills and green follow the app's
+   own Recompile and Code/Visual controls. The native interface is untouched. */
+/* Colours come from the text colour of the surface a control sits on: the app's theme can change while open, and the
+   editor's own theme is separate from it. */
+:root { --ag-del: rgba(224, 62, 56, .10); --ag-ins: rgba(14, 150, 76, .09);
+  --ag-del-ink: color-mix(in srgb, #d23b32 72%, currentColor); --ag-ins-ink: color-mix(in srgb, #0a9a4b 66%, currentColor);
+  --ag-ai: #12a156; --ag-warn: color-mix(in srgb, #c47a1c 78%, currentColor);
+  --ag-soft-ink: color-mix(in srgb, currentColor 66%, transparent); --ag-hair: color-mix(in srgb, currentColor 13%, transparent); --ag-hover: color-mix(in srgb, currentColor 6%, transparent); }
+
+/* Glass: one nearly clear capsule holds each group of buttons */
+/* The blur sits on its own layer: on the capsule itself it would trap the dropdown menus under the page. */
+.olx-glass { position: relative; border-radius: 999px; }
+.olx-glass > * { position: relative; }
+.olx-glass::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; border: 1px solid color-mix(in srgb, currentColor 9%, transparent); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); }
+@media (prefers-reduced-transparency: reduce) { :root .olx-glass::before { background: var(--olx-bg); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+.olx-capsule { display: inline-flex; align-items: center; gap: 1px; height: 34px; padding: 0 3px; }
+.olx-capsule .olx-button { height: 28px; border-radius: 999px; border-color: transparent; }
+.olx-capsule .olx-button:hover, .olx-capsule .olx-button[aria-expanded=true] { background: var(--ag-hover); }
+.olx-capsule .olx-chip, .olx-capsule .olx-chip:hover { background: transparent; } .olx-capsule .olx-chip:hover { background: var(--ag-hover); }
+.olx-capsule .olx-icon-only { width: 30px; } .olx-capsule .olx-separator { height: 16px; background: var(--ag-hair); }
+
+/* Buttons */
+.olx-acts { display: inline-flex; align-items: center; padding: 2px; }
+.olx-act { height: 26px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: color-mix(in srgb, currentColor 78%, transparent); cursor: pointer; font: 500 12.5px/26px var(--olx-font); transition: background-color .12s, color .12s; }
+.olx-act:hover { background: var(--ag-hover); color: inherit; }
+.olx-acts .olx-act + .olx-act { margin-left: 1px; }
+.olx-act[data-tone=primary] { padding: 0 14px; font-weight: 600; color: var(--ag-ins-ink); background: rgba(14, 150, 76, .08); }
+.olx-act[data-tone=primary]:hover { color: #fff; background: #098842; }
+.olx-close { width: 26px; height: 26px; border-radius: 999px; } .olx-close .olx-icon { font-size: 17px; }
+.olx-act:focus-visible, .olx-switch:focus-visible, .olx-segment button:focus-visible, .olx-more:focus-visible { outline: 2px solid var(--olx-focus); outline-offset: 1px; }
+.olx-older { margin: 12px 20px; }
+.olx-segment { display: inline-flex; }
+.olx-segment button { height: 26px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: var(--olx-fg-2); font: 500 12.5px/26px var(--olx-font); cursor: pointer; }
+.olx-segment button[aria-pressed=true] { background: var(--ag-hover); color: inherit; }
+
+/* Toolbar and switch */
+.olx-agent-on { position: relative; }
+.olx-agent-on::after { content: ''; position: absolute; right: 5px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ag-ai); }
+.olx-agent-on[data-busy=true] .olx-icon { animation: olx-breathe 1.2s ease-in-out infinite; }
+@keyframes olx-breathe { 50% { opacity: .35; } }
+.olx-count { color: var(--ag-soft-ink); font: 500 12.5px/1 var(--olx-font); font-variant-numeric: tabular-nums; }
+.olx-switch { position: relative; width: 36px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: #8d96a5; cursor: pointer; transition: background-color .15s; }
+.olx-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.olx-switch[aria-checked=true] { background: #098842; }
+.olx-switch[aria-checked=true]::after { transform: translateX(16px); }
+.olx-switch:disabled { opacity: .5; cursor: default; }
+.olx-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* In the text: the suggestion reads as two lines of the document, with one quiet row under them */
+.cm-editor .olx-suggest-old { background: var(--ag-del); padding: 2px 0; text-decoration: line-through; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--ag-del-ink) 55%, transparent); }
+.olx-suggest-space { padding: 0 0 6px; white-space: normal; }
+.olx-suggest { background: linear-gradient(180deg, var(--ag-ins) 30%, transparent 85%); }
+.olx-suggest > ins { display: block; padding: 2px 6px; text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+.olx-suggest-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 3px 10px 6px 6px; font: 12.5px/1.3 var(--olx-font); }
+.olx-suggest-row .olx-acts { margin-left: auto; }
+.olx-origin { display: inline-flex; align-items: center; gap: 6px; color: var(--ag-soft-ink); font: 400 12.5px/1.4 var(--olx-font); }
+.olx-origin .olx-icon { font-size: 15px; color: var(--ag-ai); }
+.olx-origin i { width: 6px; height: 6px; margin: 0 4px 0 5px; border-radius: 50%; background: currentColor; opacity: .6; }
+.olx-origin[data-kind=u] i { background: var(--ag-warn); }
+.cm-line.olx-by { box-shadow: inset 2px 0 0 var(--ag-ai); } .cm-line.olx-by-u { box-shadow: inset 2px 0 0 var(--ag-warn); }
+
+/* Panel over the PDF side */
+.olx-bar { color: var(--content-primary-themed, var(--olx-fg)); }
+.olx-side { position: fixed; right: 0; bottom: 0; z-index: 1; display: flex; flex-direction: column; background: var(--olx-bg); color: var(--olx-fg); border-left: 1px solid var(--ag-hair); font: 13px/1.45 var(--olx-font); }
+.olx-side:focus { outline: none; }
+body:has(.olx-side) .synctex-controls { visibility: hidden; }
+.olx-side-head { position: absolute; inset: 0 0 auto; z-index: 1; background: color-mix(in srgb, var(--olx-bg) 40%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 10px 0 20px; border-bottom: 1px solid var(--ag-hair); }
+.olx-side-head strong { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.olx-grow { flex: 1; } .olx-dim { color: var(--ag-soft-ink); white-space: pre; }
+.olx-side-body { flex: 1; overflow: auto; padding: 49px 0 24px; scroll-padding-top: 49px; }
+.olx-side-body h3 { margin: 18px 20px 0; font: 500 12px/1.4 var(--olx-font); color: var(--ag-soft-ink); }
+.olx-entry { margin: 0 20px; padding: 13px 0 15px; border-bottom: 1px solid var(--ag-hair); }
+.olx-entry-head { display: flex; align-items: baseline; overflow-wrap: anywhere; }
+.olx-entry-head strong { font-weight: 600; } .olx-entry-head time { color: var(--ag-soft-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.olx-unsaved { margin-left: 8px; color: var(--ag-warn); font-weight: 500; }
+.olx-entry .olx-suggest-row { padding: 8px 0 0; }
+.olx-change { margin-top: 9px; border: 1px solid var(--ag-hair); border-radius: 6px; overflow: hidden; font: 12px/1.65 var(--olx-mono); }
+.olx-change > :is(del, ins) { display: flex; text-decoration: none; padding-right: 10px; }
+.olx-change b { flex: none; width: 26px; text-align: center; font-weight: 400; user-select: none; } .olx-change span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.olx-change del { background: var(--ag-del); } .olx-change del b { color: var(--ag-del-ink); } .olx-change ins { background: var(--ag-ins); } .olx-change ins b { color: var(--ag-ins-ink); }
+.olx-more { width: 100%; padding: 4px 10px 4px 26px; border: 0; background: transparent; color: var(--ag-soft-ink); font: 500 12px/1.6 var(--olx-font); text-align: left; cursor: pointer; } .olx-more:hover { color: inherit; background: var(--ag-hover); }
+.olx-note { margin: 8px 0 0; color: var(--ag-soft-ink); font-size: 12px; } .olx-side-body > .olx-note { margin: 16px 20px; }
+
+/* The project name keeps its room: longer labels give way first */
+@media (max-width: 1750px) { .olx-bar .olx-durability > span:last-child { display: none; } .olx-bar #local-status { max-width: 170px; } }
+@media (prefers-reduced-motion: reduce) { .olx-act, .olx-switch, .olx-switch::after { transition: none; } .olx-agent-on[data-busy=true] .olx-icon { animation: none; } }

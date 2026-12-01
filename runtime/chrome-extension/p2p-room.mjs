@@ -116,6 +116,7 @@ async function coordinate(ctx, { source, seed = {}, client }) {
     helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember,
     fillable: (peer) => Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role === 'copy', // shortcut: catch-up trusts copy members' entries; signed entries would remove that trust
     // A successor's editor is still a participant; its local connection delivers these events once.
+    onEntry: (...a) => { if (!ctx.localParticipant) events.onEntry?.(...a); },
     onRemote: (...a) => { if (!ctx.localParticipant) events.onRemote?.(...a); }, onCursor: (...a) => { if (!ctx.localParticipant) events.onCursor?.(...a); }, onPool: () => {}, onLost: () => events.onLost?.('The room finder connection was lost', { retrying: false }),
     onPeers: names => {
       for (const p of host?.participants() ?? []) if (!sent.has(p.peer)) {
@@ -242,7 +243,7 @@ function facade(ctx) {
     };
     ctl = await joinSession({
       link, passcode, username: ctx.username, identity: ctx.identity, P2PSocketImpl: Socket, retries: [], onTap: tap, beforeAdopt, keepOnLoss: true, // the room outlives its coordinator: the memory copy is wiped when it is given up
-      onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
+      onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
       onPresence: n => events.onPeers?.(n), onResumed: conflicts => events.onResumed?.(conflicts), onGroup: () => {},
       onEnd: reason => { if (!leaving) events.onEnd?.(reason); },
       onLost: reason => { events.onLost?.(reason, { retrying: true }); if (!electing) { electing = true; elect().catch(() => {}).finally(() => { electing = false; }); } },

@@ -2,7 +2,7 @@
 // "This computer": device-local settings as one tab of the editor's existing Settings dialog (left rail, gear).
 // Each optional tool contributes rows from its own module; nothing here talks to a helper. Add a module to ROWS to merge.
 // A row module exports `computerRows(context)` -> Promise<HTMLElement[]>, built with `settingRow` for the native look.
-export const ROWS = ['/extension/cells-ui.mjs', '/extension/lan-compile-ui.mjs'];
+export const ROWS = ['/extension/cells-ui.mjs', '/extension/lan-compile-ui.mjs', '/extension/agent.mjs'];
 
 /** One row in the Settings dialog's own markup: title, description, control on the right. */
 export function settingRow({ id, title, description = '', control }) {

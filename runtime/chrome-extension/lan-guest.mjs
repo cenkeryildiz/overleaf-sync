@@ -31,7 +31,7 @@ const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
  * onResumed(conflicts); `reconcile` below settles those explicitly. Revoke, stop and leave end everything.
  */
 export async function joinSession({ link, passcode, username, onRemote = () => {}, onCursor = () => {}, onEnd = () => {}, onGrant = () => {}, onPresence = () => {}, onFs = () => {},
-  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false }) {
+  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, onEntry = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false }) {
   // Stage 4 (p2p-room.mjs): identity signs each join; onTap(message, session) sees every owner message first; beforeAdopt(session, first)
   // runs once a new connection holds the project and before it is used (epoch check, handover catch-up); throwing refuses it.
   let target = parseJoinLink(link), current = link, code = passcode; // the passcode stays in this closure for the bounded rejoin; never logged or stored
@@ -45,7 +45,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   });
   // ---- outstanding edits: o = {path, n, id, key, base, ops, resolve, reject}; one list per file, in submission order
   const ready = f => conn && !conn.dead && !f.hold && !f.stale && !f.syncing; // per file: a released file sends while others still catch up
-  const transmit = o => conn.session.send({ t: 'update', k: 'op', path: o.path, cid, n: o.n, base: o.base, ops: o.ops, ref: o.key }).catch(() => {}); // a lost send is resent on rejoin
+  const transmit = o => conn.session.send({ t: 'update', k: 'op', path: o.path, cid, n: o.n, base: o.base, src: o.src, ops: o.ops, ref: o.key }).catch(() => {}); // a lost send is resent on rejoin
   const finish = (o, value, error) => {
     byKey.delete(o.key); const f = files.get(o.path); if (f) f.out = f.out.filter(x => x !== o);
     if (error) { if (counters.get(o.path) === o.n) counters.set(o.path, o.n - 1); o.reject(error); } else o.resolve(value); // the owner did not consume a refused op id
@@ -54,6 +54,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   // ---- the owner's log for one file, in order: own entries acknowledge, others go to the editor
   const step = (path, f, e) => {
     f.known = e.v; f.at = e.id;
+    if (Array.isArray(e.ops)) onEntry(path, { v: e.v, id: e.id, by: e.by, src: e.src, ops: e.ops, own: e.id.startsWith(cid + '.') });
     if (e.id.startsWith(cid + '.')) { const o = byKey.get(`${path}\0${e.id}`); if (o) finish(o, e.v - 1 - f.off); return true; }
     onRemote(path, { op: e.ops, v: e.v - 1 - f.off, by: e.by }); return false;
   };
@@ -108,7 +109,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       for (const w of rekey(waiting, op.from, to)) w.reject(Error('The file was deleted'));
     }
     // the native tree follows the adopted connection only; a connection adopted later shows its tree once, through treeChanges
-    const result = c.shown ? await (async () => onFs({ ...op, ...(bytes ? { bytes } : {}), by: typeof m.by === 'string' ? m.by : '' }))().catch(error => error) : undefined;
+    const result = c.shown ? await (async () => onFs({ ...op, ...(bytes ? { bytes } : {}), by: typeof m.by === 'string' ? m.by : '', src: m.src }))().catch(error => error) : undefined;
     if (typeof m.ref === 'string') settle(`fs:${m.ref}`, !(result instanceof Error), result);
   };
   const fsMessage = async (c, m) => {
@@ -133,8 +134,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     if (c !== conn) return; // replies to a connection still being opened; the rejoin catches up from the log
     if (m.t === 'work' || m.t === 'compiled' || m.t === 'pool' || (m.t === 'denied' && m.request === 'work')) { onGroup(m); return; } // stage 3 (lan-compile.mjs); not awaited: a compile must not hold up edits
     switch (m.t) {
-      case 'doc': if (typeof m.path === 'string' && typeof m.text === 'string' && Number.isSafeInteger(m.v)) settle(`${m.path}\0join`, true, { text: m.text, v: m.v, at: typeof m.at === 'string' ? m.at : null }); break;
-      case 'ack': { const o = byKey.get(`${m.path}\0${m.id}`), f = files.get(m.path); if (o && f && Number.isSafeInteger(m.v)) { if (m.v > f.known) Object.assign(f, { known: m.v, at: m.id }); finish(o, m.v - 1 - f.off); } break; }
+      case 'doc': if (typeof m.path === 'string' && typeof m.text === 'string' && Number.isSafeInteger(m.v)) settle(`${m.path}\0join`, true, { text: m.text, v: m.v, at: typeof m.at === 'string' ? m.at : null, spans: m.spans }); break;
+      case 'ack': { const o = byKey.get(`${m.path}\0${m.id}`), f = files.get(m.path); if (o && f && Number.isSafeInteger(m.v)) { if (m.v > f.known) { Object.assign(f, { known: m.v, at: m.id }); if (Array.isArray(m.ops)) onEntry(m.path, { v: m.v, id: m.id, by: name, src: m.src, ops: m.ops, own: true }); } finish(o, m.v - 1 - f.off); } break; }
       case 'refused': {
         const o = m.id && byKey.get(`${m.path}\0${m.id}`);
         if (o) finish(o, null, Error(`Refused by the owner (${m.reason})`));
@@ -257,7 +258,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       /** Asks the owner for one file-tree change ({kind, ...}; put carries `bytes`); resolves once it is applied here (onFs's result). */
       async fs(op) {
         if (state !== 'live') throw Error('Not connected');
-        const { bytes, ...rest } = op ?? {}, ref = randomHex(8), key = `fs:${ref}`, { session } = conn;
+        const { bytes, source: _, file: __, ...rest } = op ?? {}, ref = randomHex(8), key = `fs:${ref}`, { session } = conn;
         if (rest.kind === 'put') ({ xfer: rest.xfer } = await streamFiles(m => session.send({ t: 'fs', k: 'blob', m }), { files: [{ path: rest.path, bytes }] }));
         const answer = wait(key); answer.catch(() => {});
         await session.send({ t: 'fs', k: 'op', ref, op: rest }).catch(error => { settle(key, false, error); throw error; });
@@ -274,7 +275,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
         }
         const n = (counters.get(path) ?? 0) + 1; counters.set(path, n);
         return new Promise((resolve, reject) => {
-          const o = { path, n, id: `${cid}.${n}`, key: `${path}\0${cid}.${n}`, base, ops, resolve, reject };
+          const o = { path, n, id: `${cid}.${n}`, key: `${path}\0${cid}.${n}`, base, ops, src: update.src ?? 'd', resolve, reject };
           byKey.set(o.key, o); f.out.push(o);
           if (ready(f)) transmit(o);
         });

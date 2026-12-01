@@ -33,7 +33,7 @@ const status = (text, error = false) => { const node = document.querySelector('#
   ui.mount(bar, { hideLabels: ['Share', 'History'] });
   if (globalThis.overleafStandalone) document.querySelector('#local-review').hidden = true;
 }
-let project, files, active, pending = Promise.resolve(), failure, nav, controller, outputDigest;
+let project, files, active, pending = Promise.resolve(), failure, nav, controller, outputDigest, history, suggestions, compileRun;
 const compiler = new LocalCompiler(), editors = new Map();
 // TEX-PKG: installed packages (store.mjs) join each compile as files; their manifest is part of the source key, so a PDF
 // made with other package versions is not shown as current. A failed compile that names missing files offers Install.
@@ -102,6 +102,12 @@ try {
   const stored = await api.read(location.hash.slice(1)); project = stored.project; files = new Map(stored.files.map(file => [file.path, file]));
   // Stable local UUID namespace keeps native preferences across reloads without using a shared project's ID.
   const clientProject = project.id.replaceAll('-', '').slice(0, 24);
+  let sourceOf;
+  if (globalThis.overleafStandalone) { // AG-07: history must know the saved text before an editor opens it; a joined session keeps its history in memory
+    const { History, sourceOf: named } = await import('/extension/history.mjs'); sourceOf = named;
+    history = new History(project.id, () => active && { doc: active.container.doc_id, facade: active.facade, view: active.facade.view }, { joined: !!joined });
+    await history.open([...files.values()]);
+  }
   if (!project.native?.scripts?.length || !project.native?.meta?.length) throw Error('Prepare this project again while connected to save the native editor');
   for (const item of project.native.meta) {
     if (!/^ol-[\w-]+$/.test(item.name) || /csrf|token|session|analytics/i.test(item.name) || typeof item.content !== 'string') throw Error('Invalid saved editor metadata');
@@ -157,21 +163,23 @@ try {
         const file = [...files.values()].find(file => file.doc === args[0]);
         if (!file) { callback(Error('Local source is missing')); return; }
         const reply = (text, version) => callback(null, text.split('\n').map(line => unescape(encodeURIComponent(line))), version, [], { changes: [], comments: [] }, 'sharejs-text-ot', { canSkipLeaveDoc: false });
-        if (lan) Promise.resolve(lan.join(file.path)).then(state => state ? reply(state.text, state.v) : reply(file.content, file.revision), error => callback(error));
+        if (lan) Promise.resolve(lan.join(file.path)).then(state => { if (joined && state) history?.adopt(file.doc, state.spans, state.text.length); return state; }).then(state => state ? reply(state.text, state.v) : reply(file.content, file.revision), error => callback(error));
         else reply(file.content, file.revision);
       } else if (name === 'applyOtUpdate') {
         const [doc, update] = args;
-        const editor = editors.get(doc), version = editor?.container.doc?.getVersion(), text = textOf(editor);
+        const editor = editors.get(doc), version = editor?.container.doc?.getVersion(), text = textOf(editor), known = [...files.values()].find(file => file.doc === doc);
+        const taken = !lan && known && typeof text === 'string' ? history?.capture(doc, text, known.content) : undefined; // who wrote it, read in the same turn as the text
+        const src = lan ? history?.outgoing(doc) ?? 'd' : undefined;
         pending = pending.then(async () => {
           if (failure) throw failure;
           const file = [...files.values()].find(file => file.doc === doc), gone = () => ![...files.values()].some(file => file.doc === doc);
           if (lan && !file) { callback(null); return; } // the file was deleted in the shared session: nothing to save
           if (!editor || !file || (!lan && update.v !== version) || typeof text !== 'string') throw Error('Local source version changed');
           // Shared: the owner's log orders and transforms the edit; the acknowledgement carries the version it was applied at.
-          const applied = lan ? await lan.edit(file.path, update).catch(error => { if (gone()) return null; throw error; }) : update.v;
+          const applied = lan ? await lan.edit(file.path, { ...update, src }).catch(error => { if (gone()) return null; throw error; }) : update.v;
           if (applied === null) { callback(null); return; }
           if (lan) persist(file.path, joined ? textOf(editors.get(doc)) : lan.text(file.path)); // saved after the acknowledgement; shared text is authoritative
-          else { const next = await api.save(file, text); files.set(next.path, next); }
+          else { const next = await (taken ? history.save(file, text, taken, () => api.save(file, text)) : api.save(file, text)); files.set(next.path, next); void suggestions?.saved(doc, text); }
           nav = undefined; callback(null); if (applied !== null) broadcast('otUpdateApplied', { doc, v: applied }); // null: an explicit reconciliation dropped or replaced it
           status('Saved in this browser. PDF may be from an earlier compilation.'); report('device');
         }).catch(error => {
@@ -189,16 +197,22 @@ try {
   globalThis.io = { version: '0.9-local', connect: () => transport };
   // ---- LAN sharing glue: the native editor's own client transforms; the owner's log (lan-host.mjs) orders every edit.
   const hue = name => [...new TextEncoder().encode('lan:' + name)].reduce((h, b) => (h * 31 + b) >>> 0, 7).toString(16).padStart(8, '0').repeat(3);
-  const persist = (path, text) => { // keep the local copy equal to the shared text (the owner's copy is the real one; a participant's is memory only)
+  const persist = (path, text) => {
+    const taken = !joined && history && files.get(path)?.doc ? history.takeLogged(files.get(path).doc) : null; // keep the local copy equal to the shared text (the owner's copy is the real one; a participant's is memory only)
     pending = pending.then(async () => {
-      const file = files.get(path); if (!file || failure || file.content === text) return;
-      const next = await api.save(file, text); files.set(next.path, next); nav = undefined;
+      const file = files.get(path); if (!file || failure || (file.content === text && !taken?.parts.length)) return;
+      const next = await (taken ? history.save(file, text, history.fitted(file.doc, taken, file.content, text), () => api.save(file, text)) : api.save(file, text)); files.set(next.path, next); nav = undefined; void suggestions?.saved(file.doc, text);
     }).catch(error => { failure = error; status(error.message + ' Export your work before closing.', true); report('visible'); socket.disconnect(); });
   };
   lanEvents.onRemote = (path, { op, v, by }) => {
     const doc = files.get(path)?.doc; if (!doc) return;
-    broadcast('otUpdateApplied', { doc, op, v, meta: { source: 'lan:' + by, user_id: hue(by), ts: Date.now() } });
+    const deliver = () => broadcast('otUpdateApplied', { doc, op, v, meta: { source: 'lan:' + by, user_id: hue(by), ts: Date.now() } });
+    history ? history.attribute({ kind: 'remote' }, deliver) : deliver();
     if (joined) setTimeout(() => { const text = textOf(editors.get(doc)); if (typeof text === 'string') persist(path, text); }, 0); else persist(path, lan?.text(path));
+  };
+  lanEvents.onEntry = (path, entry) => { // before the save of the same text
+    const file = files.get(path); if (!file?.doc || !history) return;
+    history.logged(file, entry); if (active?.container.doc_id !== file.doc) suggestions?.remote(file.doc, entry.ops);
   };
   lanEvents.onCursor = ({ name, path, row, column }) => {
     const doc = files.get(path)?.doc; if (!doc) return;
@@ -216,6 +230,7 @@ try {
   const lock = (text, ...controls) => { notice?.remove(); notice = node('div', { className: 'lan-join' }); notice.setAttribute('role', 'alert'); notice.append(node('div', { className: 'lan-panel' })); notice.firstChild.append(node('p', { textContent: text }), ...controls); document.body.append(notice); };
   const unlock = () => { notice?.remove(); notice = null; };
   lanEvents.onLost = (reason, { retrying }) => {
+    lanEvents.onAccess?.();
     status(reason, true);
     if (retrying) return lock(reason + '. Reconnecting... Your unsent edits are kept in this tab.');
     const link = node('input', { ariaLabel: 'New join link (empty: the same room)', placeholder: 'New join link (empty: the same room)', autocomplete: 'off', spellcheck: false });
@@ -244,12 +259,12 @@ try {
     }
   };
   lanEvents.onEnd = reason => {
-    unlock(); lan = null; socket.disconnect(); status(reason, true);
+    unlock(); lan = null; lanEvents.onAccess?.(); history?.forget(); socket.disconnect(); status(reason, true);
     const done = document.createElement('div'); done.setAttribute('role', 'alert'); done.className = 'lan-join';
     const box = document.createElement('p'); box.textContent = reason + '. Editing is locked; any edits not yet acknowledged were not delivered to the owner.';
     done.append(box); document.body.append(done);
   };
-  lanEvents.onStopped = () => { lan = null; cursors.clear(); status('Sharing stopped. Your project is unchanged on this device.'); };
+  lanEvents.onStopped = () => { lan = null; history?.endShared(); cursors.clear(); status('Sharing stopped. Your project is unchanged on this device.'); };
   if (globalThis.overleafStandalone) { // stage 3 LAN-COMPILE-01: rows under Settings > This computer
     import('/extension/lan-compile-ui.mjs').then(m => m.mount({ lan: () => lan, joined: !!joined, events: lanEvents })).catch(error => console.warn('[group] unavailable:', error.message));
   }
@@ -267,9 +282,9 @@ try {
         text(path) { // the owner's open editor is the truth for its document; others come from the saved file
           const file = files.get(path); if (!file?.doc) return null;
           const doc = editors.get(file.doc)?.container.doc;
-          return doc ? { text: doc.getSnapshot(), version: doc.getVersion() } : { text: file.content, version: file.revision };
+          return { ...(doc ? { text: doc.getSnapshot(), version: doc.getVersion() } : { text: file.content, version: file.revision }), spans: history?.spans(file.doc) ?? null };
         },
-        persist, apply: op => fsApply(op),
+        persist, apply: (op, by, src) => fsApply({ ...op, source: sourceOf(src, by === lan?.name ? undefined : by) }),
       };
       const internet = await import('/extension/p2p-ui.mjs'), choice = await internet.shareChoice();
       if (!choice) return;
@@ -304,13 +319,99 @@ try {
     const current = () => { const file = active && [...files.values()].find(item => item.doc === active.container.doc_id); return file && { path: file.path }; };
     const context = { project: () => project.id, clientProject: () => clientProject, shared: () => !!lan || !!joined, file: current, view: () => document.querySelector('.cm-content')?.cmView?.view,
       text: path => { const file = files.get(path); return file?.doc ? textOf(editors.get(file.doc)) ?? file.content : undefined; }, exists: path => files.has(path),
-      sources: () => [...files.values()].map(file => ({ path: file.path, content: file.doc ? textOf(editors.get(file.doc)) ?? file.content : undefined })), compileLog: () => compileLog, compiling: () => !!controller };
+      sources: () => [...files.values()].map(file => ({ path: file.path, content: file.doc ? textOf(editors.get(file.doc)) ?? file.content : undefined })), compileLog: () => compileLog, compiling: () => !!controller,
+      // AG-02 (agent.mjs): what an agent may be told about this project. Agents in shared sessions stay refused until AG-05.
+      info: () => ({ id: project.id, name: project.name || document.querySelector('meta[name="ol-projectName"]')?.content || project.main, main: project.main, compiler: project.compiler, shared: !!lan || !!joined }),
+      list: () => [...files.values()].map(file => ({ path: file.path, kind: file.doc ? 'text' : 'binary', revision: file.revision,
+        size: file.doc ? new TextEncoder().encode(textOf(editors.get(file.doc)) ?? file.content).length : Math.floor(file.data.length * 3 / 4) - (file.data.endsWith('==') ? 2 : file.data.endsWith('=') ? 1 : 0) })),
+      cursor: () => {
+        const file = current(), view = context.view(); if (!file || !view) return;
+        const { from, to, head } = view.state.selection.main, at = view.state.doc.lineAt(head), start = view.state.doc.lineAt(from).number, end = view.state.doc.lineAt(to).number;
+        return { path: file.path, line: at.number, column: head - at.from + 1, ...(from === to ? {} : { selection: { from_line: start, to_line: end, ...(to - from <= 20000 ? { text: view.state.sliceDoc(from, to) } : { note: 'Long selection: read these lines with read_file' }) } }) };
+      } };
+    // AG-02/AG-03/AG-07: on/off, suggestions and History. Nothing here loads until it is used or a suggestion waits from before.
+    const shareWatch = new Set(), onSharing = [];
+    if (history) {
+      document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/extension/agent-ui.css' }));
+      const ui = globalThis.overleafOfflineToolbar, place = document.querySelector('#local-share'), chips = document.querySelector('#local-bar .olx-menu-wrap');
+      const opener = ui.button({ id: 'local-history', label: 'History', ariaLabel: 'History of this project', iconName: 'history', onClick: () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history)).catch(error => status(error.message, true)) });
+      place.before(opener);
+      const capsule = document.createElement('div'); capsule.className = 'olx-glass olx-capsule'; capsule.setAttribute('role', 'group'); capsule.setAttribute('aria-label', 'Project'); // one capsule around the bar's buttons
+      document.querySelector('#local-open-pdf').before(capsule); capsule.append(...['#local-open-pdf', '#local-review', '#local-history', '#local-share', '#local-bar .olx-separator'].map(selector => document.querySelector(selector)).filter(Boolean), chips);
+      let loading;
+      Object.assign(context, {
+        status,
+        // AG-05: the owner; an internet participant; a LAN participant with TeX on this computer; participants only with copy permission
+        blockedNow: () => failure ? 'Saving is held. Export your work, then reload' : !joined ? '' : !lan || lan.state !== 'live' ? 'The shared session is not connected'
+          : lan.grant !== 'copy' ? 'An agent sends what it reads to its provider, so the owner must allow copies of this project first' : '',
+        blocked: async () => context.blockedNow() || (joined && !joined.room && !await (await import('/extension/lan-compile-ui.mjs')).texReady() ? 'On this network, agents need a TeX installation on this computer. Choose one above, under TeX installation' : context.blockedNow()),
+        // A participant's unopened files are kept current only when asked for; the owner's are always current.
+        refresh: async path => {
+          if (!joined || !lan) return;
+          const paths = path === undefined ? [...files.values()].filter(file => file.doc).map(file => file.path) : [path];
+          for (let at = 0; at < paths.length; at += 20) await Promise.all(paths.slice(at, at + 20).map(async name => {
+            const file = files.get(name); if (!file?.doc || editors.get(file.doc)?.container.doc) return;
+            const state = await lan.join(name), now = files.get(name); if (!now || editors.get(now.doc)?.container.doc) return;
+            history.adopt(now.doc, state.spans, state.text.length); if (now.content !== state.text) files.set(name, await api.save(now, state.text));
+          }));
+        },
+        settled: async doc => { // an approved change is sent alone, so that its mark covers exactly its own text
+          if (!lan) return;
+          for (let wait = 0; editors.get(doc)?.container.doc?.hasBufferedOps(); wait++) { if (wait > 50) throw Error('Finish typing, then approve again'); editors.get(doc).container.flush(); await new Promise(resolve => setTimeout(resolve, 100)); }
+        },
+        flush: doc => { if (lan) editors.get(doc)?.container.flush(); },
+        savingHeld: () => !!failure, file: doc => [...files.values()].find(file => file.doc === doc), named: path => files.get(path),
+        taken: path => files.has(path) || [...folders.values()].some(folder => folder.path === path), live: doc => !!editors.get(doc)?.container.doc,
+        chip: node => chips.before(node), toolbar: node => opener.before(node), onShared: listener => shareWatch.add(listener),
+        fs: ({ source, file, ...op }) => lan ? lan.fs({ ...op, src: `a:${source.agent}`, ...(op.kind === 'put' ? { bytes: new TextEncoder().encode(file.content) } : {}) }) : fsApply({ ...op, file, source }),
+        saveClosed: (path, before, text, take, record, src) => {
+          if (lan) return (async () => { // shared: the same ordered log as everyone's edits
+            const state = await lan.join(path); if (!state || state.text !== before) throw Error('The file changed. Review the suggestion again.');
+            await lan.edit(path, { v: state.v, src, op: record.flatMap(change => [...(change.del ? [{ p: change.at, d: change.del }] : []), ...(change.ins ? [{ p: change.at, i: change.ins }] : [])]) });
+            if (joined) { const now = files.get(path); if (now?.content === before) files.set(path, await api.save(now, text)); } else persist(path, lan.text(path));
+            status('Saved in the shared project.');
+          })();
+          // a file no editor holds: the same save queue as typing, refused when the text is no longer the one shown
+          const job = pending.then(async () => {
+            const file = files.get(path); if (failure) throw failure;
+            if (!file?.doc || file.content !== before || editors.get(file.doc)?.container.doc) throw Error('The file changed. Review the suggestion again.');
+            const next = await history.save(file, text, take(file.doc), () => api.save(file, text)); files.set(next.path, next); nav = undefined;
+            status('Saved in this browser. PDF may be from an earlier compilation.'); report('device');
+          });
+          pending = job.catch(() => {}); return job;
+        },
+        compile: async signal => { // the editor's own Recompile, so the PDF pane follows; joins a compile that is already running
+          let run = controller && compileRun;
+          if (!run) {
+            const before = compileRun; let direct; dispatchEvent(new Event('pdf:recompile'));
+            for (let wait = 0; compileRun === before && wait < 20; wait++) { signal.throwIfAborted(); await new Promise(resolve => setTimeout(resolve, 100)); }
+            if (compileRun === before) direct = await localFetch(`/project/${clientProject}/compile`, { method: 'POST', body: '{}' }); // e.g. the PDF pane is closed
+            if (compileRun === before) throw Error((await direct.json()).error ?? 'The compile did not start');
+            run = compileRun;
+            const stop = () => controller?.abort(); signal.addEventListener('abort', stop); run.then(() => signal.removeEventListener('abort', stop));
+          }
+          return Promise.race([run, new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('Canceled')), { once: true }))]);
+        },
+        pdf: async () => project.pdf && !project.pdfImported ? { blob: project.pdf, stale: await (async () => { await flush(); return project.outputDigest !== await sourceKey([...files.values()], await packageSet()); })() } : null,
+        locate: async ({ path, line, page, x, y }) => {
+          await flush();
+          if (!project.synctex || project.pdfImported || project.outputDigest !== await sourceKey([...files.values()], await packageSet())) throw Error('The PDF is older than the source. Compile first.');
+          nav ??= await navigation(project.synctex, project, [...files.values()]); outputDigest = project.outputDigest;
+          if (path === undefined) { const node = backward(nav, page, x, y); return node && { path: node.path, line: node.line }; }
+          const node = forward(nav, path, line); return node && { page: node.page, x: node.x, y: node.y, width: node.width, height: node.height, line: node.line };
+        },
+        suggestions: () => loading ??= import('/extension/suggestions.mjs').then(async m => { suggestions = m.createSuggestions(context, history); await suggestions.load(); return suggestions; }),
+      });
+      lanEvents.onAccess = () => { for (const listener of shareWatch) void listener(); };
+      onSharing.push(lanEvents.onAccess);
+      if (history.available) history.all('suggestions').then(waiting => { if (waiting.length) return context.suggestions(); }).catch(() => {});
+    }
     const inFile = pattern => event => event.target instanceof Element && !!event.target.closest('.cm-editor') && pattern.test(current()?.path ?? '');
     const inCode = inFile(/\.(?:py|r)$/i), inCells = inFile(/\.(?:py|r|ipynb)$/i);   // .ipynb: right-click converts; it never runs
     addEventListener('contextmenu', event => { if (inCells(event)) { event.preventDefault(); research().then(m => m.cellMenu(context, event)); } }, true);
     addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && inCode(event)) { event.preventDefault(); event.stopPropagation(); research().then(m => m.runCell(context)); } }, true);
     addEventListener('click', () => requestAnimationFrame(() => { if (document.querySelector('.ide-settings-tab-nav') && !document.getElementById('ide-settings-tabs-tab-this-computer')) import('/extension/this-computer.mjs').then(m => { m.attach(context); m.attach(context, { id: 'packages', label: 'Packages', symbol: 'inventory_2', load: () => import('/extension/packages-ui.mjs').then(p => p.packageRows(context)) }); }); }), true);
-    lanEvents.onSharing = () => research().then(m => m.revoke(project.id));
+    lanEvents.onSharing = () => { for (const listener of onSharing) listener(); return research().then(m => m.revoke(project.id)); };
     // transport for research-ui.mjs (math check, analyses); the helper is reached only when that UI runs something
     globalThis.overleafResearchRun = (job, options) => research().then(m => m.researchRun(context, job, options));
   }
@@ -353,13 +454,14 @@ try {
    * saved through the project API and shown in the native tree. Local edits, the sharing owner (lan-host source.apply) and a
    * participant replaying an owner-accepted change (lan-guest onFs) all come through here. */
   const fsApply = async op => {
+    const origin = op.source ?? (op.src !== undefined || lan ? sourceOf?.(op.src, op.by === lan?.name ? undefined : op.by) : undefined) ?? { kind: 'd' };
     if (op.kind === 'folder' || op.kind === 'doc') {
       if (!joined) await flush();
       const [dir, name] = split(op.path), parent = folderAt(dir);
       if (!parent || !name) throw Error('Invalid local parent or name');
       const next = await api.add(project, op.kind, op.path); project = next.project; nav = undefined;
       let entity;
-      if (next.file) { files.set(op.path, next.file); entity = { _id: next.file.doc, name }; parent.node.docs.push(entity); }
+      if (next.file) { files.set(op.path, next.file); await history?.event('created', origin, next.file, { content: '' }); entity = { _id: next.file.doc, name }; parent.node.docs.push(entity); }
       else { entity = folder(name); parent.node.folders.push(entity); folders.set(entity._id, { node: entity, path: op.path }); }
       broadcast(next.file ? 'reciveNewDoc' : 'reciveNewFolder', parent.node._id, structuredClone(entity));
       return entity;
@@ -377,6 +479,7 @@ try {
       const node = { _id: saved.doc || crypto.randomUUID().replaceAll('-', '').slice(0, 24), name };
       folder[saved.doc ? 'docs' : 'fileRefs'].push(node);
       if (!saved.doc) assets.set(node._id, saved);
+      await history?.event(origin.kind === 'a' ? 'created' : 'imported', origin, saved, saved.doc ? { content: saved.content } : {});
       broadcast(saved.doc ? 'reciveNewDoc' : 'reciveNewFile', folder._id, structuredClone(node));
       return { entity_id: node._id, entity_type: saved.doc ? 'doc' : 'file' };
     }
@@ -389,7 +492,9 @@ try {
     const [toDir, name] = remove ? [dir, base] : split(op.to), parent = remove ? item.parent : folderAt(toDir);
     if (!parent || !name) throw Error('Invalid local destination');
     const to = op.to;
+    const gone = [...files.values()].find(file => file.path === from);
     await change(remove ? { kind: 'remove', from } : { kind: 'relocate', from, to });
+    await history?.event(remove ? 'deleted' : 'renamed', origin, { path: from, doc: gone?.doc }, remove ? {} : { to });
     item.list.splice(item.list.indexOf(item.node), 1);
     if (!remove) { item.node.name = name; parent.node[{ doc: 'docs', file: 'fileRefs', folder: 'folders' }[kind]].push(item.node); }
     const inside = path => path === from || path.startsWith(from + '/');
@@ -518,6 +623,7 @@ try {
       }
       if (controller) return Response.json({ error: 'Compilation already running' }, { status: 409 });
       controller = new AbortController();
+      const ended = Promise.withResolvers(), outcome = { ok: false }; compileRun = ended.promise; // agent.mjs waits for the same compile the person sees
       try {
         for (let attempt = 0; ; attempt++) {
           await flush();
@@ -528,7 +634,7 @@ try {
           if (attempt === 0 && url.searchParams.get('auto_compile') === 'true' && project.pdf && project.synctex && project.outputDigest === digest) {
             const savedNav = await navigation(project.synctex, project, [...files.values()]).catch(() => undefined);
             if (savedNav) {
-              nav = savedNav; outputDigest = digest; status('Compiled and saved in this browser.');
+              outcome.ok = true; nav = savedNav; outputDigest = digest; status('Compiled and saved in this browser.');
               return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
             }
           }
@@ -541,12 +647,12 @@ try {
           if (digest !== await sourceKey([...files.values()], packages)) { if (attempt < 3) { status('Source changed; compiling the latest version…'); continue; } throw Error('Source changed during compilation. Compile again.'); }
           project = await api.output(project, saved.files, new Blob([result.pdf], { type: 'application/pdf' }), result.synctex, digest);
           nav = await navigation(project.synctex, project, [...files.values()]); outputDigest = digest;
-          status('Compiled and saved in this browser.'); packageHint(null);
+          outcome.ok = true; status('Compiled and saved in this browser.'); packageHint(null);
           return Response.json({ status: 'success', outputFiles: outputFiles(),
             compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
         }
-      } catch (error) { compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); return Response.json({ status: 'error', outputFiles: outputFiles() }); }
-      finally { controller = undefined; }
+      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); return Response.json({ status: 'error', outputFiles: outputFiles() }); }
+      finally { controller = undefined; ended.resolve({ ...outcome, log: compileLog }); }
     }
     if (url.pathname.startsWith(`/project/${clientProject}/sync/`)) {
       const saved = await api.read(project.id);
@@ -641,7 +747,7 @@ try {
   if (joined) { // visible state only: every handler above still needs an owner-signed ticket, and the owner re-checks the grant
     const copyControls = ['#local-export', '#local-savecopy'].map(id => document.querySelector(id));
     const allowCopies = grant => { for (const node of copyControls) { node.disabled = grant !== 'copy'; node.title = grant === 'copy' ? '' : 'The project owner has not allowed copies of this project'; } };
-    lanEvents.onGrant = allowCopies; allowCopies(joined.shared.store.grant);
+    lanEvents.onGrant = grant => { allowCopies(grant); lanEvents.onAccess?.(); }; allowCopies(joined.shared.store.grant);
   }
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href]'); if (!link) return;
@@ -659,7 +765,7 @@ try {
   }, true);
   document.querySelector('#local-export').onclick = async () => {
     try { if (joined) await joined.shared.exportCopy('export'); } catch (error) { status(error.message, true); return; }
-    download(JSON.stringify({ schema: 1, project: { ...project, pdf: undefined, synctex: undefined, native: undefined }, files: resources() }), project.project + '.offline.json', 'application/json');
+    download(JSON.stringify({ schema: 1, project: { ...project, pdf: undefined, synctex: undefined, native: undefined }, files: resources(), history: await history?.dump() ?? undefined }), project.project + '.offline.json', 'application/json');
   };
   document.querySelector('#local-copies').onclick = async () => {
     try {
@@ -703,7 +809,7 @@ try {
       for (const entry of project.deleted) {
         const row = document.createElement('p'), label = document.createElement('span'), button = document.createElement('button');
         label.textContent = [...entry.files.map(file => file.path), ...entry.folders].join(', ') + ' '; button.textContent = 'Restore';
-        button.onclick = async () => { button.disabled = true; try { await change({ kind: 'restore', id: entry.id }); location.reload(); } catch (error) { status(error.message, true); button.disabled = false; } };
+        button.onclick = async () => { button.disabled = true; try { await change({ kind: 'restore', id: entry.id }); for (const file of entry.files) await history?.event('restored', { kind: 'd' }, file); location.reload(); } catch (error) { status(error.message, true); button.disabled = false; } };
         row.append(label, button); dialog.append(row);
       }
       const close = document.createElement('button'); close.textContent = 'Close'; close.onclick = () => dialog.close(); dialog.append(close);

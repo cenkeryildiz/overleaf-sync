@@ -18,6 +18,9 @@ const withPackages = host => ({ ...host, async compile(files, main, compiler) {
 /** The TeX installation this computer's packages are also active for, or null (not chosen, helper absent, no shared page). */
 export const chosenTex = () => texStatus?.().then(s => s.directory ?? null, () => null) ?? Promise.resolve(null);
 
+/** AG-05: the TeX rule for agents on a LAN participant's computer: a chosen folder with at least one engine. */
+export const texReady = () => texStatus?.().then(s => !!(s.directory && s.engines?.length), () => false) ?? Promise.resolve(false);
+
 /** lan(): the owner's running room or the participant's session (null when not sharing); joined: this tab is a participant. */
 export function mount({ lan, joined, events }) {
   // Internet rooms never contribute or send compile jobs; retain the bundled local compiler.

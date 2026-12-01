@@ -133,7 +133,7 @@ export const shelf = {
 export async function joinInternet({ link, passcode, username, events, offerReopen }) {
   const panelEvents = {};
   const wrapped = { ...events,
-    ...Object.fromEntries(['onRemote', 'onCursor', 'onFs', 'onGrant', 'onPeers', 'onResumed', 'onEnd'].map(name => [name, (...args) => events[name]?.(...args)])),
+    ...Object.fromEntries(['onRemote', 'onEntry', 'onCursor', 'onFs', 'onGrant', 'onPeers', 'onResumed', 'onEnd'].map(name => [name, (...args) => events[name]?.(...args)])),
     onLost: (reason, info) => events.onLost?.(reason, { ...info, continueHere: info.reopen ? () => room.continueHere() : undefined }),
     onTransferOffer: offer => offerBanner(room, offer), onMembers: () => panelEvents.render?.(),
     onRole: role => { events.onRole?.(role); panelEvents.render?.(); }, onRemoved: () => events.onEnd?.('The owner removed you from this room'),
