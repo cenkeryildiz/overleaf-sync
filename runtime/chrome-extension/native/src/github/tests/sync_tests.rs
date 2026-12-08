@@ -37,7 +37,8 @@ const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), (
 #[test] fn git_blob_ids_match_git() {
     assert_eq!(blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
     assert_eq!(blob_id(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
-    assert_eq!(blob_id(&vec![b'a'; 1_000_003]).len(), 40); // many blocks and an unaligned tail
+    assert_eq!(blob_id(&vec![b'a'; 1_000_003]), "d25cf38e0b4bba6401b5c6beb380789126fc90f6"); // many blocks and an unaligned tail (git hash-object)
+    assert_eq!(blob_id(b"The quick brown fox jumps over the lazy dog, 64+ bytes so the padding spills into a second block."), "118f9b6448f3f5df6d2f7aaf22969e5c524e2f6e");
 }
 #[test] fn the_first_push_mirrors_the_project_and_an_unchanged_push_makes_no_commit() {
     let (mut gh, fake, dir) = bound();
