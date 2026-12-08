@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run: node --test test/lan-transfer.test.mjs
 import test from 'node:test';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { joinRoom, MAX_MESSAGE } from '../runtime/chrome-extension/lan-room.mjs';
@@ -131,13 +133,15 @@ test('base64: native and fallback agree, and malformed input is refused', () => 
   for (const bad of ['abc', 'ab=c', 'a b=', '', 'é===', 42, null]) assert.throws(() => decode(bad), /encoding/, String(bad));
 });
 
+// A forced collection without --expose-gc (the test runner does not pass it), so the memory baseline is the same on every run.
+const collect = (() => { if (globalThis.gc) return globalThis.gc; v8.setFlagsFromString('--expose-gc'); return vm.runInNewContext('gc'); })();
 test('measured: a 20 MB project transfers exactly; time and peak memory are reported', async () => {
   const files = [{ path: 'data/blob.bin', bytes: noise(12 * 1024 * 1024, 11) }, { path: 'text/big.tex', bytes: text('Ünïcode line of text\n'.repeat(400_000)) }, { path: 'out/paper.pdf', bytes: pdf() }];
   const total = files.reduce((n, f) => n + f.bytes.length, 0), expected = new Map(files.map(f => [f.path, sha(f.bytes)]));
   let received = null, failure = null; const receiver = new SnapshotReceiver();
   const { room, connect } = harness({ record: false, onMessage: (peer, message) => handleSnapshotRequest(room, peer, message, () => ({ files, main: null })) });
   const link = connect({ onMessage: message => { receiver.accept(message).then(p => { if (p) received = p; }, e => { failure = e; }); } });
-  await link.session.joined; globalThis.gc?.(); const base = process.memoryUsage(); let peak = 0;
+  await link.session.joined; collect(); const base = process.memoryUsage(); let peak = 0; // collected first: garbage left by earlier tests must not shift the baseline
   const sampler = setInterval(() => { const m = process.memoryUsage(); peak = Math.max(peak, m.heapUsed + m.arrayBuffers + m.external - base.heapUsed - base.arrayBuffers - base.external); }, 2);
   const started = performance.now(); await link.session.send({ t: 'snapshot', req: true }); await until(() => received || failure, 60_000);
   const seconds = (performance.now() - started) / 1000; clearInterval(sampler);
