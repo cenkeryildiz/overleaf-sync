@@ -13,6 +13,7 @@ class Node {
 globalThis.document = { createElement: tag => new Node(tag) };
 const opened = []; globalThis.open = (...a) => opened.push(a);
 const { githubRows } = await import('../runtime/chrome-extension/github-ui.mjs');
+const { fakeRepoHost } = await import('./fixtures/github-fake-host.mjs');
 
 const text = row => row.querySelector('.ide-setting-description').textContent;
 const buttons = row => row.find('button');
@@ -24,10 +25,11 @@ function fakeHost(state) {
     if (op === 'connect') return { user_code: 'ABCD-1234', verification_uri: 'https://github.com/login/device', interval: 0 };
     if (op === 'poll') { if (calls.filter(c => c[0] === 'poll').length < 2) return { pending: true, interval: 0 }; state.connected = true; state.login = 'ada'; return { connected: true, login: 'ada' }; }
     if (op === 'provision') { if (args.name === 'taken') throw Error('A repository named taken already exists'); state.projects = [{ project: args.project, name: args.name, state: 'bound', repository: `ada/${args.name}` }]; return {}; }
+    if (op === 'check') return { changed: false };
     if (op === 'disconnect') { state.connected = false; state.login = null; return {}; }
   } };
 }
-const context = { project: () => 'abcdef0123456789abcdef01' };
+const context = { project: () => 'abcdef0123456789abcdef01', snapshot: async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [{ path: 'main.tex', content: 'x' }], history: null, pdf: null }) };
 
 test('an unconfigured or missing helper shows one honest row and offers nothing', async () => {
   const [row, ...rest] = await githubRows(context, fakeHost({ configured: false }));
@@ -52,4 +54,52 @@ test('connect, enter the code, then create the private repository; a refusal kee
   assert.match(text(project), /ada\/thesis/); assert.equal(project.find('a')[0].href, 'https://github.com/ada/thesis');
   assert.ok(host.calls.every(([, args]) => !JSON.stringify(args ?? {}).match(/token/i)));
   await buttons(account)[0].onclick(); assert.match(text(account), /Not connected/);
+});
+
+// GH-02: Save to GitHub and Open from GitHub for a linked project, with the status line naming each state.
+const ID = 'abcdef0123456789abcdef01';
+const linked = (edit = { text: 'one\n' }, extra = {}) => {
+  const host = fakeRepoHost(ID), copies = [];
+  const context = { project: () => ID, shared: () => !!extra.shared, snapshot: async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [{ path: 'main.tex', content: edit.text }, { path: 'a.bin', data: 'AAEC' }], history: '{"entries":[],"authorship":[]}', pdf: null }),
+    copy: async (name, pulled) => { copies.push([name, pulled]); return { id: 'new1', history: true, pdf: false }; } };
+  return { host, context, copies };
+};
+const shown = async (context, host) => { const rows = await githubRows(context, host); return { rows, save: rows[2], line: () => text(rows[2]) }; };
+
+test('a project that is not linked offers no saving; a linked one says it is not saved yet', async () => {
+  const unlinked = await githubRows({ ...linked().context, project: () => 'ffffffffffffffffffffffff' }, linked().host); assert.equal(unlinked[2].hidden, true);
+  const { host, context } = linked(); const { save, line } = await shown(context, host);
+  assert.equal(save.hidden, false); assert.equal(line(), 'Not saved to GitHub yet.'); assert.deepEqual(buttons(save).map(b => b.textContent), ['Save to GitHub now', 'Open from GitHub']);
+});
+
+test('saving verifies and reports; an unchanged save says so; the status then follows the project and GitHub', async () => {
+  const edit = { text: 'one\n' }, { host, context } = linked(edit); let { save, line } = await shown(context, host);
+  await buttons(save)[0].onclick(); assert.match(line(), /Saved to GitHub \(\d+ files\), and read back to check\./); assert.equal(host.repo.commits, 1);
+  await buttons(save)[0].onclick(); assert.match(line(), /Nothing changed/); assert.equal(host.repo.commits, 1);
+  ({ save, line } = await shown(context, host)); assert.match(line(), /^Synchronized with GitHub\. Last saved/);
+  edit.text = 'two\n'; ({ save, line } = await shown(context, host)); assert.match(line(), /^Changed here since the last save/);
+  host.repo.foreign = true; ({ save, line } = await shown(context, host)); assert.match(line(), /Changed on GitHub.*blocked.*Open from GitHub/);
+  await buttons(save)[0].onclick(); assert.match(line(), /^Failed: This project changed on GitHub.*This project here is unchanged\./); assert.equal(host.repo.commits, 1);
+});
+
+test('a failed or interrupted save names the reason and leaves the project alone; saving can be retried', async () => {
+  const { host, context } = linked(); const { save, line } = await shown(context, host);
+  host.repo.failCommit = 'GitHub is unreachable from this network. The upload may or may not have finished; save again to check';
+  await buttons(save)[0].onclick(); assert.match(line(), /^Failed: GitHub is unreachable.*save again to check\. This project here is unchanged\.$/);
+  host.repo.failCommit = null; await buttons(save)[0].onclick(); assert.match(line(), /Saved to GitHub/);
+  const incomplete = linked(); incomplete.context.snapshot = async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [{ path: 'main.tex', content: 'x' }], history: null, pdf: null });
+  const again = await shown(incomplete.context, incomplete.host); await buttons(again.save)[0].onclick(); assert.match(again.line(), /Not a complete copy: left out edit history/);
+  const bad = linked(); bad.context.snapshot = async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [{ path: '.latex-local/snapshot.json', content: 'x' }, { path: 'main.tex', content: 'x' }], history: null, pdf: null });
+  const refused = await shown(bad.context, bad.host); assert.match(refused.line(), /could not be read for saving.*keeps for its own GitHub files/);
+  await buttons(refused.save)[0].onclick(); assert.match(refused.line(), /^Failed: .*keeps for its own GitHub files/); assert.equal(bad.host.repo.commits, 0);
+});
+
+test('Open from GitHub makes a new copy and never touches the open project; a shared session cannot save', async () => {
+  const { host, context, copies } = linked(); const { save, line } = await shown(context, host);
+  await buttons(save)[0].onclick(); await buttons(save)[1].onclick();
+  assert.equal(copies.length, 1); assert.equal(copies[0][0], 'thesis (from GitHub)'); assert.equal(copies[0][1].main, 'main.tex'); assert.equal(copies[0][1].resources.find(r => r.path === 'a.bin').data, 'AAEC');
+  assert.match(line(), /Opened a new copy.*This project is unchanged\./); assert.equal(save.find('a')[0].href, '/recovery/native-workspace.html#new1');
+  const shared = linked(undefined, { shared: true }); const rows = await shown(shared.context, shared.host);
+  assert.match(rows.line(), /Not available in a shared session/); assert.ok(buttons(rows.save).every(b => b.disabled));
+  assert.ok(host.repo.calls.every(op => op !== 'connect'), 'no tokens or credentials cross this boundary'); assert.ok(shared.host.repo.calls.every(op => !op.startsWith('push')));
 });

@@ -5,6 +5,9 @@ const safe = path => typeof path === 'string' && path.length > 0 && path.length 
   !/[\\\x00-\x1f\x7f:]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..');
 // The history member written by project-zip.mjs: never a project file; anything wrong with it means no history, not a failed import.
 const HISTORY = '.latex-local/history.json', HISTORY_BYTES = 12 * 1024 * 1024;
+// A GitHub snapshot (github-snapshot.mjs) also carries these; they describe the snapshot and are never project files. GitHub's own
+// "Download ZIP" wraps everything in one folder, which is dropped when it holds the snapshot marker.
+const MARKER = '.latex-local/project.json', SNAPSHOT_ONLY = [MARKER, '.latex-local/snapshot.json', '.latex-local/output.pdf'];
 function resource(path, bytes) {
   try {
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -26,8 +29,15 @@ self.onmessage = async ({ data: files }) => {
     if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
       const reader = new ZipReader(new BlobReader(files[0]), { useWebWorkers: false, useCompressionStream: true, checkSignature: true, strictness: 'strict' });
       try {
-        for await (const file of reader.getEntriesGenerator()) {
-          const entry = name(file.filename);
+        const listed = []; // metadata only; the data is read below
+        for await (const file of reader.getEntriesGenerator()) { if (listed.push(file) > 1000) throw Error('Invalid, duplicate or excessive project paths'); }
+        const wrapper = listed.length && listed.every(file => file.filename.split('/')[0] === listed[0].filename.split('/')[0] && file.filename.includes('/')) &&
+          listed.some(file => file.filename === `${listed[0].filename.split('/')[0]}/${MARKER}`) ? listed[0].filename.split('/')[0] + '/' : '';
+        const snapshot = wrapper ? true : listed.some(file => file.filename === MARKER);
+        for (const file of listed) {
+          if (wrapper && file.filename === wrapper) continue; // the wrapper folder itself
+          const entry = name(wrapper ? file.filename.slice(wrapper.length) : file.filename);
+          if (snapshot && SNAPSHOT_ONLY.includes(entry.path)) continue;
           if (entry.path === HISTORY && !entry.directory) {
             if (file.encrypted || !(file.uncompressedSize <= HISTORY_BYTES)) continue;
             const chunks = []; let size = 0;
