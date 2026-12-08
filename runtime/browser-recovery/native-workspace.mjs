@@ -320,6 +320,14 @@ try {
     const context = { project: () => project.id, clientProject: () => clientProject, shared: () => !!lan || !!joined, file: current, view: () => document.querySelector('.cm-content')?.cmView?.view,
       text: path => { const file = files.get(path); return file?.doc ? textOf(editors.get(file.doc)) ?? file.content : undefined; }, exists: path => files.has(path),
       sources: () => [...files.values()].map(file => ({ path: file.path, content: file.doc ? textOf(editors.get(file.doc)) ?? file.content : undefined })), compileLog: () => compileLog, compiling: () => !!controller,
+      // GH-02 (github-ui.mjs): pending edits are saved first, then everything a GitHub snapshot holds is read in one turn; a copy is always a NEW project.
+      snapshot: async () => {
+        await flush(); const list = resources(), imported = !!project.pdfImported;
+        return { main: project.main, compiler: project.compiler, folders: project.folders || [], files: list.map(({ path, content, data }) => content !== undefined ? { path, content } : { path, data }),
+          history: await history?.pack(list) ?? null,
+          pdf: project.pdf ? { blob: project.pdf, imported, source: imported ? project.pdfDigest : project.outputDigest, stale: !imported && project.outputDigest !== await sourceKey(list, await packageSet()) } : null };
+      },
+      copy: (name, pulled) => import('/extension/github-snapshot.mjs').then(m => m.openCopy(globalThis.overleafLocalProjects, project.native, name, pulled)),
       // AG-02 (agent.mjs): what an agent may be told about this project. Agents in shared sessions stay refused until AG-05.
       info: () => ({ id: project.id, name: project.name || document.querySelector('meta[name="ol-projectName"]')?.content || project.main, main: project.main, compiler: project.compiler, shared: !!lan || !!joined }),
       list: () => [...files.values()].map(file => ({ path: file.path, kind: file.doc ? 'text' : 'binary', revision: file.revision,
