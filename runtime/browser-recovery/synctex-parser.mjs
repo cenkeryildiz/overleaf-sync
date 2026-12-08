@@ -69,10 +69,15 @@ export function parseSyncTex(pdfsyncBody) {
     const horizontalBlockPattern = /\(([0-9]+),([0-9]+):(-?[0-9]+),(-?[0-9]+):(-?[0-9]+),(-?[0-9]+),(-?[0-9]+)/;
     const closehorizontalBlockPattern = /\)$/;
     const elementBlockPattern = /(.)([0-9]+),([0-9]+):(-?[0-9]+),(-?[0-9]+)(:?(-?[0-9]+))?/;
+    // Element lines (the vast majority) contain none of the characters the eight patterns before the element pattern need.
+    const marked = /[{}[\]()]|Input:|[XY] Offset:/;
+    let line, plain;
+    const scan = pattern => plain ? null : line.match(pattern);
     for (let i = 1; i < lineArray.length; i++) {
-        const line = lineArray[i];
+        line = lineArray[i];
+        plain = !marked.test(line);
         //input files
-        let match = line.match(inputPattern);
+        let match = scan(inputPattern);
         if (match) {
             files[match[1]] = {
                 path: match[2],
@@ -80,7 +85,7 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         //offset
-        match = line.match(offsetPattern);
+        match = scan(offsetPattern);
         if (match) {
             if (match[1].toLowerCase() === 'x') {
                 pdfsyncObject.offset.x = parseInt(match[2]) / unit;
@@ -95,7 +100,7 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         //new page
-        match = line.match(openPagePattern);
+        match = scan(openPagePattern);
         if (match) {
             currentPage = {
                 page: parseInt(match[1]),
@@ -109,14 +114,14 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         // close page
-        match = line.match(closePagePattern);
+        match = scan(closePagePattern);
         if (match && currentPage !== undefined) {
             pages[match[1]] = currentPage;
             currentPage = undefined;
             continue;
         }
         // new V block
-        match = line.match(verticalBlockPattern);
+        match = scan(verticalBlockPattern);
         if (match) {
             if (currentPage === undefined || currentElement === undefined) {
                 console.log(`Error: parse error at line ${i}. Any new V block is not allowed here.`);
@@ -143,7 +148,7 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         // close V block
-        match = line.match(closeverticalBlockPattern);
+        match = scan(closeverticalBlockPattern);
         if (match) {
             if (currentElement !== undefined && isBlock(currentElement) && isBlock(currentElement.parent) && currentElement.parent.blocks !== undefined) {
                 currentElement.parent.blocks.push(currentElement);
@@ -152,7 +157,7 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         // new H block
-        match = line.match(horizontalBlockPattern);
+        match = scan(horizontalBlockPattern);
         if (match) {
             if (currentPage === undefined || currentElement === undefined) {
                 console.log(`Error: parse error at line ${i}. Any new H block is not allowed here.`);
@@ -180,7 +185,7 @@ export function parseSyncTex(pdfsyncBody) {
             continue;
         }
         // close H block
-        match = line.match(closehorizontalBlockPattern);
+        match = scan(closehorizontalBlockPattern);
         if (match) {
             if (currentElement !== undefined && isBlock(currentElement) && isBlock(currentElement.parent) && currentElement.parent.blocks !== undefined) {
                 currentElement.parent.blocks.push(currentElement);
