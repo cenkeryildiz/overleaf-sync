@@ -174,7 +174,9 @@ export async function startHost({ helper, source, permission = () => true, onRem
       if (m.req !== true) throw Error('Unknown snapshot request');
       return queue(async () => { // the tree, its change number and the bytes are taken together; later changes follow in order
         const { docs, folders, ...project } = source.tree();
-        await room.sendTo(peer, { t: 'tree', docs, folders: tree.folders, seq: fsSeq });
+        // moved: earlier names of files renamed during this session, so a participant that was away shows a rename as one (SU-05)
+        const moved = Object.fromEntries([...aliases].filter(([from, to]) => tree.isFile(to) && !tree.isFile(from)).slice(-1000));
+        await room.sendTo(peer, { t: 'tree', docs, folders: tree.folders, seq: fsSeq, moved });
         if (m.parts === true) await offerSnapshot(room, peer, project).catch(() => {}); // SU-08: parts follow on request ('want')
         else handleSnapshotRequest(room, peer, m, () => project)?.catch(() => {});
       });
@@ -243,6 +245,9 @@ export async function startHost({ helper, source, permission = () => true, onRem
     cursor(c) { return room.broadcast({ t: 'cursor', name: NAME, ...c }).catch(() => {}); },
     participants: () => room.participants,
     setGrant: async (peer, grant) => { await room.setGrant(peer, grant); group.grant(peer, grant); },
+    /** SU-05: participants whose connection was lost and who may still resume ({name, grant}); setAwayGrant changes what a resume gets. */
+    away: () => stopped ? [] : room.away,
+    setAwayGrant: (name, grant) => room.setAwayGrant(name, grant),
     group,
     revoke: peer => room.revoke(peer),
     /** Remove one participant: their session ends and new joins need the new passcode this returns. */

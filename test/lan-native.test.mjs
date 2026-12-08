@@ -52,7 +52,7 @@ class Editor {
   #pump() {
     if (this.inflight || !this.pending.length) return;
     this.inflight = this.pending.shift();
-    this.ctl.edit(this.path, { op: this.inflight, v: this.version }).then(applied => {
+    this.ctl.edit(this.path, { op: this.inflight, v: this.version, ...(this.src ? { src: this.src } : {}) }).then(applied => { // src: authorship (authorship.mjs)
       if (applied === null) return; // reconciliation dropped it (clearInflightAndPendingOps already ran)
       assert.equal(applied, this.version, 'acknowledgement version');
       this.version++; this.inflight = null; this.acks++; this.#pump();
@@ -272,7 +272,7 @@ import { settle } from './lan-transfer-harness.mjs';
 const noise = (length, seed = 1) => { const out = new Uint8Array(length); let s = seed >>> 0; for (let i = 0; i < length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; out[i] = s >>> 24; } return out; };
 const hex = bytes => Buffer.from(bytes).toString('hex');
 /** Owner project like native-workspace: text docs (bytes = UTF-8 of the saved text), binary files, folders; apply() mutates it. */
-async function fsRoom() {
+async function fsRoom({ permission } = {}) {
   const r = relay(), files = new Map(), folders = new Set(['figures', 'empty/nested']), applied = [], open = [], project = { main: 'main.tex' };
   // like native-workspace: an open editor follows a rename and closes on delete
   const follow = (ctl, op) => { for (const x of open) if (x.ctl === ctl && x.path && op.from && (x.path === op.from || x.path.startsWith(op.from + '/'))) x.path = op.kind === 'relocate' ? op.to + x.path.slice(op.from.length) : null; };
@@ -301,10 +301,10 @@ async function fsRoom() {
     },
   };
   const route = ctl => (path, e) => open.find(x => x.ctl === ctl && x.path === path)?.remote(e.op, e.v);
-  host = await startHost({ helper: r.helper, source, onPeers: () => {}, onRemote: (...a) => route(host)(...a) });
+  host = await startHost({ helper: r.helper, source, permission, onPeers: () => {}, onRemote: (...a) => route(host)(...a) });
   const join = async (username, options = {}) => {
     const seen = [], ctl = await joinSession({ ...options, link: host.link, passcode: host.passcode, username, WebSocketImpl: r.Socket, onEnd: reason => (ctl.ended = reason),
-      onRemote: (...a) => route(ctl)(...a), onFs: op => { seen.push(op); follow(ctl, op); options.onFs?.(op); return { seenBy: username, kind: op.kind }; } });
+      onRemote: (...a) => route(ctl)(...a), onFs: async op => { seen.push(op); follow(ctl, op); await options.onFs?.(op); return { seenBy: username, kind: op.kind }; } });
     ctl.seen = seen; return ctl;
   };
   const edit = async (ctl, path) => { const e = new Editor(ctl, path, ctl === host ? host.join(path) : await ctl.join(path)); open.push(e); return e; };
@@ -489,6 +489,125 @@ assert.equal(ada.store.main, 'body/a.tex'); assert.equal(bob.store.main, 'body/a
   const eve = await join('Eve'); assert.equal(eve.main, 'body/a.tex');
 });
 
+
+// ---- SU-05: stronger rejoin ---------------------------------------------------------------------------------------------------
+const deliverTo = editor => (op, v) => editor.remote(op, v);
+test('SU-05 a rename made while away is shown as a rename: the open file, its unsent edit and its authorship move with it', async () => {
+  const { r, host, join, edit, same } = await fsRoom(); let shown = null;
+  const ada = await join('Ada', { retries: [], onFs: op => shown?.apply(op) }); shown = view(ada);
+  const a = await edit(ada, 'sec/a.tex'); a.src = 'a:Ada';
+  a.submit([{ p: 0, i: 'BEFORE:' }]); await until(() => a.idle);
+  live(r).cut(); await until(() => ada.state === 'lost');
+  a.submit([{ p: 0, i: 'AWAY:' }]); // unsent while away
+  await host.fs({ kind: 'relocate', from: 'sec', to: 'chapters 😀' }); await host.fs({ kind: 'relocate', from: 'figures/plot.png', to: 'plot 🎉.png' });
+  const start = ada.seen.length; await ada.rejoin(); await until(() => ada.state === 'live' && a.idle); await settle();
+  const ops = ada.seen.slice(start);
+  assert.deepEqual(ops.filter(o => o.kind === 'relocate').map(o => [o.from, o.to]), [['sec/a.tex', 'chapters 😀/a.tex'], ['figures/plot.png', 'plot 🎉.png']]);
+  assert.deepEqual(ops.filter(o => o.kind === 'put').map(o => o.path), [], 'nothing shown as delete + add');
+  assert.equal(a.path, 'chapters 😀/a.tex'); assert.ok(same(ada) && shown.matches());
+  const shared = host.docs()['chapters 😀/a.tex'];
+  assert.equal(shared.text, a.text); assert.equal(count(a.text, 'AWAY:'), 1); assert.equal(count(a.text, 'BEFORE:'), 1);
+  assert.deepEqual(shared.spans.filter(([, k]) => k === 'a:Ada'), [[12, 'a:Ada']], 'both edits keep their author across the rename');
+  a.submit([{ p: a.text.length, i: '!' }]); await until(() => a.idle && host.text('chapters 😀/a.tex').endsWith('!'));
+});
+
+test('SU-05 an open file deleted while away keeps its unsent edits: never automatic; keep adds them as a new file before the deletion shows', async () => {
+  let deny = false; const { r, host, join, edit, same, files } = await fsRoom({ permission: ({ message }) => !(deny && message.t === 'fs') });
+  let shown = null; const ada = await join('Ada', { retries: [], onFs: op => shown?.apply(op) }); shown = view(ada);
+  const a = await edit(ada, 'sec/a.tex');
+  live(r).cut(); await until(() => ada.state === 'lost');
+  a.submit([{ p: 0, i: 'MINE:' }]);
+  await host.fs({ kind: 'remove', from: 'sec' });
+  await ada.rejoin(); await until(() => ada.state === 'live'); await settle();
+  assert.equal(a.path, 'sec/a.tex', 'the open file stays shown until the participant chooses');
+  assert.equal(await reconcile(ada, 'sec/a.tex', a, deliverTo(a)), false, 'auto never drops unsent edits');
+  deny = true; // interrupted: the owner refuses the copy; nothing may be dropped
+  await assert.rejects(reconcile(ada, 'sec/a.tex', a, deliverTo(a), 'keep'));
+  assert.equal(a.path, 'sec/a.tex'); assert.equal(a.text, 'MINE:alpha\nbeta\r\n');
+  deny = false;
+  assert.equal(await reconcile(ada, 'sec/a.tex', a, deliverTo(a), 'keep'), true); await settle();
+  assert.equal(new TextDecoder().decode(files.get('a (my version).tex').bytes), 'MINE:alpha\nbeta\r\n', 'kept at the top level: its folder is gone');
+  assert.equal(a.path, null, 'the deletion reached the native tree after the copy'); assert.ok(same(ada) && shown.matches());
+});
+
+test('SU-05 a same-size binary replaced while away is detected by its digest', async () => {
+  const { r, host, join, same } = await fsRoom(); let shown = null;
+  const ada = await join('Ada', { retries: [], onFs: op => shown?.apply(op) }); shown = view(ada);
+  live(r).cut(); await until(() => ada.state === 'lost');
+  const next = noise(CHUNK + 1234, 77); // same size as figures/plot.png, other bytes
+  await host.fs({ kind: 'remove', from: 'figures/plot.png' }); await host.fs({ kind: 'put', path: 'figures/plot.png', doc: false, bytes: next });
+  const start = ada.seen.length; await ada.rejoin(); await until(() => ada.state === 'live'); await settle();
+  const ops = ada.seen.slice(start).map(o => [o.kind, o.path ?? o.from]);
+  assert.deepEqual(ops, [['remove', 'figures/plot.png'], ['put', 'figures/plot.png']]);
+  assert.equal(hex(ada.seen.at(-1).bytes), hex(next)); assert.ok(same(ada) && shown.matches());
+  assert.deepEqual(treeChanges({ tree: new ProjectTree({ files: [['x.bin', 3]] }), docs: new Set(), sums: new Map([['x.bin', 'a']]) },
+    { tree: new ProjectTree({ files: [['y.bin', 3]] }), docs: new Set(), sums: new Map([['y.bin', 'b']]), moved: new Map([['x.bin', 'y.bin']]) }),
+  [{ kind: 'remove', from: 'x.bin' }, { kind: 'put', path: 'y.bin', size: 3, doc: false }], 'renamed and replaced: remove + put');
+});
+
+test('SU-05 the owner sees who is away and can downgrade them before they return', async () => {
+  const { r, host, join } = await room();
+  const ada = await join('Ada', undefined, undefined, { retries: [] }); await ada.open('main.tex');
+  await host.setGrant(host.participants()[0].peer, 'copy'); await until(() => ada.grant === 'copy');
+  assert.deepEqual(host.away(), []);
+  live(r).cut(); await until(() => ada.state === 'lost' && !host.participants().length);
+  assert.deepEqual(host.away(), [{ name: 'Ada', grant: 'copy' }]);
+  host.setAwayGrant('Ada', 'online'); assert.deepEqual(host.away(), [{ name: 'Ada', grant: 'online' }]);
+  assert.throws(() => host.setAwayGrant('Nobody', 'online'), /Unknown/); assert.throws(() => host.setAwayGrant('Ada', 'owner'), /Unknown/);
+  await ada.rejoin(); assert.equal(ada.grant, 'online'); assert.equal(ada.gate.locked, true); assert.deepEqual(host.away(), []);
+  await assert.rejects(ada.exportCopy('export'), { code: 'denied' });
+  ada.leave(); await until(() => ada.ended); assert.deepEqual(host.away(), [], 'leaving is not being away');
+  await host.stop();
+});
+
+test('SU-05 keep in a new room detects an edit made in the old room: both versions kept, nothing overwritten automatically', async () => {
+  const { r, host, join, source, store } = await room();
+  const ada = await join('Ada', undefined, undefined, { retries: [] });
+  const a = await ada.open('main.tex'), b = await ada.open('sec/a.tex');
+  a.submit([{ p: 0, i: 'OLDROOM:' }]); await until(() => a.idle && host.text('main.tex').startsWith('OLDROOM:')); // acknowledged in the old room
+  live(r).cut(); await until(() => ada.state === 'lost');
+  a.submit([{ p: a.text.length, i: '|UNSENT' }]);
+  await host.stop(); // the owner shares again from a copy that lacks the old room's edit (the store was never persisted to)
+  store.get('sec/a.tex').content = 'alpha + owner'; // only added text: nothing of the old room is lost
+  const host2 = await startHost({ helper: r.helper, source, onPeers: () => {} });
+  await ada.rejoin({ link: host2.link, passcode: host2.passcode });
+  assert.equal(await reconcile(ada, 'sec/a.tex', b, deliverTo(b)), true, 'the new room only added text: adopting it loses nothing');
+  assert.equal(b.text, 'alpha + owner');
+  assert.equal(await reconcile(ada, 'main.tex', a, deliverTo(a)), false, 'auto never overwrites the old room\'s edit');
+  assert.equal(host2.text('main.tex') ?? store.get('main.tex').content, FILES['main.tex']);
+  assert.equal(await reconcile(ada, 'main.tex', a, deliverTo(a), 'keep'), true);
+  await until(() => a.idle && host2.text('main.tex').includes('|UNSENT'));
+  assert.equal(a.text, host2.text('main.tex')); assert.ok(!a.text.includes('OLDROOM:'), 'the room\'s text is not overwritten');
+  await until(() => ada.store.has('main (my version).tex')); assert.equal(ada.store.readText('main (my version).tex'), 'OLDROOM:' + FILES['main.tex'] + '|UNSENT', 'the old room\'s version is kept beside it');
+  await host2.stop();
+});
+
+test('SU-05 reconcile: a fork reported by the owner (diverged, unknown base) is never adopted automatically; discard still keeps the old version', async () => {
+  const calls = [], ctl = { adopt: async () => ({ text: 'room', v: 4, fork: 'diverged' }), park: () => calls.push('park'), keep: async (path, text) => calls.push(['keep', path, text]), rebase: (path, x) => calls.push(['rebase', x.v]) };
+  const doc = { getSnapshot: () => 'old room', getPendingOp: () => null, getInflightOp: () => null, getVersion: () => 7, clearInflightAndPendingOps: () => calls.push('clear') };
+  const delivered = [];
+  assert.equal(await reconcile(ctl, 'x.tex', doc, (op, v) => delivered.push([op, v])), false);
+  assert.equal(await reconcile(ctl, 'x.tex', doc, (op, v) => delivered.push([op, v]), 'discard'), true);
+  assert.deepEqual(calls, ['park', ['keep', 'x.tex', 'old room'], 'clear', ['rebase', 8]]);
+  assert.equal(delivered.length, 1);
+});
+
+test('SU-05 interrupted rejoin: a connection lost while the native tree is replaying finishes that replay before the next one; nothing is lost or doubled', async () => {
+  const { r, host, join, edit, same } = await fsRoom(); let shown = null, gate = null;
+  const ada = await join('Ada', { retries: [], onFs: async op => { shown?.apply(op); if (gate && op.kind === 'relocate') { const g = gate; gate = null; await g.wait; } } }); shown = view(ada);
+  const a = await edit(ada, 'sec/a.tex');
+  live(r).cut(); await until(() => ada.state === 'lost');
+  a.submit([{ p: 0, i: 'ONCE:' }]);
+  await host.fs({ kind: 'relocate', from: 'sec/a.tex', to: 'b.tex' }); await host.fs({ kind: 'relocate', from: 'figures', to: 'pics' });
+  let open; gate = { wait: new Promise(resolve => { open = resolve; }) };
+  const first = ada.rejoin(); await until(() => gate === null); // the replay is waiting inside the native tree
+  live(r).cut(); await until(() => ada.state === 'lost');
+  await host.fs({ kind: 'relocate', from: 'b.tex', to: 'c.tex' }); await host.fs({ kind: 'relocate', from: 'pics/plot.png', to: 'p.png' }); // builds on the waiting replay
+  const held = ada.store, second = ada.rejoin(); await until(() => ada.store !== held); await settle(); open(); await first; await second; // the second connection is adopted while the first replay still waits
+  await until(() => ada.state === 'live' && a.idle); await settle();
+  assert.ok(same(ada) && shown.matches()); assert.equal(a.path, 'c.tex');
+  assert.equal(count(host.text('c.tex'), 'ONCE:'), 1); assert.equal(a.text, host.text('c.tex'));
+});
 
 test('missing sharing host acknowledges Chrome errors and rejects pending calls', async t => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'chrome'); let reads = 0, disconnected;

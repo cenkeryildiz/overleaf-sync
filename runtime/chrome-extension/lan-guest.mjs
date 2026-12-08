@@ -9,6 +9,7 @@ import { CONNECT, FIND } from './p2p-signal.mjs';
 import { GrantGate, saveStandaloneCopy, exportCopy, copyResources } from './lan-grants.mjs';
 import { apply, invert, diff } from './lan-ot.mjs';
 import { ProjectTree, SnapshotReceiver, streamFiles, rekey, within } from './lan-transfer.mjs';
+import { keepName } from './p2p-reconcile.mjs';
 
 const randomHex = bytes => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, '0')).join('');
 const TIMEOUT = 15000, HOLD = 5000;
@@ -75,7 +76,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   };
   const release = (path, f) => { const held = f.hold ?? []; f.hold = null; for (const e of held) entry(path, e); for (const o of f.out) transmit(o); };
   const resumed = () => { if (--syncs > 0) return; syncs = 0; state = 'live'; onResumed(conflicts.splice(0)); };
-  const conflict = (path, hi) => { const f = files.get(path); Object.assign(f, { syncing: false, stale: true, hold: null, hi: Number.isSafeInteger(hi) ? hi : undefined }); conflicts.push(path); resumed(); };
+  // fork: the owner's history lacks ours ('diverged', 'unknown_base'): our copy holds edits made in the old room that the owner's text may not have
+  const conflict = (path, hi, reason) => { const f = files.get(path); Object.assign(f, { syncing: false, stale: true, hold: null, hi: Number.isSafeInteger(hi) ? hi : undefined, fork: reason === 'diverged' || reason === 'unknown_base' ? reason : undefined }); conflicts.push(path); resumed(); };
   function sync(path) {
     const f = files.get(path); f.syncing = true; f.hold ??= []; f.replay = Promise.resolve(); syncs++;
     conn.session.send({ t: 'update', k: 'sync', path, cid, base: f.known, ...(f.at ? { at: f.at } : {}) }).catch(() => {});
@@ -94,6 +96,15 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       if (m.done && f.syncing) { f.syncing = false; release(m.path, f); resumed(); }
     });
   }
+  /** Open files, their unacknowledged edits and pending joins follow a rename (to) or fail on delete (to = null). */
+  const follow = (from, to) => {
+    for (const o of [...byKey.values()]) if (within(o.path, from)) {
+      if (to === null) finish(o, null, Error('The file was deleted'));
+      else { byKey.delete(o.key); o.path = to + o.path.slice(from.length); o.key = `${o.path}\0${o.id}`; byKey.set(o.key, o); }
+    }
+    rekey(files, from, to); rekey(counters, from, to);
+    for (const w of rekey(waiting, from, to)) w.reject(Error('The file was deleted'));
+  };
   /** One owner-accepted file-tree change on connection c, in the owner's order: its memory copy, open files, then the editor. */
   const change = async (c, m, upload) => {
     if (!Number.isSafeInteger(m.seq) || m.seq <= c.seq) return; // already part of the received project
@@ -107,15 +118,9 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     const moved = c.tree.apply(op); c.seq = m.seq;
     if (op.kind === 'doc' || (op.kind === 'put' && op.doc)) c.docs.add(op.path);
     for (const [from, to] of moved) if (c.docs.delete(from) && to !== null) c.docs.add(to);
-    if (op.from && c === conn) { // open files, their unacknowledged edits and pending joins follow the rename, or fail on delete
-      const to = op.kind === 'relocate' ? op.to : null;
-      for (const o of [...byKey.values()]) if (within(o.path, op.from)) {
-        if (to === null) finish(o, null, Error('The file was deleted'));
-        else { byKey.delete(o.key); o.path = to + o.path.slice(op.from.length); o.key = `${o.path}\0${o.id}`; byKey.set(o.key, o); }
-      }
-      rekey(files, op.from, to); rekey(counters, op.from, to);
-      for (const w of rekey(waiting, op.from, to)) w.reject(Error('The file was deleted'));
-    }
+    if (op.kind === 'put') c.sums.set(op.path, upload.sums.get(op.path)); else if (op.kind === 'doc') c.sums.delete(op.path);
+    else if (op.from) rekey(c.sums, op.from, op.kind === 'relocate' ? op.to : null);
+    if (op.from && c === conn) follow(op.from, op.kind === 'relocate' ? op.to : null);
     // the native tree follows the adopted connection only; a connection adopted later shows its tree once, through treeChanges
     const result = c.shown ? await (async () => onFs({ ...op, ...(bytes ? { bytes } : {}), by: typeof m.by === 'string' ? m.by : '', src: m.src }))().catch(error => error) : undefined;
     if (typeof m.ref === 'string') settle(`fs:${m.ref}`, !(result instanceof Error), result);
@@ -135,6 +140,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     if (m.t === 'tree') {
       if (!c.treeSeen && Array.isArray(m.docs) && m.docs.length <= 1000 && m.docs.every(p => typeof p === 'string') && Number.isSafeInteger(m.seq)) {
         c.treeSeen = true; c.docs = new Set(m.docs); c.seq = m.seq; c.folders = Array.isArray(m.folders) && m.folders.length <= 1000 ? m.folders.filter(p => typeof p === 'string') : [];
+        const moved = m.moved && typeof m.moved === 'object' ? Object.entries(m.moved) : []; // earlier names of renamed files (SU-05); only paths of both trees are used
+        c.moved = new Map(moved.length <= 1000 ? moved.filter(([from, to]) => typeof to === 'string' && from !== to) : []);
       }
       return;
     }
@@ -147,11 +154,11 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       case 'refused': {
         const o = m.id && byKey.get(`${m.path}\0${m.id}`);
         if (o) finish(o, null, Error(`Refused by the owner (${m.reason})`));
-        else if (!m.id && files.get(m.path)?.syncing) conflict(m.path, m.hi); // the log no longer covers us; hi says which of our edits it applied
+        else if (!m.id && files.get(m.path)?.syncing) conflict(m.path, m.hi, m.reason); // the log no longer covers us; hi says which of our edits it applied
         else settle(`${m.path}\0join`, false, Error(`Refused by the owner (${m.reason})`));
         break;
       }
-      case 'denied': { const o = byKey.get(String(m.ref)); if (o) finish(o, null, Error('The owner has not allowed this action')); else settle(String(m.ref), false, Error('The owner has not allowed this action')); break; }
+      case 'denied': { const o = byKey.get(String(m.ref)); if (o) finish(o, null, Error('The owner has not allowed this action')); else settle(m.request === 'fs' ? `fs:${m.ref}` : String(m.ref), false, Error('The owner has not allowed this action')); break; }
       case 'remote': if (typeof m.id === 'string' && !m.id.startsWith(cid + '.') && Array.isArray(m.ops)) entry(m.path, m); break;
       case 'sync': page(m); break;
       case 'presence': if (Array.isArray(m.names) && m.names.length <= 64) onPresence(m.names.filter(n => typeof n === 'string' && n !== name)); break;
@@ -161,7 +168,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   /** One authenticated connection with a freshly transferred project; nothing is adopted until it is complete. */
   async function open(t, pass, resume) {
     const c = { gate: new GrantGate({ roomId: t.roomId, name }), blobs: new SnapshotReceiver(), docs: null, folders: [], treeSeen: false, seq: 0, tree: null, blob: null,
-      tail: Promise.resolve(), early: [], dead: false };
+      tail: Promise.resolve(), early: [], dead: false, sums: new Map(), moved: new Map(), deferred: [] }; // sums: content digest per file, kept apart from the (wipeable) store
     const transfer = new Promise((resolve, reject) => { c.project = { resolve, reject }; }); transfer.catch(() => {});
     const socket = new (t.p2p ? P2PSocketImpl ?? p2pSocket() : WebSocketImpl)(t.url); socket.binaryType = 'arraybuffer';
     await new Promise((resolve, reject) => { // a dropped SYN (firewall, isolated Wi-Fi) never fires onerror: bound the wait
@@ -192,7 +199,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       const received = await Promise.race([transfer, timeout]);
       await (c.tail = c.tail.then(async () => { // the tree message precedes the bytes; changes made meanwhile are replayed on top, in order
         if (!c.docs) throw Error('The owner sent an incomplete project');
-        c.tree = new ProjectTree({ files: [...received.files].map(([path, bytes]) => [path, bytes.length]), folders: c.folders, main: received.main });
+        c.tree = new ProjectTree({ files: [...received.files].map(([path, bytes]) => [path, bytes.length]), folders: c.folders, main: received.main }); c.sums = new Map(received.sums);
         for (const [m, upload] of c.early.splice(0)) await change(c, m, upload);
       }));
       await Promise.race([beforeAdopt(c.session, { first: !conn, docs: c.docs }), timeout]);
@@ -222,6 +229,16 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     if (i >= retries.length) { if (state === 'lost') onLost(reason, { retrying: false }); return; }
     timer = setTimeout(() => rejoin().catch(error => { if (state === 'lost') retry(i + 1, error.message); }), retries[i]);
   }
+  // ---- SU-05: tree changes that wait for the participant's choice about an open file the owner deleted while it was away
+  const held = from => [...files].some(([path, f]) => f.out.length && within(path, from));
+  const blocked = (c, op) => c.deferred.some(d => d.kind === 'remove' && [op.from, op.to, op.path].some(p => typeof p === 'string' && within(p, d.from)));
+  const show = async (c, op) => { // one view entry that failed must not block the rest
+    try { const bytes = op.kind === 'put' ? c.store.read(op.path) : undefined; await onFs({ ...op, ...(bytes ? { bytes } : {}), by: '' }); } catch {}
+  };
+  const unblock = c => (c.tail = c.tail.then(async () => {
+    const waiting = c.deferred; c.deferred = [];
+    for (const op of waiting) if (blocked(c, op) || (op.kind === 'remove' && held(op.from))) c.deferred.push(op); else await show(c, op);
+  }).catch(() => {}));
   /** Rejoin after a loss: the same link resumes (passcode kept in memory); another link is a new room and every open file is a conflict. */
   async function rejoin({ link: next, passcode: pass } = {}) {
     if (state === 'ended') throw Error('This session has ended');
@@ -232,20 +249,24 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     try { c = await open(t, pass || code, same ? token : undefined); }
     catch (error) { state = 'lost'; if (error.code === 'resume') end('The owner removed you from this session'); throw error; }
     if (state === 'ended') { c.dead = true; c.session.leave(); throw Error('This session has ended'); } // left while reconnecting
-    const before = { tree: conn.tree, docs: conn.docs };
+    const before = { tree: conn.tree, docs: conn.docs, sums: conn.sums };
+    c.deferred = conn.deferred; // removals still waiting for an earlier choice stay waiting
+    const earlier = conn.tail; // a replay of an earlier rejoin that was cut short finishes first: the native tree never sees two interleaved
     adopt(c); target = t; current = next || current; code = pass || code;
     onGrant(c.welcome.grant);
-    // File-tree changes made while we were away reach the native tree before any later change (both run on c.tail).
-    const shown = c.tail.then(async () => {
+    // File-tree changes made while we were away reach the native tree before any later change (both run on c.tail). A rename moves
+    // the open file and its unsent edits along; removing an open file with unsent edits waits until the participant chooses (reconcile).
+    const shown = Promise.all([earlier, c.tail]).then(async () => {
       for (const op of treeChanges(before, c)) {
-        const bytes = op.kind === 'put' ? c.store.read(op.path) : undefined;
-        await (async () => onFs({ ...op, ...(bytes ? { bytes } : {}), by: '' }))().catch(() => {}); // one view entry that failed must not block the rest
+        if (blocked(c, op) || (op.kind === 'remove' && held(op.from))) { c.deferred.push(op); continue; }
+        await show(c, op);
+        if (op.kind === 'relocate') follow(op.from, op.to);
       }
       c.shown = true;
     });
     c.tail = shown.catch(() => {}); await shown;
     if (c.dead) return; // lost again meanwhile: lost() already locked editing and retries
-    if (!same) { counters.clear(); for (const f of files.values()) Object.assign(f, { stale: true, hold: null }); conflicts = [...files.keys()]; }
+    if (!same) { counters.clear(); for (const f of files.values()) Object.assign(f, { stale: true, hold: null, fork: 'room' }); conflicts = [...files.keys()]; }
     syncs = 1; // released by resumed() below once every file has caught up
     for (const [path, f] of files) if (!f.stale) { if (c.docs.has(path)) sync(path); else conflicts.push(path), f.stale = true; }
     resumed();
@@ -298,12 +319,26 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       cursor: ({ path, row, column }) => state === 'live' ? conn.session.send({ t: 'cursor', path, row, column }).catch(() => {}) : Promise.resolve(),
       cursors: () => [...cursors.values()],
       rejoin,
-      /** The owner's current text for a conflicted file; its remote edits are held until rebase(). */
+      /**
+       * The owner's current text for a conflicted file; its remote edits are held until rebase(). gone: the owner deleted the file
+       * while we were away (keep() / drop() settle it); fork: the owner's history lacks ours ('diverged', 'unknown_base', or 'room':
+       * a new room, whose history is unknown).
+       */
       async adopt(path) {
+        if (!conn.docs.has(path) && files.has(path)) return { gone: true };
         const s = await request(path), f = files.get(path) ?? { off: 0, out: [], syncing: false };
         files.set(path, Object.assign(f, { known: s.v, at: s.at, hold: [], overflow: false, stale: false, floor: undefined, expect: undefined }));
-        return { ...s, applied: f.hi !== undefined && f.out[0]?.n <= f.hi }; // applied: the owner's text already holds our in-flight edit
+        return { ...s, applied: f.hi !== undefined && f.out[0]?.n <= f.hi, fork: f.fork }; // applied: the owner's text already holds our in-flight edit
       },
+      /** SU-05: this participant's version of a conflicted file, added next to it as a new shared file (both versions kept). Resolves with its path. */
+      async keep(path, text) {
+        const dir = path.slice(0, Math.max(0, path.lastIndexOf('/'))), at = dir && !conn.tree.folders.includes(dir) ? path.slice(dir.length + 1) : path; // its folder is gone too: top level
+        const name = keepName(at, new Set([...conn.tree.paths, ...conn.tree.folders].map(p => p.normalize('NFC').toLowerCase())));
+        await this.fs({ kind: 'put', path: name, doc: true, bytes: new TextEncoder().encode(text) });
+        return name;
+      },
+      /** A file the owner deleted while we were away: forget its unsent edits here and let the deletion reach the native tree. */
+      drop(path) { this.forget(path); return unblock(conn); },
       /** Keep a conflicted file aside (no remote edits) until the participant chooses. */
       park(path) { const f = files.get(path); if (f) Object.assign(f, { hold: null, stale: true }); },
       /** After adopt(): the editor now stands at version v; `op` is its in-flight edit to resend, or null to drop it. */
@@ -313,7 +348,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
         f.off = f.known - v; f.floor = v;
         const out = [...f.out];
         if (f.hi !== undefined) { counters.set(path, f.hi); if (out[0]?.n <= f.hi) finish(out.shift(), null); } // applied before the loss: reconcile acknowledged it in the editor; the next id follows the owner's
-        f.hi = undefined;
+        f.hi = undefined; f.fork = undefined;
         const [first, ...rest] = out;
         for (const o of rest) finish(o, null); // shortcut: the native client has one edit in flight; extra ones would be dropped here
         if (first && op) { name_(first, (counters.get(path) ?? 0) + 1); counters.set(path, first.n); Object.assign(first, { base: f.known, ops: op }); }
@@ -333,23 +368,39 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
 }
 
 /**
- * The file-tree ops that turn the view of `before` ({tree, docs}) into `after` ({tree, docs}), in an order onFs accepts:
- * removals (outermost only), new folders (parents first), new files (put; text or binary as `after` says), then the main file.
- * A file whose kind or size changed is removed and put again. shortcut: a rename while away shows as remove + put (an open
- * file in it then reconciles as deleted), and a same-size binary replaced in place is not detected; send content digests in
- * the tree message to catch both.
+ * The file-tree ops that turn the view of `before` ({tree, docs, sums?}) into `after` ({tree, docs, sums?, moved?}), in an order onFs
+ * accepts: removals (outermost only), new folders (parents first), renames, removals of folders a rename emptied, new files (put;
+ * text or binary as `after` says), then the main file. A file whose kind or size changed, or a binary whose digest (`sums`, path ->
+ * sha256) changed, is removed and put again. A file gone from its path shows as a rename when `after.moved` (the owner's earlier
+ * names) or, for a binary, one equal digest names its new path; a binary renamed and replaced shows as remove + put.
+ * shortcut: a text file renamed while a coordinator handover was going on has no `moved` entry and shows as remove + put.
  */
 export function treeChanges(before, after) {
-  const was = before.tree, now = after.tree, gone = new Set();
-  for (const path of was.paths) if (!now.isFile(path) || before.docs.has(path) !== after.docs.has(path) || (!after.docs.has(path) && was.size(path) !== now.size(path))) gone.add(path);
-  const folders = new Set(now.folders);
+  const was = before.tree, now = after.tree, gone = new Set(), sum = (side, path) => side.sums?.get(path) ?? null;
+  const binary = (side, path) => !side.docs.has(path);
+  const replaced = path => binary(after, path) && (was.size(path) !== now.size(path) || (sum(before, path) !== null && sum(after, path) !== null && sum(before, path) !== sum(after, path)));
+  for (const path of was.paths) if (!now.isFile(path) || before.docs.has(path) !== after.docs.has(path) || replaced(path)) gone.add(path);
+  const folders = new Set(now.folders), old = new Set(was.folders);
   for (const path of was.folders) if (!folders.has(path)) gone.add(path);
-  const outer = path => { for (let p = path.slice(0, Math.max(0, path.lastIndexOf('/'))); p; p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) if (gone.has(p)) return false; return true; };
-  const depth = path => path.split('/').length, old = new Set(was.folders);
+  const fresh = new Set(now.paths.filter(path => !was.isFile(path) || gone.has(path))), moves = new Map();
+  for (const from of gone) {
+    if (!was.isFile(from) || now.isFile(from)) continue;
+    let to = after.moved?.get(from);
+    if (to === undefined && binary(before, from) && sum(before, from) !== null) { const same = [...fresh].filter(p => binary(after, p) && sum(after, p) === sum(before, from)); if (same.length === 1) [to] = same; }
+    if (!fresh.has(to) || old.has(to) || binary(before, from) !== binary(after, to)) continue;
+    if (binary(before, from) && (sum(before, from) === null || sum(before, from) !== sum(after, to))) continue;
+    moves.set(from, to); fresh.delete(to);
+  }
+  const holds = path => [...moves.keys()].some(from => from !== path && within(from, path)); // a folder still holding a file to rename
+  const outer = set => path => { for (let p = path.slice(0, Math.max(0, path.lastIndexOf('/'))); p; p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) if (set.has(p)) return false; return true; };
+  const first = new Set([...gone].filter(path => !moves.has(path) && !holds(path))), later = new Set([...gone].filter(holds));
+  const depth = path => path.split('/').length;
   return [
-    ...[...gone].filter(outer).map(from => ({ kind: 'remove', from })),
+    ...[...first].filter(outer(first)).map(from => ({ kind: 'remove', from })),
     ...[...folders].filter(path => !old.has(path)).sort((a, b) => depth(a) - depth(b)).map(path => ({ kind: 'folder', path })),
-    ...now.paths.filter(path => !was.isFile(path) || gone.has(path)).map(path => ({ kind: 'put', path, size: now.size(path), doc: after.docs.has(path) })),
+    ...[...moves].map(([from, to]) => ({ kind: 'relocate', from, to })),
+    ...[...later].filter(outer(later)).map(from => ({ kind: 'remove', from })),
+    ...now.paths.filter(path => fresh.has(path)).map(path => ({ kind: 'put', path, size: now.size(path), doc: after.docs.has(path) })),
     ...(now.main && now.main !== was.main ? [{ kind: 'main', path: now.main }] : []),
   ];
 }
@@ -363,9 +414,19 @@ export function treeChanges(before, after) {
  */
 export async function reconcile(ctl, path, doc, deliver, choice = 'auto') {
   const mine = doc.getSnapshot(), pendingOp = doc.getPendingOp(), inflight = doc.getInflightOp(), host = await ctl.adopt(path);
+  if (host.gone) { // SU-05: the owner deleted the file while we were away; 'keep' adds our copy as a new file first, so nothing is lost if that fails
+    if (choice === 'auto') return false;
+    if (choice === 'keep') await ctl.keep(path, mine);
+    await ctl.drop(path);
+    return true;
+  }
   // An in-flight edit the owner applied (its acknowledgement was lost) is in host.text already: it is not unsent, and resending it would apply it twice.
   const base = [pendingOp, host.applied ? null : inflight].reduce((text, op) => op?.length ? apply(text, invert(op)) : text, mine);
-  if (choice === 'auto' && mine !== base && host.text !== base) { ctl.park(path); return false; }
+  // SU-05: when the owner's history may lack edits our copy holds (a fork, or a new room whose text dropped some of ours), adopting it
+  // would erase them: never automatic; 'keep' and 'discard' both keep our version as a new file next to it (with or without the unsent edits).
+  const fork = host.text !== base && (host.fork === 'room' ? diff(base, host.text).some(c => c.d) : !!host.fork);
+  if (choice === 'auto' && (fork || (mine !== base && host.text !== base))) { ctl.park(path); return false; }
+  if (fork) await ctl.keep(path, choice === 'discard' ? base : mine);
   let v = doc.getVersion();
   if (choice === 'discard') doc.clearInflightAndPendingOps();
   else if (host.applied && inflight) { deliver(null, v); v++; } // acknowledge it in the editor; its pending edit becomes the in-flight one

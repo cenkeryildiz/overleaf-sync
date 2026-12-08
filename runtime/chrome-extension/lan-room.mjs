@@ -106,6 +106,14 @@ export class OwnerRoom {
   /** Passcodes this room still accepts for members resuming (stage 4 successors inherit them). */
   get retired() { return [...this.#retired]; }
   get participants() { return [...this.#peers].filter(([, p]) => p.state === 'joined').map(([peer, p]) => ({ peer, name: p.name, grant: p.grant, id: p.id ?? null })); }
+  /** S2-05/SU-05: participants who lost their connection and can still resume, with the grant a resume gets. */
+  get away() { if (this.#stopped) return []; const here = new Set(this.participants.map(p => p.name)); return [...this.#resume].filter(([name]) => !here.has(name)).map(([name, kept]) => ({ name, grant: kept.grant })); }
+  /** The owner's choice for an away participant: applies when it resumes, before anything else reaches it. */
+  setAwayGrant(name, grant) {
+    const kept = this.#resume.get(name);
+    if (!GRANTS.includes(grant) || !kept || this.participants.some(p => p.name === name)) throw Error('Unknown participant or permission');
+    kept.grant = grant;
+  }
   connected(peer) {
     if (this.#stopped || this.#peers.has(peer)) { this.transport.drop(peer); return; }
     this.#peers.set(peer, { state: 'hello', queue: serial() });
