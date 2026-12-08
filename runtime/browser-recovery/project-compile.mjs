@@ -12,9 +12,13 @@ export async function fingerprint(project, files) {
   const source = { main: project.main, compiler: project.compiler, resources: [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => ({ path: file.path, ...(typeof file.content === 'string' ? { content: file.content } : { data: file.data }) })) };
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(source))))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
+// SIZE-02 (b): an idle compiler holds its WebAssembly heap and the preloaded TeX tree (hundreds of MiB) and wasm memory cannot shrink, so the worker is terminated
+// after this long without a compile; the next compile restarts it (about a second) and typing restarts it early (see warm()).
+export const COMPILER_IDLE_MS = 60000;
 export class LocalCompiler {
-  runner; ready; carry; progress = () => {};
-  stop() { this.runner?.terminate(); this.runner = this.ready = undefined; }
+  runner; ready; carry; idle; busy = 0; progress = () => {};
+  stop() { clearTimeout(this.idle); this.runner?.terminate(); this.runner = this.ready = undefined; }
+  rest() { clearTimeout(this.idle); if (this.runner && !this.busy) this.idle = setTimeout(() => { if (!this.busy) this.stop(); }, COMPILER_IDLE_MS); }
   // Starts the one shared initialize (the SDK is unsafe to initialize concurrently); a failed start is retried by the next compile.
   warm() {
     const runner = this.runner ||= new BusyTexRunner({ busytexBasePath: '/recovery/busytex', engineMode: 'combined', initRetries: 0,
@@ -23,6 +27,7 @@ export class LocalCompiler {
       onDownloadProgress: p => this.progress(`Loading local compiler: ${Math.floor(p.percent)}%`) });
     const ready = this.ready ||= runner.initialize(true).then(() => performance.mark('compile:initialized'));
     ready.catch(() => { if (this.ready === ready) this.stop(); });
+    this.rest();
     return ready;
   }
   async compile(project, resources, progress, signal) {
@@ -30,6 +35,7 @@ export class LocalCompiler {
     performance.mark('compile:start'); // measurement only (OPT-01)
     this.progress = progress;
     let deadline, abort;
+    clearTimeout(this.idle); this.busy++;
     try {
       return await Promise.race([(async () => {
         await this.warm(); const runner = this.runner;
@@ -57,7 +63,7 @@ export class LocalCompiler {
         deadline = setTimeout(() => { this.stop(); reject(Error('Compilation exceeded two minutes. Source files are retained.')); }, 120000);
       })]);
     } catch (error) { this.stop(); throw error; }
-    finally { clearTimeout(deadline); signal.removeEventListener('abort', abort); }
+    finally { clearTimeout(deadline); signal.removeEventListener('abort', abort); this.busy--; this.rest(); }
   }
 }
 export async function navigation(bytes, project, files) {
