@@ -71,7 +71,7 @@ async function toggle(p) {
   const s = p.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); await p.waitForTimeout(400); await s.click(); await p.waitForTimeout(900);
   const on = await s.getAttribute('aria-checked'), text = await p.locator('#setting-agent-access .ide-setting-description').textContent(); await p.keyboard.press('Escape'); await p.waitForTimeout(400); return [on, text];
 }
-const approve = async (p, all = true) => { await p.locator('.olx-suggest-button').click(); if (all) await p.getByRole('menuitem', { name: 'Show all' }).click(); await p.locator('.olx-side .olx-act[data-tone=primary]').first().click(); await p.waitForTimeout(1200); await p.keyboard.press('Escape'); };
+const approve = async (p, all = true) => { if (!await p.locator('.olx-side').isVisible()) await p.locator('.olx-suggest-button').click(); await p.locator('.olx-side .olx-act[data-tone=primary]').first().click(); await p.waitForTimeout(1200); await p.keyboard.press('Escape'); };
 /** Time-free history lines with names made relative, so that both sides can be compared: "@o" the owner, "@g" the guest. */
 const history = async (p, self) => { await p.locator('#local-history').click(); await p.waitForTimeout(700); const me = self === 'o' ? '@o' : '@g', who = { You: me, Owner: '@o', Ada: '@g' };
   const rows = await p.locator('.olx-entry').evaluateAll(n => n.map(x => x.innerText.replace(/\s+/g, ' ').trim())), marks = await p.locator('.cm-line.olx-by').evaluateAll(n => n.map(x => x.textContent + ' [' + x.title + ']')); // marks show while History is open

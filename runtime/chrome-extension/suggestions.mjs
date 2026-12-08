@@ -159,33 +159,25 @@ export function createSuggestions(context, history) {
     } }; })];
   }
 
-  // ---- toolbar menu and the list of all suggestions
-  const { button, menu } = globalThis.overleafOfflineToolbar;
-  const trigger = button({ label: 'Suggestions', ariaLabel: 'AI suggestions', iconName: 'rate_review', className: 'olx-suggest-button' }), count = el('span', { className: 'olx-count' }); trigger.append(count);
-  const { list } = menu(trigger, [
-    { icon: 'list', label: 'Show all', description: 'Every waiting suggestion, in every file', onClick: () => showAll() },
-    { icon: 'arrow_downward', label: 'Next suggestion', description: 'Move to the next one in this file', onClick: () => next() },
-    'divider',
-    { icon: 'done_all', label: 'Approve all', description: 'Adds every waiting suggestion to the project', onClick: () => everything(item => approve(item)) },
-    { icon: 'close', label: 'Reject all', description: 'Removes every waiting suggestion', onClick: () => everything(item => reject(item)) },
-  ]);
-  const wrap = el('div', { className: 'olx-menu-wrap' }, trigger, list); wrap.hidden = true; context.toolbar(wrap);
-  function next() {
-    const here = active(); if (!here?.view) return showAll();
-    const places = waiting().filter(item => item.kind === 'edit' && item.doc === here.doc).flatMap(open).map(change => change.from).sort((a, b) => a - b);
-    if (!places.length) return showAll();
-    const at = places.find(place => place > here.view.state.selection.main.head) ?? places[0];
-    here.view.dispatch({ selection: { anchor: at }, scrollIntoView: true }); here.view.focus();
-  }
+  // ---- toolbar button: opens the list of all suggestions beside the PDF (user, 8 December 2026: a list, not a menu of actions)
+  const { button } = globalThis.overleafOfflineToolbar;
+  const trigger = button({ label: 'Suggestions', ariaLabel: 'AI suggestions', iconName: 'rate_review', className: 'olx-suggest-button', onClick: () => isOpen('suggestions') ? closePanel('suggestions') : showAll() }), count = el('span', { className: 'olx-count' }); trigger.append(count);
+  const wrap = el('div', { className: 'olx-menu-wrap' }, trigger); wrap.hidden = true; context.toolbar(wrap);
   let panel = null;
-  function showAll() { if (isOpen('suggestions')) return; panel = openPanel('suggestions', 'Suggestions', { onClose: () => { panel = null; } }); drawPanel(); }
+  function showAll() {
+    if (isOpen('suggestions')) return;
+    const head = [action('Approve all', 'primary', () => everything(item => approve(item)), 'Approve every waiting suggestion'), action('Reject all', 'quiet', () => everything(item => reject(item)), 'Reject every waiting suggestion')];
+    panel = openPanel('suggestions', 'Suggestions', { head, onClose: () => { panel = null; } }); drawPanel();
+  }
   function drawPanel() {
     if (!panel) return;
     const focused = panel.body.contains(document.activeElement); // a redraw must not drop the keyboard out of the panel
     const shown = [...items.values()].filter(item => item.state === 'waiting' || item.state === 'outdated');
     panel.body.replaceChildren(...shown.map(item => {
       const what = { edit: 'edit', create: 'new file', rename: `rename to ${item.to}`, delete: 'delete (kept under Deleted files)' }[item.kind];
-      const head = el('div', { className: 'olx-entry-head' }, el('strong', { textContent: item.path }), el('span', { className: 'olx-dim', textContent: ' · ' + what }));
+      const first = item.kind === 'edit' ? item.changes.find(c => c.state === 'waiting' || c.state === 'outdated') : null, text = first && context.text(item.path);
+      const line = typeof text === 'string' ? text.slice(0, first.from).split('\n').length : null;
+      const head = el('div', { className: 'olx-entry-head' }, el('strong', { textContent: item.path }), el('span', { className: 'olx-dim', textContent: ' · ' + what + (line ? `, line ${line}` : '') + (item.agent ? ' · ' + item.agent : '') }));
       const outdated = () => el('p', { className: 'olx-note', textContent: 'Outdated: the text changed after this was suggested.' });
       const parts = item.kind === 'edit' ? item.changes.filter(c => c.state === 'waiting' || c.state === 'outdated').flatMap(c => [changeBox({ del: c.old, ins: c.new }), c.state === 'outdated' ? outdated() : controls(item, [c], `change in ${item.path}`)])
         : [item.kind === 'create' ? changeBox({ del: '', ins: item.text }) : null, item.state === 'outdated' ? outdated() : controls(item, null, `${what} ${item.path}`)];

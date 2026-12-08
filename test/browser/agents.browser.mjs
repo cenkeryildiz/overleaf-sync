@@ -42,12 +42,15 @@ const saved = (page, text, path) => until(async () => await stored(page, path) =
 const settings = async page => { await page.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await page.getByRole('tab', { name: 'This computer' }).click(); const s = page.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); return s; };
 const turn = async (page, on) => { const s = await settings(page); await page.waitForTimeout(300); if ((await s.getAttribute('aria-checked') === 'true') !== on) await s.click(); await until(async () => (await s.getAttribute('aria-checked') === 'true') === on, 'switch'); await page.keyboard.press('Escape'); await page.waitForTimeout(400); };
 const buttons = (page, word) => page.locator('.cm-editor .olx-suggest').getByRole('button', { name: new RegExp('^' + word) });
-const panel = async page => { await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Show all' }).click(); return page.locator('.olx-side'); };
+const panel = async page => { if (!await page.locator('.olx-side').isVisible()) await page.locator('.olx-suggest-button').click(); await page.locator('.olx-side').waitFor(); return page.locator('.olx-side'); };
+// The Suggestions button opens the list; "Approve all" / "Reject all" are in its header. The list is closed afterwards so the next step starts clean.
+const all = async (page, verb) => { await panel(page); await page.getByRole('button', { name: `${verb} every waiting suggestion` }).click(); };
+const closeList = async page => { if (await page.locator('.olx-side .olx-close').isVisible()) await page.locator('.olx-side .olx-close').click(); };
 const records = page => page.evaluate(() => new Promise(resolve => { const r = indexedDB.open('overleaf-local-history'); r.onsuccess = () => { const tx = r.result.transaction(['entries', 'heads', 'pending', 'suggestions']), out = {}; for (const s of ['entries', 'heads', 'pending', 'suggestions']) tx.objectStore(s).getAll().onsuccess = e => { out[s] = e.target.result; }; tx.oncomplete = () => { r.result.close(); resolve(out); }; }; }));
 const base = '\\documentclass{article}\n\\begin{document}\nAlpha line. Türkçe ğüş 😀 𝔛\n\nBeta line.\n\nGamma line.\n\\end{document}\n';
 const read = async (a, path = 'main.tex') => { const r = await a.call('read_file', { path }); assert.ok(r.text && !r.error, JSON.stringify(r)); return { version: r.text.match(/version (\w+)/)[1], body: r.text.slice(r.text.indexOf('\n') + 1).split('\n').map(l => l.slice(l.indexOf('\t') + 1)).join('\n') }; };
 const suggest = async (a, edits, path = 'main.tex') => a.call('suggest_edit', { path, version: (await read(a, path)).version, edits: edits.map(([old_text, new_text, replace_all]) => ({ old_text, new_text, ...(replace_all ? { replace_all } : {}) })) });
-const approveAll = async page => { await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await until(async () => !await page.locator('.olx-suggest-button').isVisible(), 'all approved'); };
+const approveAll = async page => { await all(page, 'Approve'); await until(async () => !await page.locator('.olx-suggest-button').isVisible(), 'all approved'); await closeList(page); };
 const pause = ms => new Promise(r => setTimeout(r, ms));
 // Typing cost of one character: the dispatch with every listener plus a forced layout read, 300 characters in the middle of the text.
 const latency = (page, n = 300) => editor(page).evaluate((node, n) => { const v = node.cmView.view, at = v.state.doc.toString().indexOf('Beta'), t = []; for (let i = 0; i < n; i++) { const a = performance.now(); v.dispatch({ changes: { from: at + i, insert: 'x' }, userEvent: 'input.type' }); v.coordsAtPos(at + i); t.push(performance.now() - a); }
@@ -111,11 +114,11 @@ try {
   await check('200 suggestions, approve all, exact text', async () => {
     const many = Array.from({ length: 200 }, (_, i) => `word${String(i).padStart(3, '0')}x`).join('\n') + '\n'; await put(page, many); await saved(page, many); const { version } = await read(one);
     for (let i = 0; i < 200; i += 2) { const r = await one.call('suggest_edit', { path: 'main.tex', version, edits: [i, i + 1].map(n => ({ old_text: `word${String(n).padStart(3, '0')}x`, new_text: `w${n}${'é'.repeat(n % 3)}` })) }); assert.ok(r.value?.suggestion, JSON.stringify(r)); }
-    await until(async () => (await page.locator('.olx-count').textContent()) === '200', 'count'); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click();
+    await until(async () => (await page.locator('.olx-count').textContent()) === '200', 'count'); await all(page, 'Approve');
     const want = Array.from({ length: 200 }, (_, i) => `w${i}${'é'.repeat(i % 3)}`).join('\n') + '\n'; await until(async () => await shown(page) === want, 'all applied', 40000); await saved(page, want); await put(page, base); await saved(page, base);
   });
   await check('files: create, edit unopened, rename, delete; History tells them apart', async () => {
-    const approveAll = async () => { await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await until(async () => !await page.locator('.olx-suggest-button').isVisible(), 'all approved'); };
+    const approveAll = async () => { await all(page, 'Approve'); await until(async () => !await page.locator('.olx-suggest-button').isVisible(), 'all approved'); await closeList(page); };
     await one.call('suggest_create', { path: 'sections/two.tex', content: 'Second file.\nMore.\n' }); assert.equal(await stored(page, 'sections/two.tex'), undefined); const side = await panel(page); await side.getByRole('button', { name: /^Approve/ }).first().click(); await saved(page, 'Second file.\nMore.\n', 'sections/two.tex'); await page.keyboard.press('Escape');
     await suggest(one, [['Second', '2nd'], ['More.', 'Less 😀.']], 'sections/two.tex'); await approveAll(); await saved(page, '2nd file.\nLess 😀.\n', 'sections/two.tex');
     await one.call('suggest_rename', { path: 'sections/two.tex', to: 'sections/three.tex' }); await approveAll(); await saved(page, '2nd file.\nLess 😀.\n', 'sections/three.tex');
@@ -134,13 +137,13 @@ try {
   await check('compile, errors in two files, fix by approval, stale PDF, locate, one compile at a time', async () => {
     const plain = base.replace(' Türkçe ğüş 😀 𝔛', ''); await put(page, plain); await saved(page, plain); assert.equal((await one.call('compile')).value.success, true); const pdf = await one.call('view_pdf', { page: 1 }); assert.ok(Buffer.from(pdf.image, 'base64').subarray(1, 4).toString() === 'PNG'); assert.match(pdf.text, /Beta line/);
     const at = (await one.call('locate', { path: 'main.tex', line: 5 })).value; assert.deepEqual((await one.call('locate', { page: at.page, x: at.x + 10, y: at.y + 2 })).value, { path: 'main.tex', line: 5 });
-    await one.call('suggest_create', { path: 'part.tex', content: 'Part \\wrongone here.\n' }); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await saved(page, 'Part \\wrongone here.\n', 'part.tex');
+    await one.call('suggest_create', { path: 'part.tex', content: 'Part \\wrongone here.\n' }); await all(page, 'Approve'); await saved(page, 'Part \\wrongone here.\n', 'part.tex');
     const broken = plain.replace('Beta line.', '\\input{part}'); await put(page, broken); await saved(page, broken); assert.match((await one.call('view_pdf')).text, /older than the source/); assert.match((await one.call('locate', { path: 'main.tex', line: 5 })).error, /older/);
     let r = (await one.call('compile')).value; assert.equal(r.success, false); assert.deepEqual([r.errors[0].file, r.errors[0].line], ['part.tex', 1], JSON.stringify(r.errors));
     assert.match(r.message, /LaTeX errors/); assert.ok(r.log_tail.length <= 2000 && !r.log_tail.includes('$ pdflatex'), 'only the last TeX log, short'); // one run's log, not the wrapper of every run
     await until(async () => /LaTeX error on line 1: Undefined control sequence/.test(await page.locator('#local-status').textContent()));
     assert.equal(await page.getByText('Server Error').count(), 0, 'a LaTeX error is not a server error'); assert.equal(await page.locator('#olx-package-hint').count(), 0, 'no package button for a source error');
-    await suggest(one, [[' \\wrongone', '']], 'part.tex'); assert.equal((await one.call('compile')).value.success, false, 'not before approval'); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await saved(page, 'Part here.\n', 'part.tex');
+    await suggest(one, [[' \\wrongone', '']], 'part.tex'); assert.equal((await one.call('compile')).value.success, false, 'not before approval'); await all(page, 'Approve'); await saved(page, 'Part here.\n', 'part.tex');
     assert.deepEqual((await Promise.all([one.call('compile'), two.call('compile')])).map(x => x.value?.success), [true, true]); assert.match((await one.call('view_pdf')).text, /Part here/); await put(page, base); await saved(page, base);
   });
   await check('stop of a running compile through the agent path: no answer, editor usable, next compile works', async () => {
@@ -181,8 +184,8 @@ try {
   await check('the tab is killed during an approval: applied once or not at all, never half, suggestion state consistent', async () => {
     const want = base.replace('Beta line.', 'BETA 😀').replace('Gamma line.', 'GAMMA'), outcomes = []; // kill the renderer a few milliseconds after the click; a plain reload finishes the approval first
     for (const delay of [0, 2, 5, 10, 20, 40]) {
-      await turn(page, true); await suggest(one, [['Beta line.', 'BETA 😀'], ['Gamma line.', 'GAMMA']]); await buttons(page, 'Approve').first().waitFor(); await page.locator('.olx-suggest-button').click();
-      const url = page.url(), clicked = page.evaluate(() => [...document.querySelectorAll('[role=menuitem]')].find(node => node.textContent.includes('Approve all')).click()).catch(() => {}); await pause(delay); await page.close({ runBeforeUnload: false }); await clicked;
+      await turn(page, true); await suggest(one, [['Beta line.', 'BETA 😀'], ['Gamma line.', 'GAMMA']]); await buttons(page, 'Approve').first().waitFor(); await panel(page);
+      const url = page.url(), clicked = page.evaluate(() => [...document.querySelectorAll('.olx-side button')].find(node => node.getAttribute('aria-label') === 'Approve every waiting suggestion').click()).catch(() => {}); await pause(delay); await page.close({ runBeforeUnload: false }); await clicked;
       page = watch(await context.newPage()); await page.goto(url); await editor(page).waitFor({ timeout: 60000 }); await pause(1000);
       const text = await shown(page), kept = await stored(page), r = await records(page); assert.equal(text, kept, `${delay} ms: shown and stored agree`); assert.ok(text === base || text === want, `${delay} ms: ${JSON.stringify(text)}`);
       if (text === want) { assert.equal(r.suggestions.length, 0, 'an applied suggestion is not left waiting'); assert.equal(await buttons(page, 'Approve').count(), 0); assert.equal(r.entries.filter(e => e.path === 'main.tex').at(-1).source.kind, 'a', 'the change keeps its AI mark'); }
