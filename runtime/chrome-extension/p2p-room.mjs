@@ -141,7 +141,7 @@ async function coordinate(ctx, { source, seed = {}, client }) {
 function facade(ctx) {
   let coord = null, ctl = null, replica = null, leaving = false, electing = false;
   const { events } = ctx;
-  const Remote = p2pSocket({ ...ctx.net, passcode: () => ctx.passcode });
+  const Remote = p2pSocket({ ...ctx.net, passcode: () => ctx.passcode, onPath: (path, why) => { ctx.path = { path, why }; events.onPath?.(path, why); } });
   class Socket { constructor(url) { return ctx.local ? ctx.local.connectLocal(url) : new Remote(url); } } // eslint-disable-line no-constructor-return
   const session = () => ctl ?? coord?.host;
   const self = {
@@ -157,6 +157,9 @@ function facade(ctx) {
     get ownerKey() { return ctx.membership?.owner; },
     get frozen() { return !!ctx.membership?.frozen; },
     get session() { return session(); },
+    /** SU-01: this computer's path to the coordinator ({path, why}), or per peer when it coordinates (p2pHelper.paths). */
+    get path() { return coord ? null : ctx.path ?? null; },
+    get paths() { return coord?.helper.paths() ?? []; },
     join: path => Promise.resolve(session().join(path)),
     edit: (path, update) => session().edit(path, update),
     fs: op => session().fs(op),
@@ -299,7 +302,7 @@ export async function joinInternetRoom({ link, passcode, username, identities = 
   const ctx = { roomId: t.roomId, passcode, retired: [], identity: await identities.forRoom(t.roomId), username: name, membership: null, epoch: 0, net: net(options), events };
   const f = facade(ctx);
   try { await f.participate({ link, passcode }); }
-  catch (error) { throw /Nobody is sharing/.test(error.message) ? Object.assign(Error('Nobody is online in this room right now'), { code: 'nobody' }) : error; }
+  catch (error) { throw /Nobody is sharing/.test(error.message) ? Object.assign(Error('Nobody is online in this room right now: the owner’s shared project is not open, or the passcode is not this room’s'), { code: 'nobody' }) : error; }
   return f.self;
 }
 
