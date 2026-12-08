@@ -64,7 +64,7 @@ export class SnapshotReceiver {
       if (m.t === 'snapshot' && m.end === true) {
         if (x.i !== x.files.length) throw Error('Transfer incomplete');
         this.#x = null;                                   // ownership of the verified buffers passes to the caller
-        return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id };
+        return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id, sums: new Map(x.files.map(file => [file.path, file.sha256])) }; // sums: verified content digests (SU-05)
       }
       if (m.t !== 'file' || x.i >= x.files.length || m.i !== x.i || m.seq !== x.seq) throw Error('Out-of-order, repeated or unexpected chunk');
       const file = x.files[x.i], bytes = decode(m.data);
@@ -174,7 +174,7 @@ export class ChunkReceiver {
     }
     this.#x = null;                                       // ownership of the verified buffers passes to the caller
     Promise.resolve().then(() => this.send({ t: 'want', xfer: x.id, h: [] })).catch(() => {});
-    return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id };
+    return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id, sums: new Map(x.files.map(file => [file.path, file.sha256])) }; // sums: verified content digests (SU-05)
   }
   async #accept(m) {
     try {
