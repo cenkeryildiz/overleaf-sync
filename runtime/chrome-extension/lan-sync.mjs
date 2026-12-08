@@ -18,7 +18,7 @@ const isInt = n => Number.isSafeInteger(n) && n >= 0;
 const noop = () => {};
 
 export class OwnerSync {
-  #log = []; #head = null; #bytes = 0; #index = new Map(); #clients = new Map(); #owner = 0; #ops = false; // #ops: an op of this coordinator's own epoch was committed
+  #log = []; #head = null; #bytes = 0; #index = new Map(); #clients = new Map(); #owner = 0; #ops = false; #seeded = false; // #ops: an op of this coordinator's own epoch was committed
   constructor({ room, ot, text = '', version = 0, limits = {}, log = [], headId = null, spans = null }) {
     Object.assign(this, { room, ot, text, version, limits: { ...LIMITS, ...limits } });
     this.spans = checked(spans, text.length) ?? whole(text.length, spans === null ? 'b' : 'u');
@@ -33,6 +33,7 @@ export class OwnerSync {
       if (CID.test(cid) && isInt(Number(n))) { if (!c) this.#clients.set(cid, { name: entry.by, hi: Number(n) }); else c.hi = Math.max(c.hi, Number(n)); }
     }
     if (log.length && log.at(-1).v !== version) throw Error('Seed log does not end at the seeded version');
+    this.#seeded = version > 0; // a successor or reopened room: clients absent from the seed may have ids older than its log
   }
   /** Version and text of this document, the log tail after `base` (or null when it no longer covers it) and the client high marks. */
   state() { return { text: this.text, version: this.version, log: this.log, spans: this.spans }; }
@@ -55,7 +56,7 @@ export class OwnerSync {
   #bind(cid, name) {
     if (!CID.test(cid)) throw Error('Malformed client id');
     const bound = this.#clients.get(cid);
-    if (!bound) this.#clients.set(cid, { name, hi: 0 }); else if (bound.name !== name) throw Error('Client id belongs to another participant');
+    if (!bound) this.#clients.set(cid, { name, hi: 0, unknown: this.#seeded }); else if (bound.name !== name) throw Error('Client id belongs to another participant');
     return this.#clients.get(cid);
   }
   /** Log entries after `base`, or the refusal reason when the log cannot cover it. */
@@ -84,9 +85,12 @@ export class OwnerSync {
       if (seen.submitted !== null && seen.submitted !== submitted) throw Error('Op id reused with different content');
       return this.#send(peer, { t: 'ack', id, v: seen.v, len: seen.len });
     }
-    if (n !== client.hi + 1) throw Error('Replayed or skipped op id');
+    // SU-04: a client this seeded coordinator has no entries for may continue an older numbering; its first op whose base the log
+    // covers sets the mark (an op applied after that base would be in the log and its index, so it cannot be applied twice).
+    if (n !== client.hi + 1 && !(client.unknown && n > client.hi)) throw Error('Replayed or skipped op id');
     const since = this.#since(base);
     if (typeof since === 'string') return this.#refuse(peer, since, id);
+    client.unknown = false;
     let cur = ops;
     try { for (const entry of since) cur = this.ot.transformX(cur, entry.ops)[0]; this.ot.apply(this.text, cur); }
     catch { return this.#refuse(peer, 'invalid_op', id); }
