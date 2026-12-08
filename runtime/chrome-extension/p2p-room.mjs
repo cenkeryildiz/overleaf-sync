@@ -57,11 +57,12 @@ function memorySource({ files, docs, folders, main }, events) {
  * Starts coordinating epoch `ctx.epoch`. ctx: { roomId, passcode, retired, identity, username, membership, epoch, net, events }.
  * Rejects with 'This room is already open' when another peer holds the room at the finder (it won the takeover).
  */
-async function coordinate(ctx, { source, seed = {}, client }) {
+async function coordinate(ctx, { source, seed = {}, client, standby }) {
   const { events } = ctx, sent = new Set(), order = new Map(); // order: member key -> first time seen, for the succession list
   const claim = { t: 'epoch', room: ctx.roomId, epoch: ctx.epoch, key: ctx.identity.key, sig: await ctx.identity.sign(epochBytes(ctx.roomId, ctx.epoch, ctx.identity.key)) };
   const fillUntil = Date.now() + FILL_WINDOW;
-  let host; const helper = p2pHelper({ ...ctx.net, passcodes: () => [ctx.passcode, ...ctx.retired] });
+  const signaling = standby ? { open: o => ctx.net.signaling.open({ ...o, standby }) } : ctx.net.signaling; // SU-04: no fresh listen
+  let host; const helper = p2pHelper({ ...ctx.net, signaling, passcodes: () => [ctx.passcode, ...ctx.retired] });
   const succession = () => {
     const rank = r => r === ctx.membership.owner ? 0 : ctx.membership.member(r)?.role === 'copy' ? 1 : 2;
     return host.participants().filter(p => p.id && p.id !== ctx.identity.key).map(p => p.id).sort((a, b) => rank(a) - rank(b) || order.get(a) - order.get(b));
@@ -144,8 +145,16 @@ async function coordinate(ctx, { source, seed = {}, client }) {
  * Only the room's creator works through the coordinator directly (its own project is the source).
  */
 function facade(ctx) {
-  let coord = null, ctl = null, replica = null, leaving = false, electing = false;
+  let coord = null, ctl = null, replica = null, leaving = false, electing = false, standby = null;
   const { events } = ctx;
+  /** SU-04: while this member is next in the succession list it keeps a listening finder connection (p2p-signal.mjs standby). */
+  const syncStandby = () => {
+    const next = !coord && !leaving && ctl && ctl.state !== 'ended' && ctx.succession?.[0] === ctx.identity.key && ctx.net.signaling.standby;
+    if (!next) { standby?.then(s => s?.close()); standby = null; return; }
+    if (standby) return;
+    const mine = standby = ctx.net.signaling.standby({ roomId: ctx.roomId, passcodes: [ctx.passcode, ...ctx.retired] }).catch(() => null);
+    mine.then(s => { if (!s && standby === mine) standby = null; }); // unreachable now: the next succession message tries again
+  };
   const Remote = p2pSocket({ ...ctx.net, passcode: () => ctx.passcode, onPath: (path, why) => { ctx.path = { path, why }; events.onPath?.(path, why); } });
   let remote = null; // the newest network connection; a coordinator on this computer is reached in memory and needs no watch
   class Socket { constructor(url) { return (remote = ctx.local ? null : new Remote(url)) ?? ctx.local.connectLocal(url); } } // eslint-disable-line no-constructor-return
@@ -202,16 +211,16 @@ function facade(ctx) {
       await ctl.rejoin({ passcode: ctx.passcode });
     },
     /** Leave this room; as coordinator, disconnect without ending it, so the next member takes over. */
-    async leave() { leaving = true; if (coord) { coord.helper.close(); await coord.host.stop(); } ctl?.leave(); },
+    async leave() { leaving = true; syncStandby(); if (coord) { coord.helper.close(); await coord.host.stop(); } ctl?.leave(); },
     /** Owner only: end the room for everyone (members keep copies they were allowed to save). */
     async endRoom() {
       if (ctx.membership.owner !== ctx.identity.key) throw Error('Only the owner can end the room');
-      leaving = true; if (coord) await coord.host.stop(); ctl?.leave(); // shortcut: a non-coordinating owner only leaves; ending then needs the coordinator's cooperation
+      leaving = true; syncStandby(); if (coord) await coord.host.stop(); ctl?.leave(); // shortcut: a non-coordinating owner only leaves; ending then needs the coordinator's cooperation
     },
   };
 
-  const lead = async (source, seed) => {
-    coord = await coordinate(ctx, { source, seed, client: { cid: randomHex(16), name: ctx.username } });
+  const lead = async (source, seed, standby) => {
+    coord = await coordinate(ctx, { source, seed, standby, client: { cid: randomHex(16), name: ctx.username } });
     ctx.source = source; if (ctl || ctx.localParticipant) { ctx.localParticipant = true; ctx.local = coord.helper; } events.onRole?.('coordinator');
   };
   /** Participant on a new or resumed connection, then election on loss. */
@@ -224,8 +233,8 @@ function facade(ctx) {
       replica.tap(m, session);
       if (m.t === 'members' && Array.isArray(m.docs) && m.docs.length <= 1000) members(m.docs, session).catch(() => {});
       else if (m.t === 'epoch') claim(m, session).catch(() => {});
-      else if (m.t === 'passcodes' && normalizePasscode(m.current) && Array.isArray(m.retired)) { ctx.passcode = m.current; ctx.retired = m.retired.filter(normalizePasscode).slice(0, 8); }
-      else if (m.t === 'succession' && Array.isArray(m.keys) && m.keys.length <= 64 && m.keys.every(k => KEY.test(k))) ctx.succession = m.keys;
+      else if (m.t === 'passcodes' && normalizePasscode(m.current) && Array.isArray(m.retired)) { ctx.passcode = m.current; ctx.retired = m.retired.filter(normalizePasscode).slice(0, 8); standby?.then(s => s?.rekey([ctx.passcode, ...ctx.retired])).catch(() => {}); }
+      else if (m.t === 'succession' && Array.isArray(m.keys) && m.keys.length <= 64 && m.keys.every(k => KEY.test(k))) { ctx.succession = m.keys; syncStandby(); }
       else if (m.t === 'offer' && m.doc) events.onTransferOffer?.(m.doc);
     };
     let tail = Promise.resolve();
@@ -256,10 +265,10 @@ function facade(ctx) {
       link, passcode, username: ctx.username, identity: ctx.identity, P2PSocketImpl: Socket, retries: [], onTap: tap, beforeAdopt, keepOnLoss: true, // the room outlives its coordinator: the memory copy is wiped when it is given up
       onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
       onPresence: n => events.onPeers?.(n), onResumed: conflicts => events.onResumed?.(conflicts), onGroup: () => {},
-      onEnd: reason => { if (!leaving) events.onEnd?.(reason); },
+      onEnd: reason => { syncStandby(); if (!leaving) events.onEnd?.(reason); },
       onLost: reason => { events.onLost?.(reason, { retrying: true }); if (!electing) { electing = true; elect().catch(() => {}).finally(() => { electing = false; }); } },
     });
-    ctx.passcode = passcode;
+    ctx.passcode = passcode; syncStandby(); // a succession list may have arrived while joining
     // Silent coordinator (crashed computer, frozen tab): close the connection so the ordinary loss path elects a successor at once.
     const watch = setInterval(() => {
       if (leaving || ctl.state === 'ended') return clearInterval(watch);
@@ -286,9 +295,10 @@ function facade(ctx) {
   const takeover = async () => {
     const store = ctl.store, docs = new Set(ctl.docs);
     const project = { files: new Map(store.paths().map(p => [p, store.read(p)])), docs, folders: ctl.folders, main: ctl.main };
-    const before = ctx.epoch; ctx.epoch = before + 1;
-    try { await lead(memorySource(project, events), replica.seed()); return true; }
+    const before = ctx.epoch, ready = await standby; standby = null; ctx.epoch = before + 1;
+    try { await lead(memorySource(project, events), replica.seed(), ready?.alive ? ready : null); return true; }
     catch (error) { ctx.epoch = before; if (/already open/.test(error.message)) return false; throw error; }
+    finally { ready?.close(); } // not taken (refused, or no longer listening): the next succession message opens a new one
   };
   ctx.stepDown = async () => { // a newer coordinator exists (after a split): stop coordinating; a member session rejoins it on its own
     const old = coord; if (!old) return; coord = null; ctx.local = null; await old.host.stop().catch(() => {});

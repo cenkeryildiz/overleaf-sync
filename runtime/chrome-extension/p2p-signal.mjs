@@ -81,8 +81,12 @@ export function bridgeSignaling(call = (...args) => globalThis.__p2pSignal(...ar
 // Every envelope {from, to, m} is AES-GCM encrypted with a key derived from the room ID and passcode (HKDF), published QoS 0 on
 // topic latex-p2p/v1/<SHA-256 of the room ID>. Brokers see only that hash and ciphertext. Endpoint ids are random per connection.
 // The coordinator publishes a beacon every BEACON ms; a peer addresses 'owner' as the beacon's sender. "Room slot" rule: a new
-// coordinator listens LISTEN ms first and refuses ('This room is already open') when it hears another beacon; two coordinators that
-// start at the same instant are resolved by signed epochs (p2p-room.mjs), not here.
+// coordinator takes the room only after LISTEN ms without another beacon and refuses ('This room is already open') when one arrives
+// while it waits; two coordinators that start at the same instant are resolved by signed epochs (p2p-room.mjs), not here.
+// SU-04 standby: the next successor keeps a listening connection (standby(); it publishes nothing). On takeover open({standby})
+// reuses it, so the LISTEN window may already lie behind it: it waits only until LISTEN ms have passed since both the connection
+// and the last beacon heard, and still refuses on any beacon arriving while it waits. A stalled coordinator that keeps
+// beaconing is therefore never replaced; a crashed one stops beaconing and its last beacon ages out.
 import { BROKERS } from './p2p-providers.mjs';
 export const BEACON = 2000, LISTEN = 2600, FIND = 4500, CONNECT = 6000;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -127,50 +131,77 @@ function mqtt(url, topic, onPayload, onDown, Socket) {
 
 /** The production adapter (contract above, plus `passcodes`: the current passcode first, then accepted older ones). */
 export function mqttSignaling({ brokers = BROKERS, Socket = globalThis.overleafNetworkSocket ?? globalThis.WebSocket } = {}) {
+  /** One encrypted topic connection over every reachable broker; beacons are timed (`beacon`), other envelopes go to `c.on`. */
+  const listen = async (roomId, passcodes) => {
+    if (!/^[A-Za-z0-9_-]{22}$/.test(roomId) || !passcodes.length) throw Error('Invalid room');
+    const c = { keys: await Promise.all(passcodes.slice(0, 9).map(code => finderKey(roomId, code))), id: hex(crypto.getRandomValues(new Uint8Array(12))),
+      links: new Set(), seen: new Set(), on: null, onDown: () => {}, beacon: null, since: 0, closed: false };
+    const topic = `latex-p2p/v1/${hex(await crypto.subtle.digest('SHA-256', enc.encode(`latex-p2p-topic-v1\n${roomId}`)))}`;
+    const incoming = async payload => {
+      if (c.closed || payload.length > 64 * 1024 || payload.length < 30) return;
+      let env = null;
+      try { const text = dec.decode(payload), iv = unb64(text.slice(0, 16)), data = unb64(text.slice(16)); const mark = text.slice(0, 16); if (c.seen.has(mark)) return; c.seen.add(mark); if (c.seen.size > 2000) c.seen.clear();
+        for (const key of c.keys) { try { env = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data))); break; } catch {} } } catch { return; }
+      if (!env || typeof env.from !== 'string' || env.from.length > 32 || env.from === c.id) return;
+      if (env.beacon) c.beacon = { from: env.from, at: Date.now() };
+      c.on?.(env);
+    };
+    c.publish = async env => {
+      const iv = crypto.getRandomValues(new Uint8Array(12)), data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, c.keys[0], enc.encode(JSON.stringify(env))));
+      const payload = enc.encode(b64(iv) + b64(data));
+      for (const link of c.links) try { link.publish(payload); } catch {}
+      // Backpressure for the broker relay: settle only when every broker socket has room again (bounded, never unbounded buffering).
+      for (let t = 0; t < 600 && [...c.links].some(l => l.buffered?.() > 512 * 1024); t++) await new Promise(r => setTimeout(r, 25));
+    };
+    c.close = () => { c.closed = true; for (const l of c.links) l.close(); };
+    c.rekey = async list => { if (list?.length) c.keys = await Promise.all(list.slice(0, 9).map(code => finderKey(roomId, code))); };
+    const down = link => { c.links.delete(link); if (!c.links.size && !c.closed) c.onDown(); };
+    await Promise.all(brokers.map(async url => { let link; try { link = await mqtt(url, topic, incoming, () => down(link), Socket); c.links.add(link); } catch {} }));
+    if (!c.links.size) throw Error('The room finder is unreachable: none of the public message brokers answered from this network. Check the internet connection, or a firewall that blocks secure WebSockets');
+    c.since = Date.now();
+    return c;
+  };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
   return {
-    async open({ roomId, role, passcodes = [], onSignal, onState = () => {} }) {
-      if (!/^[A-Za-z0-9_-]{22}$/.test(roomId) || !passcodes.length) throw Error('Invalid room');
-      let keys = await Promise.all(passcodes.slice(0, 9).map(code => finderKey(roomId, code)));
-      const topic = `latex-p2p/v1/${hex(await crypto.subtle.digest('SHA-256', enc.encode(`latex-p2p-topic-v1\n${roomId}`)))}`;
-      const id = hex(crypto.getRandomValues(new Uint8Array(12))), seen = new Set();
-      let owner = null, heard = null, closed = false, beacon;
-      const links = new Set();
-      const incoming = async payload => {
-        if (closed || payload.length > 64 * 1024 || payload.length < 30) return;
-        let env = null;
-        try { const text = dec.decode(payload), iv = unb64(text.slice(0, 16)), data = unb64(text.slice(16)); const mark = text.slice(0, 16); if (seen.has(mark)) return; seen.add(mark); if (seen.size > 2000) seen.clear();
-          for (const key of keys) { try { env = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data))); break; } catch {} } } catch { return; }
-        if (!env || typeof env.from !== 'string' || env.from.length > 32 || env.from === id) return;
-        if (env.beacon) { heard ??= env.from; if (role === 'peer' && !owner) owner = env.from; return; }
-        if (env.to !== id) return;
-        if (role === 'peer' && env.from !== owner) return;
+    /** SU-04: listen to a room without taking it, for open({standby}). Sends nothing but the MQTT connect and subscription. */
+    async standby({ roomId, passcodes = [] }) {
+      const c = await listen(roomId, passcodes); let taken = false;
+      c.onDown = () => c.close(); // a gap in listening voids the window: open() then listens afresh
+      return {
+        get alive() { return !c.closed && !taken; },
+        close() { if (!taken) c.close(); },
+        async rekey(list) { await c.rekey(list); c.since = Date.now(); }, // beacons under the new passcode were unreadable until now
+        take(id) { if (taken || c.closed || id !== roomId) return null; taken = true; return c; },
+      };
+    },
+    async open({ roomId, role, passcodes = [], onSignal, onState = () => {}, standby }) {
+      const c = (role === 'owner' && standby?.take?.(roomId)) || await listen(roomId, passcodes);
+      let owner = null, beacon;
+      c.onDown = () => onState(false);
+      c.on = env => {
+        if (env.beacon) { if (role === 'peer' && !owner) owner = env.from; return; }
+        if (env.to !== c.id || (role === 'peer' && env.from !== owner)) return;
         try { onSignal(role === 'peer' ? 'owner' : env.from, checkSignal(env.m)); } catch {}
       };
-      const publish = async env => {
-        const iv = crypto.getRandomValues(new Uint8Array(12)), data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, keys[0], enc.encode(JSON.stringify(env))));
-        const payload = enc.encode(b64(iv) + b64(data));
-        for (const link of links) try { link.publish(payload); } catch {}
-        // Backpressure for the broker relay: settle only when every broker socket has room again (bounded, never unbounded buffering).
-        for (let t = 0; t < 600 && [...links].some(l => l.buffered?.() > 512 * 1024); t++) await new Promise(r => setTimeout(r, 25));
-      };
-      const down = link => { links.delete(link); if (!links.size && !closed) onState(false); };
-      await Promise.all(brokers.map(async url => { let link; try { link = await mqtt(url, topic, incoming, () => down(link), Socket); links.add(link); } catch {} }));
-      if (!links.size) throw Error('The room finder is unreachable: none of the public message brokers answered from this network. Check the internet connection, or a firewall that blocks secure WebSockets');
-      const wait = ms => new Promise(r => setTimeout(r, ms));
       if (role === 'owner') {
-        await wait(LISTEN);
-        if (heard) { for (const l of links) l.close(); throw Error('This room is already open'); }
-        const tick = () => publish({ from: id, beacon: true }).catch(() => {});
+        const started = Date.now();
+        for (;;) {
+          if (c.beacon?.at >= started) { c.close(); throw Error('This room is already open'); }
+          const left = Math.max(c.since, c.beacon?.at ?? 0) + LISTEN - Date.now();
+          if (left <= 0) break;
+          await wait(Math.min(left, 100));
+        }
+        const tick = () => c.publish({ from: c.id, beacon: true }).catch(() => {});
         tick(); beacon = setInterval(tick, BEACON);
       } else {
         for (let t = 0; t < FIND && !owner; t += 100) await wait(100);
-        if (!owner) { for (const l of links) l.close(); throw Error('Nobody is sharing this room right now (or the passcode is not this room’s)'); } // a wrong passcode cannot decrypt the beacons
+        if (!owner) { c.close(); throw Error('Nobody is sharing this room right now (or the passcode is not this room’s)'); } // a wrong passcode cannot decrypt the beacons
       }
       return {
-        send(to, message) { if (closed) return; return publish({ from: id, to: to === 'owner' ? owner : to, m: checkSignal(message) }).catch(() => {}); },
-        close() { if (closed) return; closed = true; clearInterval(beacon); for (const l of links) l.close(); },
+        send(to, message) { if (c.closed) return; return c.publish({ from: c.id, to: to === 'owner' ? owner : to, m: checkSignal(message) }).catch(() => {}); },
+        close() { if (c.closed) return; clearInterval(beacon); c.close(); },
         /** After a passcode rotation: encrypt with the new one, still read the older ones. */
-        async rekey(list) { if (list?.length) keys = await Promise.all(list.slice(0, 9).map(code => finderKey(roomId, code))); },
+        rekey: list => c.rekey(list),
       };
     },
   };

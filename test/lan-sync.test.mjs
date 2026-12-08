@@ -304,3 +304,24 @@ test('measured: sequential edit-to-acknowledgement latency through the encrypted
   times.sort((x, y) => x - y); assert.equal(w.owner.text.length, 200);
   console.log(`edit->ack median ${times[100].toFixed(2)} ms, p95 ${times[190].toFixed(2)} ms (in-memory, real AES-GCM)`);
 });
+
+test('SU-04 a successor coordinator accepts a client whose earlier ids fell outside its seed, without ever applying an op twice', () => {
+  const sent = [], room = { sendTo: async (peer, m) => { sent.push(m); }, broadcast: async () => {} };
+  const old = 'a'.repeat(32), cy = 'c'.repeat(32), op = (n, base, i) => ({ t: 'update', k: 'op', cid: cy, n, base, ops: [{ p: 0, i }], src: 'd' });
+  // The seed's log tail (v3..v4) holds only another client's entries; Cy's ops 1..4 are older than the tail.
+  const owner = new OwnerSync({ room, ot, text: 'xyab', version: 4, log: [{ v: 3, id: `${old}.1`, by: 'Bo', src: 'u', ops: [{ p: 0, i: 'y' }], len: 3 }, { v: 4, id: `${old}.2`, by: 'Bo', src: 'u', ops: [{ p: 0, i: 'x' }], len: 4 }] });
+  owner.handle('p', op(5, 3, 'C'), 'Cy'); // base 3 is covered: applied, and the mark is now 5
+  assert.equal(sent.at(-1).t, 'ack'); assert.equal(owner.text, 'xCyab');
+  owner.handle('p', op(5, 3, 'C'), 'Cy'); // the same op resent: acknowledged, not applied again
+  assert.equal(sent.at(-1).t, 'ack'); assert.equal(owner.text, 'xCyab');
+  assert.throws(() => owner.handle('p', op(7, 5, 'D'), 'Cy'), /Replayed or skipped/); // known now: the numbering is strict again
+  assert.throws(() => owner.handle('p', op(3, 5, 'D'), 'Cy'), /Replayed or skipped/);
+  // A client unknown to the seed whose base the log does not cover is refused, not applied and not trusted.
+  const dee = 'd'.repeat(32); owner.handle('p', { t: 'update', k: 'op', cid: dee, n: 9, base: 1, ops: [{ p: 0, i: 'D' }], src: 'd' }, 'Dee');
+  assert.equal(sent.at(-1).t, 'refused'); assert.equal(owner.text, 'xCyab');
+  owner.handle('p', { t: 'update', k: 'op', cid: dee, n: 9, base: 5, ops: [{ p: 0, i: 'D' }], src: 'd' }, 'Dee'); // then a covered base works
+  assert.equal(owner.text, 'DxCyab');
+  // A fresh room (version 0) knows every client: the first op must be n = 1.
+  const fresh = new OwnerSync({ room, ot, text: '' });
+  assert.throws(() => fresh.handle('p', op(2, 0, 'x'), 'Cy'), /Replayed or skipped/);
+});

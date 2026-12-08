@@ -9,7 +9,7 @@ import { Membership } from '../runtime/chrome-extension/p2p-membership.mjs';
 import { newIdentity, identityStore } from '../runtime/chrome-extension/p2p-identity.mjs';
 import { planMerge, keepName } from '../runtime/chrome-extension/p2p-reconcile.mjs';
 import { createInternetRoom, joinInternetRoom, reopenInternetRoom, STEP, LOSS } from '../runtime/chrome-extension/p2p-room.mjs';
-import { memorySignaling } from '../runtime/chrome-extension/p2p-signal.mjs';
+import { memorySignaling, mqttSignaling } from '../runtime/chrome-extension/p2p-signal.mjs';
 import { apply, transformX } from '../runtime/chrome-extension/lan-ot.mjs';
 import { RTC } from './p2p-fake-rtc.mjs';
 
@@ -183,12 +183,12 @@ test('concurrent identity requests share one key and forget waits for an in-flig
 // ---- SU-04 / P2P-T05: faster handover -------------------------------------------------------------------------------------
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** A room with Ada (owner, coordinator), Bo (copy: pre-elected successor) and `others` online members, each with an editor. */
-async function handoverRoom(others = ['Cy']) {
-  const hub = memorySignaling(), A = computer(hub), B = computer(hub), pcs = { Ada: A, Bo: B }, editors = {};
+async function handoverRoom(others = ['Cy'], { hub = memorySignaling(), make = () => computer(hub) } = {}) {
+  const A = make(), B = make(), pcs = { Ada: A, Bo: B }, editors = {};
   const owner = await createInternetRoom({ source: project('start\n'), username: 'Ada', ...A, events: { onRemote: (path, e) => editors.Ada?.remote(e.op, e.v) } });
   editors.Ada = new Editor(owner, 'main.tex', await owner.join('main.tex'));
   const rooms = { Ada: owner };
-  for (const name of ['Bo', ...others]) { pcs[name] ??= computer(hub); rooms[name] = await member(owner.link, owner.passcode, name, pcs[name]); }
+  for (const name of ['Bo', ...others]) { pcs[name] ??= make(); rooms[name] = await member(owner.link, owner.passcode, name, pcs[name]); }
   await until(() => owner.members.length === 2 + others.length, 'members added');
   await owner.setRole(owner.members.find(m => m.name === 'Bo').key, 'copy');
   await until(() => Object.values(rooms).every(r => r.members.find(m => m.name === 'Bo')?.role === 'copy'), 'roles seen');
@@ -207,16 +207,17 @@ function oracle(texts, coordinator, must, may = []) {
 }
 const close = async rooms => { for (const r of Object.values(rooms)) await r.leave().catch(() => {}); };
 
-test('SU-04: silent coordinator crash under concurrent typing; pause p95 within 5 s, every edit exactly once', async () => {
-  const runs = Number(process.env.P2P_HANDOVER_RUNS ?? 3), pauses = [];
+/** Silent coordinator crashes under concurrent typing (Bo and Cy keep typing); returns sorted pauses until both edit again. */
+async function crashRuns(runs, options, label) {
+  const pauses = [];
   for (let run = 0; run < runs; run++) {
-    const { pcs, rooms, editors } = await handoverRoom();
+    const { pcs, rooms, editors } = await handoverRoom(['Cy'], options);
     const typed = { Ada: [], Bo: [], Cy: [] }; let n = 0, typing = true, crashed = false;
     const type = name => { const e = editors[name], token = `<${name}${++n}>`; typed[name].push(token); e.submit([{ p: Math.random() < 0.5 ? 0 : e.text.length, i: token }]); };
     const loop = (async () => { while (typing) { for (const name of ['Bo', 'Cy']) type(name); if (!crashed) type('Ada'); await sleep(15); } })();
-    await sleep(150);
+    await sleep(150 + Math.random() * 2000); // crash at any point of the beacon cycle
     const t0 = Date.now(); crashed = true; pcs.Ada.freeze();
-    await until(() => editors.Bo.resumedAt && editors.Cy.resumedAt, 'both survivors edit again', 20000);
+    await until(() => editors.Bo.resumedAt && editors.Cy.resumedAt, 'both survivors edit again', 30000);
     pauses.push(Math.max(editors.Bo.resumedAt, editors.Cy.resumedAt) - t0);
     await sleep(100); typing = false; await loop;
     await until(() => editors.Bo.idle && editors.Cy.idle && editors.Bo.text === editors.Cy.text && rooms.Bo.host.text('main.tex') === editors.Bo.text, 'converged');
@@ -226,8 +227,57 @@ test('SU-04: silent coordinator crash under concurrent typing; pause p95 within 
     await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
   }
   const sorted = [...pauses].sort((a, b) => a - b), p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
-  console.log(`SU-04 handover pause over ${runs} silent crashes: p50 ${sorted[Math.floor(sorted.length / 2)]} ms, p95 ${p95} ms, max ${sorted.at(-1)} ms (loss detection ${LOSS} ms)`);
+  console.log(`${label} handover pause over ${runs} silent crashes: p50 ${sorted[Math.floor(sorted.length / 2)]} ms, p95 ${p95} ms, max ${sorted.at(-1)} ms (loss detection ${LOSS} ms) [${sorted}]`);
+  return p95;
+}
+
+test('SU-04: silent coordinator crash under concurrent typing; pause p95 within 5 s, every edit exactly once', async () => {
+  const p95 = await crashRuns(Number(process.env.P2P_HANDOVER_RUNS ?? 3), {}, 'SU-04 loopback');
   assert.ok(p95 <= 5000, `pause p95 ${p95} ms`);
+});
+
+/**
+ * Real-network room finder: the production MQTT adapter (mqttSignaling) against three in-process brokers that delay every
+ * message by RTT/2 (RTT 300-800 ms per finder round trip, order kept per connection). Opening a broker WebSocket costs three
+ * round trips (TCP, TLS, upgrade). `freeze` silences a computer: its broker connections and data channels deliver nothing more.
+ * `wire` keeps every published payload for the planted-marker scan.
+ */
+function latencyFinder({ min = 150, max = 400 } = {}) {
+  const subs = new Map(), wire = [], delay = () => min + Math.random() * (max - min);
+  const len = b => { let n = 0, m = 1, i = 1; for (; ; i++) { n += (b[i] & 127) * m; m *= 128; if (!(b[i] & 128)) break; } return [n, i + 1]; };
+  const make = () => {
+    const sockets = new Set(), pcs = new Set();
+    class Socket {
+      #up = 0; #down = 0; // FIFO per direction
+      constructor(url) { this.url = url; this.bufferedAmount = 0; this.sent = []; sockets.add(this); this.#later('down', 5, () => this.onopen?.()); }
+      #later(way, hops, fn) {
+        const at = Math.max(way === 'up' ? this.#up : this.#down, Date.now() + hops * delay());
+        if (way === 'up') this.#up = at; else this.#down = at;
+        setTimeout(() => { if (!this.dead && !this.closed) fn(); }, at - Date.now());
+      }
+      reply(bytes) { const b = Uint8Array.from(bytes); this.#later('down', 1, () => this.onmessage?.({ data: b.buffer })); }
+      send(bytes) {
+        if (this.dead) return; const copy = Uint8Array.from(bytes); this.sent.push(copy);
+        this.#later('up', 1, () => {
+          const [, at] = len(copy), type = copy[0] >> 4, topics = subs.get(this.url) ?? subs.set(this.url, new Map()).get(this.url);
+          if (type === 1) this.reply([0x20, 2, 0, 0]);
+          else if (type === 8) { const n = (copy[at + 2] << 8) | copy[at + 3]; this.topic = Buffer.from(copy.subarray(at + 4, at + 4 + n)).toString(); (topics.get(this.topic) ?? topics.set(this.topic, new Set()).get(this.topic)).add(this); this.reply([0x90, 3, 0, 1, 0]); }
+          else if (type === 3) { const n = (copy[at] << 8) | copy[at + 1]; wire.push(copy.subarray(at + 2 + n)); for (const s of topics.get(this.topic) ?? []) if (!s.dead && !s.closed) s.reply(copy); }
+        });
+      }
+      close() { if (this.closed) return; this.closed = true; subs.get(this.url)?.get(this.topic)?.delete(this); setImmediate(() => this.onclose?.()); }
+    }
+    const Rtc = class extends RTC { constructor(c) { super(c); pcs.add(this); } };
+    return { RTC: Rtc, signaling: mqttSignaling({ brokers: ['wss://b1', 'wss://b2', 'wss://b3'], Socket }), identities: identityStore({ memory: true }), sockets,
+      freeze({ finder = true } = {}) { if (finder) for (const s of sockets) s.dead = true; for (const p of pcs) if (p.channel) { p.channel.stall = true; p.channel.onmessage = null; } } };
+  };
+  return { make, wire };
+}
+
+test('SU-04 with real-network finder latency (300-800 ms per broker round trip): pause p95, every edit exactly once', { timeout: 3_600_000 }, async () => {
+  const runs = Number(process.env.P2P_FINDER_RUNS ?? 1), { make } = latencyFinder();
+  const p95 = await crashRuns(runs, { make }, 'SU-04 finder latency');
+  if (runs >= 30) assert.ok(p95 <= 5000, `pause p95 ${p95} ms`);
 });
 
 /**
@@ -294,5 +344,35 @@ test('SU-04 split-brain guard: a stalled coordinator that still holds the room i
   pcs.Ada.crash();
   await until(() => rooms.Bo.role === 'coordinator' && rooms.Cy.epoch === 2, 'Bo takes over', 20000);
   await assert.rejects(hub.open({ roomId: rooms.Bo.link.split('#room=')[1], role: 'owner', onSignal: () => {} }), /already open/);
+  await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
+});
+
+test('SU-04 standby under finder latency: a stalled coordinator is rejoined, not replaced; the standby sends no secret, name or source', { timeout: 300_000 }, async () => {
+  const { make, wire } = latencyFinder(), { pcs, rooms, editors, owner } = await handoverRoom(['Cy'], { make });
+  const open = name => [...pcs[name].sockets].filter(s => !s.closed);
+  await until(() => open('Bo').length === 3 && open('Cy').length === 0, 'Bo alone keeps a standby connection', 20000);
+  // Stalled: data channels silent, but Ada still beacons. Bo's standby hears it, so Bo rejoins Ada instead of taking over.
+  pcs.Ada.freeze({ finder: false });
+  editors.Cy.submit([{ p: 0, i: '<Cy1>' }]);
+  await until(() => editors.Cy.idle && rooms.Cy.session?.state === 'live' && rooms.Bo.session?.state === 'live', 'Cy and Bo back on Ada', 30000);
+  assert.equal(rooms.Bo.role, 'participant'); assert.equal(rooms.Bo.epoch, 1); assert.equal(rooms.Cy.epoch, 1);
+  editors.Bo.submit([{ p: 0, i: '<Bo1>' }]); editors.Ada.submit([{ p: 0, i: '<Ada1>' }]);
+  await until(() => ['Ada', 'Bo', 'Cy'].every(n => editors[n].idle) && editors.Bo.text === editors.Cy.text && editors.Cy.text === editors.Ada.text, 'converged', 20000);
+  oracle([editors.Ada.text, editors.Bo.text, editors.Cy.text], rooms.Ada, ['<Ada1>', '<Bo1>', '<Cy1>']);
+  // Crash: Bo takes the room over its standby connection (no new broker connection) and holds it alone.
+  await until(() => open('Bo').length === 3, 'Bo listens again', 20000);
+  const before = pcs.Bo.sockets.size;
+  pcs.Ada.freeze();
+  editors.Cy.submit([{ p: 0, i: '<Cy2>' }]);
+  await until(() => rooms.Bo.role === 'coordinator' && rooms.Cy.epoch === 2 && editors.Cy.idle, 'Bo takes over', 30000);
+  assert.equal(pcs.Bo.sockets.size, before, 'the takeover reused the standby connection');
+  await assert.rejects(make().signaling.open({ roomId: owner.link.split('#room=')[1], role: 'owner', passcodes: [owner.passcode], onSignal: () => {} }), /already open/);
+  editors.Bo.submit([{ p: 0, i: '<Bo2>' }]);
+  await until(() => editors.Bo.idle && editors.Cy.idle && editors.Bo.text === editors.Cy.text, 'converged on Bo', 20000);
+  oracle([editors.Bo.text, editors.Cy.text], rooms.Bo, ['<Ada1>', '<Bo1>', '<Cy1>', '<Cy2>', '<Bo2>']);
+  // Planted markers: nothing any computer sent to a broker (connect, subscribe, publish) carries the passcode, room ID, names or source.
+  const sent = Buffer.concat(Object.values(pcs).flatMap(pc => [...pc.sockets].flatMap(s => s.sent.map(b => Buffer.from(b))))).toString('latin1');
+  assert.ok(wire.length > 10 && sent.length > 1000);
+  for (const marker of [owner.passcode, owner.passcode.replaceAll('-', ''), owner.link.split('#room=')[1], '"Ada"', '"Bo"', '"Cy"', '<Ada', '<Bo', '<Cy', 'start\n', 'main.tex']) assert.ok(!sent.includes(marker), marker);
   await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
 });
