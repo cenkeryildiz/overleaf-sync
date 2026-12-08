@@ -17,7 +17,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const until = async (check, ms = 5000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw Error('Timed out'); await tick(); } };
 const enc = value => new TextEncoder().encode(value);
 const SOURCE = 'MARKER-SOURCE Hello Türkçe 😀\n';
-const BIG = Uint8Array.from({ length: 900_000 }, (_, i) => (i * 7919) & 255); // three room chunks, ~40 data-channel pieces
+const BIG = (() => { let x = 2463534242; return Uint8Array.from({ length: 900_000 }, () => (x ^= x << 13, x ^= x >>> 17, x ^= x << 5) & 255); })(); // non-repeating, so SU-08 dedup cannot shrink it: ~40 relayed pieces
 
 test('internet discovery and connection get their full budget, with internet-specific failure text', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
