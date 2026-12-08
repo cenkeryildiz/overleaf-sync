@@ -137,6 +137,9 @@ try {
     await one.call('suggest_create', { path: 'part.tex', content: 'Part \\wrongone here.\n' }); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await saved(page, 'Part \\wrongone here.\n', 'part.tex');
     const broken = plain.replace('Beta line.', '\\input{part}'); await put(page, broken); await saved(page, broken); assert.match((await one.call('view_pdf')).text, /older than the source/); assert.match((await one.call('locate', { path: 'main.tex', line: 5 })).error, /older/);
     let r = (await one.call('compile')).value; assert.equal(r.success, false); assert.deepEqual([r.errors[0].file, r.errors[0].line], ['part.tex', 1], JSON.stringify(r.errors));
+    assert.match(r.message, /LaTeX errors/); assert.ok(r.log_tail.length <= 2000 && !r.log_tail.includes('$ pdflatex'), 'only the last TeX log, short'); // one run's log, not the wrapper of every run
+    await until(async () => /LaTeX error on line 1: Undefined control sequence/.test(await page.locator('#local-status').textContent()));
+    assert.equal(await page.getByText('Server Error').count(), 0, 'a LaTeX error is not a server error'); assert.equal(await page.locator('#olx-package-hint').count(), 0, 'no package button for a source error');
     await suggest(one, [[' \\wrongone', '']], 'part.tex'); assert.equal((await one.call('compile')).value.success, false, 'not before approval'); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await saved(page, 'Part here.\n', 'part.tex');
     assert.deepEqual((await Promise.all([one.call('compile'), two.call('compile')])).map(x => x.value?.success), [true, true]); assert.match((await one.call('view_pdf')).text, /Part here/); await put(page, base); await saved(page, base);
   });

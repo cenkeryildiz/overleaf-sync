@@ -651,7 +651,7 @@ try {
           return Response.json({ status: 'success', outputFiles: outputFiles(),
             compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
         }
-      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); return Response.json({ status: 'error', outputFiles: outputFiles() }); }
+      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); return Response.json({ status: error.latex ? 'failure' : 'error', outputFiles: outputFiles() }); } // failure: TeX ran and its log explains the error; error: the compiler itself failed
       finally { controller = undefined; ended.resolve({ ...outcome, log: compileLog }); }
     }
     if (url.pathname.startsWith(`/project/${clientProject}/sync/`)) {

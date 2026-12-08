@@ -3,7 +3,7 @@
 // compiles approved text only, because waiting suggestions are never in the source.
 const refuse = message => { throw Error(message); };
 const only = (args, ...names) => Object.keys(args).every(name => names.includes(name)) || refuse('Unknown argument');
-const LOG_TAIL = 6000, MAX_ERRORS = 30, WIDTH = 1100, MAX_IMAGE = 4_000_000, MAX_PAGE_TEXT = 20_000;
+const LOG_TAIL = 2000, MAX_ERRORS = 30, WIDTH = 1100, MAX_IMAGE = 4_000_000, MAX_PAGE_TEXT = 20_000;
 
 /** Errors of a TeX log with the project file and line where TeX gives them. A file outside the project is left out. */
 export function logErrors(log, paths) {
@@ -25,10 +25,16 @@ export function logErrors(log, paths) {
   return found;
 }
 
+/** The TeX log of the last run only: the compiler's output repeats every run, with its own wrapper text. */
+export function lastLog(log) {
+  const at = log.lastIndexOf('\nLOG:\n'); if (at < 0) return log;
+  const body = log.slice(at + 6), end = body.indexOf('\n==\n'); return end < 0 ? body : body.slice(0, end);
+}
+
 async function compile(context, args, signal) {
   only(args); const { ok, message, log } = await context.compile(signal);
   const errors = ok ? [] : logErrors(log, context.list().map(file => file.path));
-  return { success: ok, ...(ok ? {} : { message, errors }), log_tail: log.slice(-LOG_TAIL).toWellFormed(), note: 'Suggestions still waiting for approval are not in this PDF.' };
+  return { success: ok, ...(ok ? {} : { message: errors.length ? 'LaTeX errors in the source; see errors.' : message, errors, log_tail: lastLog(log).slice(-LOG_TAIL).toWellFormed() }), note: 'Suggestions still waiting for approval are not in this PDF.' };
 }
 
 async function viewPdf(context, args, signal) {

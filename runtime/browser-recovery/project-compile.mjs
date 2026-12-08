@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { BusyTexRunner, PdfLatex, XeLatex, LuaLatex } from './busytex-sdk.mjs';
 import { parseSyncTex } from './synctex-parser.mjs';
+/** The first error TeX reports in a log, with its source line when TeX gives one. */
+export function texError(log) {
+  const lines = String(log ?? '').split('\n'), at = lines.findIndex(line => line.startsWith('! ') && !line.startsWith('!  ==> Fatal'));
+  if (at < 0) return null;
+  const line = lines.slice(at + 1, at + 12).map(text => text.match(/^l\.(\d+)/)?.[1]).find(Boolean);
+  return { message: lines[at].slice(2).replace(/\.$/, '').trim(), ...(line ? { line: Number(line) } : {}) };
+}
 export async function fingerprint(project, files) {
   const source = { main: project.main, compiler: project.compiler, resources: [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => ({ path: file.path, ...(typeof file.content === 'string' ? { content: file.content } : { data: file.data }) })) };
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(source))))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -42,7 +49,7 @@ export class LocalCompiler {
         const carry = result.success ? result.logs?.at(-1)?.carry : null;
         this.carry = carry ? { key, files: Object.entries(carry).map(([path, content]) => ({ path, content })) } : undefined;
         performance.mark('compile:result');
-        if (!result.success || !result.pdf || !result.synctex) throw Object.assign(Error('Compilation failed. A package, font or source may be unsupported. Your files and previous PDF are retained.'), { log: result.log });
+        if (!result.success || !result.pdf || !result.synctex) { const first = texError(result.log); throw Object.assign(Error(first ? `LaTeX error${first.line ? ' on line ' + first.line : ''}: ${first.message}. The log on the right explains how to fix it; your files and previous PDF are retained.` : 'Compilation failed. A package, font or source may be unsupported. Your files and previous PDF are retained.'), { log: result.log, latex: !!first }); }
         return result;
       })(), new Promise((_, reject) => {
         abort = () => { this.stop(); reject(Error('Compilation canceled. Source files are retained.')); };

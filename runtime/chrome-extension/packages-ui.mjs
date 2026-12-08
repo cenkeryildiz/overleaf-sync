@@ -65,7 +65,7 @@ export async function packageRows(context) {
 export async function compileHint(log) {
   document.getElementById('olx-package-hint')?.remove();
   const files = log ? fromLog(log) : []; if (!files.length) return;
-  const rows = await store.resolve(files), useful = rows.filter(r => r.state === 'missing' || r.state === 'unknown'); if (!useful.length) return;
+  const rows = await store.resolve(files), useful = rows.filter(r => r.state === 'missing'); // only what can be installed: an unknown file (often the project's own) is a source error if (!useful.length) return;
   const status = document.querySelector('#local-status'); if (!status) return;
   status.after(node('button', { type: 'button', id: 'olx-package-hint', className: 'btn btn-primary btn-sm', textContent: 'Install missing packages', title: useful.map(r => r.file).join(', '),
     onclick: async () => {
