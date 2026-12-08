@@ -88,3 +88,9 @@
 .olx-menu-description { color: var(--olx-fg-3); font-size: 12px; }
 /* Status text and buttons other modules append to the connected controls stay before the menu. */
 .recovery-controls .olx-menu-wrap { order: 5; }
+/* Symbol palette: the body scrolls inside the pane instead of spilling past it (rows were cut at both edges), and smaller tiles fill each row evenly. */
+.symbol-palette { min-height: 0; }
+.symbol-palette-header-outer { position: relative; z-index: 1; background: var(--symbol-palette-header-background, var(--symbol-palette-bg)); }
+.symbol-palette-body { min-height: 0; }
+.symbol-palette-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 4px; padding: 6px; }
+.symbol-palette-item { width: auto; height: 36px; line-height: 36px; font-size: 20px; margin: 0; }
