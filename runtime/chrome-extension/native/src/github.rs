@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! GH-01: GitHub sign-in (device flow, public client ID only), credentials in the macOS Keychain, and idempotent creation of one
+//! private repository per project. The browser never sees a token: it names an operation and a project, this helper builds the
+//! only requests it allows (fixed hosts, repositories it bound itself) and returns results without credentials.
+use serde_json::{json, Value};
+use std::{fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Command, Stdio}, time::{SystemTime, UNIX_EPOCH}};
+use std::os::unix::fs::OpenOptionsExt;
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+/// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
+pub const CLIENT_ID: &str = "";
+const SERVICE: &str = "com.cenker.latex_local.github";
+const MARKER: &str = ".latex-local/project.json";
+
+pub trait Http { fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String>; }
+pub trait Store { fn get(&self) -> Option<String>; fn set(&self, value: &str) -> Result<(), String>; fn delete(&self); }
+
+/// macOS `/usr/bin/curl`; the whole request (URL, headers, token, body) goes on stdin as a curl config, never on the command line.
+/// Redirects are not followed, so a token is only ever sent to the allowlisted host it was built for.
+pub struct Curl;
+fn quote(value: &str) -> Result<String, String> {
+    if value.chars().any(|c| c.is_control()) { return Err("Invalid request".into()); }
+    Ok(format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+impl Http for Curl {
+    fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> {
+        let mut config = format!("url = {}\nrequest = {}\nsilent\nshow-error\nmax-time = 30\nmax-filesize = 10485760\nwrite-out = \"\\n%{{http_code}}\"\n", quote(url)?, quote(method)?);
+        for header in ["Accept: application/json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: latex-local"] { config += &format!("header = {}\n", quote(header)?); }
+        if let Some(token) = token { config += &format!("header = {}\n", quote(&format!("Authorization: Bearer {token}"))?); }
+        if let Some(body) = body { config += &format!("header = \"Content-Type: application/json\"\ndata-binary = {}\n", quote(&body.to_string())?); }
+        let mut child = Command::new("/usr/bin/curl").args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|_| "GitHub is unreachable: curl is unavailable")?;
+        child.stdin.take().ok_or("GitHub request failed")?.write_all(config.as_bytes()).map_err(|_| "GitHub request failed")?;
+        let output = child.wait_with_output().map_err(|_| "GitHub request failed")?;
+        if !output.status.success() { return Err("GitHub is unreachable from this network".into()); }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let (body, code) = text.rsplit_once('\n').ok_or("Invalid GitHub response")?;
+        let status = code.trim().parse::<u16>().map_err(|_| "Invalid GitHub response")?;
+        Ok((status, if body.trim().is_empty() { Value::Null } else { serde_json::from_str(body).map_err(|_| "Invalid GitHub response")? }))
+    }
+}
+
+/// The login Keychain; the item's access list names this helper, so another program reading it gets the system prompt.
+pub struct Keychain;
+impl Store for Keychain {
+    fn get(&self) -> Option<String> { security_framework::passwords::get_generic_password(SERVICE, "default").ok().and_then(|b| String::from_utf8(b).ok()) }
+    fn set(&self, value: &str) -> Result<(), String> { security_framework::passwords::set_generic_password(SERVICE, "default", value.as_bytes()).map_err(|_| "The Keychain refused to store the GitHub sign-in".into()) }
+    fn delete(&self) { let _ = security_framework::passwords::delete_generic_password(SERVICE, "default"); }
+}
+
+struct Device { code: String, interval: u64 }
+pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device> }
+
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+/// The workspace's own id: a UUID or the 24-hex form project-store.js uses.
+fn valid_project(value: &str) -> bool { (16..=36).contains(&value.len()) && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-') }
+/// GitHub's repository-name rule, without the names it reserves.
+fn valid_name(value: &str) -> bool { !value.is_empty() && value.len() <= 100 && value != "." && value != ".." && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+fn valid_login(value: &str) -> bool { !value.is_empty() && value.len() <= 39 && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') }
+
+impl Github {
+    pub fn production(journal: PathBuf) -> Self {
+        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None }
+    }
+    fn read_journal(&self) -> Value { fs::read(&self.journal).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})) }
+    fn write_journal(&self, value: &Value) -> Result<(), String> {
+        fs::create_dir_all(self.journal.parent().ok_or("Invalid settings path")?).map_err(|_| "Settings directory unavailable")?;
+        let temporary = self.journal.with_extension("json.new"); let _ = fs::remove_file(&temporary); // a write cut short earlier
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).map_err(|_| "Settings write unavailable")?;
+        file.write_all(value.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "Settings write failed")?;
+        fs::rename(temporary, &self.journal).map_err(|_| "Settings update failed".into())
+    }
+    fn credentials(&self) -> Option<Value> { self.store.get().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|c| c["access"].is_string()) }
+
+    pub fn handle(&mut self, op: &str, value: &Value) -> Result<Value, String> {
+        if self.client_id.is_empty() && op != "github_status" { return Err("GitHub storage is not set up in this version yet".into()); }
+        match op {
+            "github_status" => {
+                let login = if self.client_id.is_empty() { Value::Null } else { self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null) }; // unconfigured: no Keychain access at all
+                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"]})).collect::<Vec<_>>()).unwrap_or_default();
+                Ok(json!({"configured": !self.client_id.is_empty(), "connected": !login.is_null(), "login": login, "projects": projects}))
+            },
+            "github_connect" => {
+                let (status, r) = self.http.call("POST", &format!("{}/login/device/code", self.web), None, Some(&json!({"client_id": self.client_id})))?;
+                let (Some(code), Some(user_code), Some(uri)) = (r["device_code"].as_str(), r["user_code"].as_str(), r["verification_uri"].as_str()) else { return Err(format!("GitHub refused the sign-in request ({status})")); };
+                if !uri.starts_with("https://github.com/") { return Err("Invalid GitHub response".into()); }
+                let interval = r["interval"].as_u64().unwrap_or(5).clamp(1, 60);
+                self.device = Some(Device { code: code.into(), interval });
+                Ok(json!({"user_code": user_code, "verification_uri": uri, "interval": interval, "expires_in": r["expires_in"]}))
+            },
+            "github_poll" => self.poll(),
+            "github_disconnect" => { self.store.delete(); self.device = None; Ok(json!({"connected": false})) }, // bindings stay: local projects keep their link
+            "github_provision" => self.provision(field(value, "project")?, field(value, "name")?),
+            _ => Err("Unknown GitHub operation".into()),
+        }
+    }
+
+    fn save_tokens(&self, r: &Value, login: Option<&str>) -> Result<(), String> {
+        let access = r["access_token"].as_str().ok_or("Invalid GitHub response")?;
+        let mut creds = json!({"access": access, "refresh": r["refresh_token"], "expires": r["expires_in"].as_u64().map(|s| now() + s), "login": login});
+        if creds["refresh"].is_null() { creds["refresh"] = Value::Null; }
+        self.store.set(&creds.to_string()) // replaces the old pair in one Keychain update; the old one is gone only once this succeeds
+    }
+    fn poll(&mut self) -> Result<Value, String> {
+        let device = self.device.as_ref().ok_or("Start signing in first")?;
+        let (_, r) = self.http.call("POST", &format!("{}/login/oauth/access_token", self.web), None,
+            Some(&json!({"client_id": self.client_id, "device_code": device.code, "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})))?;
+        match r["error"].as_str() {
+            Some("authorization_pending") => return Ok(json!({"pending": true, "interval": device.interval})),
+            Some("slow_down") => { let interval = (device.interval + 5).min(60); self.device.as_mut().unwrap().interval = interval; return Ok(json!({"pending": true, "interval": interval})); },
+            Some("access_denied") => { self.device = None; return Err("Sign-in was declined on GitHub. Nothing was changed".into()); },
+            Some("expired_token") => { self.device = None; return Err("The sign-in code expired. Start again".into()); },
+            Some(_) => { self.device = None; return Err("GitHub refused the sign-in".into()); },
+            None => {},
+        }
+        let token = r["access_token"].as_str().ok_or("Invalid GitHub response")?;
+        let (status, user) = self.http.call("GET", &format!("{}/user", self.api), Some(token), None)?;
+        let login = user["login"].as_str().filter(|l| status == 200 && valid_login(l)).ok_or("GitHub did not confirm the account")?;
+        self.save_tokens(&r, Some(login))?; self.device = None;
+        Ok(json!({"connected": true, "login": login}))
+    }
+    fn refresh(&self, creds: &Value) -> Result<Value, String> {
+        let again = || { self.store.delete(); "Sign in to GitHub again".to_string() };
+        let refresh = creds["refresh"].as_str().ok_or_else(again)?;
+        let (_, r) = self.http.call("POST", &format!("{}/login/oauth/access_token", self.web), None,
+            Some(&json!({"client_id": self.client_id, "grant_type": "refresh_token", "refresh_token": refresh})))?;
+        if r["access_token"].as_str().is_none() { return Err(again()); } // bad_refresh_token, revoked app, expired refresh token
+        self.save_tokens(&r, creds["login"].as_str())?;
+        self.credentials().ok_or_else(again)
+    }
+    /// One API call as the signed-in account: refreshed shortly before expiry, and once more on a 401.
+    fn api(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        let mut creds = self.credentials().ok_or("Sign in to GitHub first")?;
+        if creds["expires"].as_u64().is_some_and(|at| at <= now() + 60) { creds = self.refresh(&creds)?; }
+        let url = format!("{}{}", self.api, path);
+        let result = self.http.call(method, &url, creds["access"].as_str(), body)?;
+        if result.0 != 401 { return Ok(result); }
+        creds = self.refresh(&creds)?;
+        self.http.call(method, &url, creds["access"].as_str(), body)
+    }
+    /// The same project always gets the same repository: the journal entry is written before the create call, and a retry after
+    /// an uncertain answer adopts the repository only when its marker names this project.
+    fn provision(&self, project: &str, name: &str) -> Result<Value, String> {
+        if !valid_project(project) { return Err("Invalid project".into()); }
+        if !valid_name(name) { return Err("Use letters, digits, '.', '-' or '_' for the repository name (at most 100)".into()); }
+        let login = self.credentials().and_then(|c| c["login"].as_str().map(String::from)).filter(|l| valid_login(l)).ok_or("Sign in to GitHub first")?;
+        let mut journal = self.read_journal();
+        if journal[project]["state"] == "bound" { return Ok(journal[project].clone()); }
+        if journal[project]["state"].is_string() && journal[project]["name"] != name { return Err(format!("This project is already being created on GitHub as {}; retry with that name", journal[project]["name"].as_str().unwrap_or(""))); }
+        if journal[project]["state"].is_null() { journal[project] = json!({"name": name, "owner": login, "state": "pending"}); self.write_journal(&journal)?; }
+        let marker = json!({"format": "latex-local-project", "version": 1, "project": project});
+        let mut created = false; // this call, or an earlier one cut short after its create request (state 'creating'), made the repository
+        for _ in 0..2 {
+            let (status, repo) = self.api("GET", &format!("/repos/{login}/{name}"), None)?;
+            if status == 200 {
+                let (found, content) = self.api("GET", &format!("/repos/{login}/{name}/contents/{MARKER}"), None)?;
+                let ours = found == 200 && content["content"].as_str().and_then(|c| STANDARD.decode(c.replace('\n', "")).ok())
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|m| m["format"] == marker["format"] && m["project"] == project);
+                if !ours && !((created || journal[project]["state"] == "creating") && found == 404) { return Err(format!("A repository named {name} already exists in {login}'s account. Choose another name")); }
+                if repo["private"] != true { return Err(format!("{login}/{name} is not private; nothing was uploaded")); }
+                if !ours {
+                    let (put, _) = self.api("PUT", &format!("/repos/{login}/{name}/contents/{MARKER}"), Some(&json!({"message": "Link to LaTeX Local project", "content": STANDARD.encode(marker.to_string())})))?;
+                    if put != 201 && put != 200 { return Err(format!("GitHub created {login}/{name} but refused its project marker ({put}); retry")); }
+                }
+                let id = repo["id"].as_u64().ok_or("Invalid GitHub response")?;
+                journal[project] = json!({"name": name, "owner": login, "state": "bound", "repository_id": id, "full_name": format!("{login}/{name}")});
+                self.write_journal(&journal)?;
+                return Ok(journal[project].clone());
+            }
+            if status != 404 { return Err(format!("GitHub refused to look up {name} ({status})")); }
+            journal[project]["state"] = json!("creating"); self.write_journal(&journal)?; // the lookup just said 404: what appears under this name now is ours
+            let (made, _) = self.api("POST", "/user/repos", Some(&json!({"name": name, "private": true, "auto_init": true, "description": "LaTeX Local project"})))?;
+            match made { 201 => created = true, 422 => {}, // already exists: an earlier uncertain create, or a name taken meanwhile; the lookup decides
+                403 => return Err("GitHub did not allow creating a repository: the app needs repository administration access".into()),
+                _ => return Err(format!("GitHub refused to create the repository ({made})")) }
+        }
+        Err("GitHub did not show the new repository yet; retry".into())
+    }
+}
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key].as_str().ok_or_else(|| format!("Missing {key}")) }
+
+#[cfg(test)] mod tests {
+    use super::*;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+    #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool> }
+    struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
+    impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
+    impl Http for H {
+        fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> {
+            let f = &self.0; f.log.borrow_mut().push(format!("{method} {url}"));
+            let authed = token.is_some_and(|t| f.tokens.borrow().last().map(String::as_str) == Some(t));
+            let body = body.cloned().unwrap_or(Value::Null);
+            Ok(match (method, url.strip_prefix("https://fake")) {
+                ("POST", Some("/login/device/code")) => (200, json!({"device_code": "DC", "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device", "interval": 5, "expires_in": 900})),
+                ("POST", Some("/login/oauth/access_token")) => {
+                    if body["grant_type"] == "refresh_token" { if body["refresh_token"] != "R1" { return Ok((200, json!({"error": "bad_refresh_token"}))); } }
+                    else { *f.polls.borrow_mut() += 1; if *f.polls.borrow() < 2 { return Ok((200, json!({"error": "authorization_pending"}))); } }
+                    let t = format!("T{}", f.tokens.borrow().len() + 1); f.tokens.borrow_mut().push(t.clone());
+                    (200, json!({"access_token": t, "refresh_token": "R1", "expires_in": 28800}))
+                },
+                _ if !authed => (401, json!({})),
+                ("GET", Some("/api/user")) => (200, json!({"login": "ada"})),
+                ("POST", Some("/api/user/repos")) => {
+                    let name = body["name"].as_str().unwrap().to_string();
+                    if f.repos.borrow().contains_key(&name) { return Ok((422, json!({}))); }
+                    assert_eq!(body["private"], true);
+                    f.repos.borrow_mut().insert(name.clone(), json!({"id": 77, "private": true}));
+                    if std::mem::take(&mut *f.lose_create.borrow_mut()) { return Err("GitHub is unreachable from this network".into()); } // created, answer lost
+                    (201, json!({}))
+                },
+                (m, Some(path)) => {
+                    let rest = path.strip_prefix("/api/repos/ada/").unwrap();
+                    match rest.split_once("/contents/") {
+                        None => f.repos.borrow().get(rest).map(|r| (200, r.clone())).unwrap_or((404, json!({}))),
+                        Some((repo, file)) if m == "PUT" => { f.files.borrow_mut().insert(format!("{repo}/{file}"), body["content"].as_str().unwrap().into()); (201, json!({})) },
+                        Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c}))).unwrap_or((404, json!({}))),
+                    }
+                },
+                _ => (404, json!({})),
+            })
+        }
+    }
+    fn setup() -> (Github, Rc<Fake>, Rc<RefCell<Option<String>>>, PathBuf) {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("latex-local-gh-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let (fake, store) = (Rc::new(Fake::default()), Rc::new(RefCell::new(None)));
+        (Github { http: Box::new(H(fake.clone())), store: Box::new(S(store.clone())), journal: dir.join("github.json"), client_id: "Iv1.test".into(),
+            web: "https://fake".into(), api: "https://fake/api".into(), device: None }, fake, store, dir)
+    }
+    fn connect(gh: &mut Github) {
+        assert_eq!(gh.handle("github_connect", &json!({})).unwrap()["user_code"], "ABCD-1234");
+        assert_eq!(gh.handle("github_poll", &json!({})).unwrap()["pending"], true);
+        assert_eq!(gh.handle("github_poll", &json!({})).unwrap(), json!({"connected": true, "login": "ada"}));
+    }
+    const P: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    #[test] fn unconfigured_changes_nothing() {
+        let (mut gh, fake, _, _) = setup(); gh.client_id.clear();
+        assert_eq!(gh.handle("github_status", &json!({})).unwrap()["configured"], false);
+        assert!(gh.handle("github_connect", &json!({})).is_err()); assert!(fake.log.borrow().is_empty());
+    }
+    #[test] fn device_flow_stores_tokens_only_in_the_store_and_status_never_returns_them() {
+        let (mut gh, _, store, dir) = setup(); connect(&mut gh);
+        let status = gh.handle("github_status", &json!({})).unwrap().to_string();
+        assert!(store.borrow().as_deref().unwrap().contains("T1") && !status.contains("T1") && !status.contains("R1"));
+        gh.handle("github_disconnect", &json!({})).unwrap(); assert!(store.borrow().is_none());
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap_err().contains("Sign in"));
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn provisioning_is_private_idempotent_and_survives_a_lost_answer() {
+        let (mut gh, fake, _, dir) = setup(); connect(&mut gh);
+        *fake.lose_create.borrow_mut() = true;
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).is_err()); // created, but the answer was lost
+        assert_eq!(gh.read_journal()[P]["state"], "creating");
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "other"})).unwrap_err().contains("already being created"));
+        let bound = gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap();
+        assert_eq!((bound["state"].as_str(), bound["repository_id"].as_u64(), bound["full_name"].as_str()), (Some("bound"), Some(77), Some("ada/thesis")));
+        let creates = || fake.log.borrow().iter().filter(|l| l.ends_with("/user/repos")).count();
+        let before = creates(); gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap();
+        assert_eq!((creates(), before), (1, 1), "exactly one create; a bound project makes no further calls");
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn an_existing_repository_of_another_project_is_a_collision() {
+        let (mut gh, fake, _, dir) = setup(); connect(&mut gh);
+        fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 5, "private": true}));
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap_err().contains("already exists"));
+        fake.files.borrow_mut().insert(format!("thesis/{MARKER}"), STANDARD.encode(json!({"format": "latex-local-project", "project": "11111111-1111-1111-1111-111111111111"}).to_string()));
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap_err().contains("already exists"));
+        assert!(fake.log.borrow().iter().all(|l| !l.contains("PUT")), "nothing written into a repository that is not ours");
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn an_expired_or_rejected_token_is_refreshed_once_and_a_bad_refresh_asks_to_sign_in() {
+        let (mut gh, fake, store, dir) = setup(); connect(&mut gh);
+        let mut creds: Value = serde_json::from_str(store.borrow().as_deref().unwrap()).unwrap(); creds["expires"] = json!(now()); *store.borrow_mut() = Some(creds.to_string());
+        assert_eq!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap()["state"], "bound");
+        assert!(store.borrow().as_deref().unwrap().contains("\"T2\""), "refreshed before use");
+        fake.tokens.borrow_mut().push("T-server-only".into()); // the server invalidated our token: 401 -> refresh -> retry
+        assert!(gh.api("GET", "/user", None).unwrap().0 == 200);
+        let mut creds: Value = serde_json::from_str(store.borrow().as_deref().unwrap()).unwrap(); creds["refresh"] = json!("revoked"); creds["access"] = json!("stale"); *store.borrow_mut() = Some(creds.to_string());
+        assert_eq!(gh.api("GET", "/user", None).unwrap_err(), "Sign in to GitHub again"); assert!(store.borrow().is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn names_and_projects_are_validated_before_any_request() {
+        let (mut gh, fake, _, dir) = setup(); connect(&mut gh); let calls = fake.log.borrow().len();
+        for name in ["", ".", "..", "a/b", "../x", "a b", "a?b", &"x".repeat(101)] { assert!(gh.handle("github_provision", &json!({"project": P, "name": name})).is_err()); }
+        assert!(gh.handle("github_provision", &json!({"project": "../../etc", "name": "ok"})).is_err());
+        assert_eq!(fake.log.borrow().len(), calls); let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn curl_config_keeps_the_token_off_the_command_line_and_quotes_safely() {
+        assert_eq!(quote("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\""); assert!(quote("a\nurl = evil").is_err());
+        // Real curl against a loopback listener: the request arrives with the header, and the status is parsed.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || { use std::io::Read; let (mut s, _) = listener.accept().unwrap(); let mut buf = [0; 4096]; let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"id\": 42}\n").unwrap(); String::from_utf8_lossy(&buf[..n]).to_string() });
+        let (status, body) = Curl.call("POST", &format!("http://127.0.0.1:{port}/x"), Some("SECRET-TOKEN"), Some(&json!({"q": "a\"b"}))).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!((status, body["id"].as_u64()), (201, Some(42))); assert!(request.contains("Authorization: Bearer SECRET-TOKEN") && request.contains(r#"{"q":"a\"b"}"#));
+    }
+}

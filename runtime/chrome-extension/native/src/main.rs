@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 mod tex;
+mod github;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -143,6 +144,7 @@ fn serve() -> Result<(), String> {
     let output: Output = Arc::new(Mutex::new(io::stdout()));
     let mut input = io::stdin().lock(); let mut stage: Option<Job> = None;
     let mut running: Option<Running> = None;
+    let mut github = github::Github::production(settings_path().with_file_name("github.json"));
     loop {
         let mut header = [0; 4];
         match input.read_exact(&mut header) { Ok(()) => (), Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break, Err(_) => return Err("Input closed".into()) }
@@ -194,6 +196,8 @@ fn serve() -> Result<(), String> {
                     })) });
                     return Ok(Value::Null);
                 },
+                // shortcut: GitHub calls run on this loop (each at most 30 s), so a cancel waits for one; move to a thread if that is felt
+                op if op.starts_with("github_") => github.handle(op, &value),
                 _ => Err("Unknown local TeX operation".into()),
             }
         })();

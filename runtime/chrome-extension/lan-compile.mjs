@@ -312,6 +312,7 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
   const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
   return {
     status: () => call('status'), select: path => call('select', { path }), choose: () => call('choose'), cancel: () => call('cancel'),
+    github: (op, args) => call('github_' + op, args), // GH-01 (native/src/github.rs); results never carry credentials
     async compile(files, main, compiler) {
       const manifest = await Promise.all(files.map(async f => ({ path: f.path, size: f.bytes.length, digest: await sha256(f.bytes) })));
       for (let attempt = 0; ; attempt++) { // the previous compile's thread may still be exiting just after it sent its result
