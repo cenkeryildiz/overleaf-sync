@@ -15,6 +15,14 @@ const TIMEOUT = 15000, HOLD = 5000;
 /** Bounded automatic rejoin after a lost connection (about 30 s in all); then the participant rejoins or leaves explicitly. */
 export const RETRIES = Object.freeze([1000, 2000, 4000, 8000, 15000]);
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
+/**
+ * SU-08 resume (internet rooms only, which keep their memory copy on loss): verified parts of an interrupted join stay in memory
+ * for PARK_MS, one room at a time, so the next join of that room asks only for the rest. Never stored; zeroed when replaced or expired.
+ */
+export const PARK_MS = 5 * 60_000;
+let parked = null; // { roomId, views, clock }
+const unpark = keep => { if (!parked || parked.views === keep) return; clearTimeout(parked.clock); for (const v of parked.views) v.fill(0); parked = null; };
+const park = (roomId, views) => { unpark(views); const clock = setTimeout(() => unpark(), PARK_MS); clock.unref?.(); parked = { roomId, views, clock }; };
 
 /**
  * Opens the socket, joins with the passcode and username, receives the verified project. Resolves with the controller
@@ -163,14 +171,20 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       // Internet discovery finishes before the transport's own connection timer starts.
       const clock = setTimeout(unreachable, t.p2p ? CONNECT + FIND + OPEN_TIMEOUT + 1000 : TIMEOUT); socket.onopen = () => { clearTimeout(clock); resolve(); }; socket.onerror = unreachable;
     });
+    // The transfer may take longer than TIMEOUT while parts keep arriving; silence for TIMEOUT fails it.
+    let clock, fail, settled = false; const timeout = new Promise((_, reject) => { fail = reject; }); timeout.catch(() => {});
+    const arm = () => { if (settled) return; clearTimeout(clock); clock = setTimeout(() => fail(Error('The owner did not answer')), TIMEOUT); };
+    const kept = keepOnLoss ? conn?.store : null; // parts this computer already holds: the kept copy, then an interrupted join's parts
+    const prior = () => [...(parked?.roomId === t.roomId ? parked.views : []), ...(function* () { try { for (const path of kept?.paths() ?? []) yield kept.read(path); } catch {} })()];
     Object.assign(c, connectStore({
-      roomId: t.roomId, passcode: pass, username, resume, identity, keepOnLoss, send: bytes => socket.send(bytes), close: () => socket.close(), onMessage: onMessage(c),
+      roomId: t.roomId, passcode: pass, username, resume, identity, keepOnLoss, prior, park: keepOnLoss ? views => park(t.roomId, views) : null, onProgress: arm,
+      send: bytes => socket.send(bytes), close: () => socket.close(), onMessage: onMessage(c),
       onGrant: g => { c.gate.observeGrant(g); if (c === conn) onGrant(g); }, onProject: p => c.project.resolve(p), onTransferError: e => c.project.reject(e),
       onEnd: (reason, final) => { c.project.reject(Error(reason)); lost(c, reason, final); },
     }));
     socket.onmessage = event => c.session.receive(new Uint8Array(event.data));
     socket.onclose = () => c.session.closed();
-    let clock; const timeout = new Promise((_, reject) => { clock = setTimeout(() => reject(Error('The owner did not answer')), TIMEOUT); }); timeout.catch(() => {});
+    arm();
     try {
       c.welcome = await Promise.race([c.session.joined, timeout]);
       c.gate.observeGrant(c.welcome.grant);
@@ -183,9 +197,10 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       }));
       await Promise.race([beforeAdopt(c.session, { first: !conn, docs: c.docs }), timeout]);
       if (c.dead) throw Error('The session ended');
+      if (parked?.roomId === t.roomId) unpark();
       return c;
-    } catch (error) { c.dead = true; c.blobs.abort(); c.session.leave(); c.store.wipe(); socket.close(); throw error; }
-    finally { clearTimeout(clock); }
+    } catch (error) { c.dead = true; c.blobs.abort(); c.chunks.abort(); c.session.leave(); c.store.wipe(); socket.close(); throw error; }
+    finally { settled = true; clearTimeout(clock); }
   }
   const adopt = c => { if (conn && conn !== c) conn.store.wipe(); conn = c; token = c.welcome.resume; c.gate.installStorageGuard(); };
   function end(reason) {
