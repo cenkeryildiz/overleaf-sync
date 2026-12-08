@@ -333,7 +333,7 @@ try {
     const shareWatch = new Set(), onSharing = [];
     if (history) {
       document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/extension/agent-ui.css' }));
-      const ui = globalThis.overleafOfflineToolbar, place = document.querySelector('#local-share'), chips = document.querySelector('#local-bar .olx-menu-wrap');
+      const ui = globalThis.overleafOfflineToolbar, place = document.querySelector('#local-share') ?? document.querySelector('#local-bar .olx-separator'), chips = document.querySelector('#local-bar .olx-menu-wrap');
       const opener = ui.button({ id: 'local-history', label: 'History', ariaLabel: 'History of this project', iconName: 'history', onClick: () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history)).catch(error => status(error.message, true)) });
       place.before(opener);
       const capsule = document.createElement('div'); capsule.className = 'olx-glass olx-capsule'; capsule.setAttribute('role', 'group'); capsule.setAttribute('aria-label', 'Project'); // one capsule around the bar's buttons
