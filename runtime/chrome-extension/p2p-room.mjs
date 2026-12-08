@@ -23,6 +23,7 @@ import { ICE_SERVERS } from './p2p-providers.mjs';
 import { identityStore, verify, KEY } from './p2p-identity.mjs';
 import { Membership } from './p2p-membership.mjs';
 import { Replica } from './p2p-replica.mjs';
+import { PrivateChat, chatPair, keyBytes } from './private-chat.mjs';
 
 // SU-04: the coordinator beats every HEARTBEAT ms; a member that hears nothing for LOSS ms treats it as gone (a crashed
 // computer whose WebRTC connection has not noticed yet). LOSS tolerates Chrome's 1 s timer alignment in a hidden tab.
@@ -116,7 +117,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
     }
   })().catch(() => {});
   host = await startHost({
-    compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember, review, expect, onReview: (...a) => { if (!ctx.localParticipant) events.onReview?.(...a); },
+    compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember, review, expect, onReview: (...a) => { if (!ctx.localParticipant) events.onReview?.(...a); }, onDm: (...a) => { if (!ctx.localParticipant) { ctx.dmChat?.receive(...a); events.onDm?.(...a); } },
     // Catch-up window: copy members may fill anyone's entries, other members only their own. shortcut: copy members are trusted; signed entries would remove that trust
     fillable: (peer) => { const role = Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role; return role === 'copy' ? 'all' : role === 'online' ? 'own' : false; },
     // A successor's editor is still a participant; its local connection delivers these events once.
@@ -185,6 +186,17 @@ function facade(ctx) {
     cursor: c => session().cursor(c),
     /** SU-09: chat, comments and tracked changes through whichever session this computer works through (see review.mjs). */
     get review() { return session().review; },
+    /** Private chat transport (private-chat.mjs); sealed envelopes only. */
+    get dm() { return session().dm; },
+    /**
+     * This member's private chats (private-chat.mjs), created once. Hellos are signed with the room identity and checked against the
+     * key the owner-signed member list holds for that name, so no coordinator can put in its own key.
+     */
+    async privateChat({ onChange = () => {} } = {}) {
+      if (ctx.dmChat) return ctx.dmChat;
+      const { pair, pub } = await chatPair(), check = async (name, key, sig) => { const m = ctx.membership.members.find(x => x.name === name); return !!m && verify(m.key, sig, keyBytes(ctx.roomId, name, key)); };
+      return (ctx.dmChat = new PrivateChat({ send: (to, env) => self.dm.send(to, env), me: ctx.username, roomId: ctx.roomId, pair, pub, identity: ctx.identity, verify: check, onChange }));
+    },
     // ---- membership (owner, backup, transfer recipient); documents go through the coordinator, which every peer re-verifies ----
     async sign(make) {
       const doc = await make(ctx.membership, ctx.identity);
@@ -271,8 +283,8 @@ function facade(ctx) {
     };
     ctl = await joinSession({
       link, passcode, username: ctx.username, identity: ctx.identity, P2PSocketImpl: Socket, retries: [], onTap: tap, beforeAdopt, keepOnLoss: true, // the room outlives its coordinator: the memory copy is wiped when it is given up
-      onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onReview: (...a) => events.onReview?.(...a), onReviewRefused: (...a) => events.onReviewRefused?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
-      onPresence: n => events.onPeers?.(n), onResumed: conflicts => events.onResumed?.(conflicts), onGroup: () => {},
+      onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onReview: (...a) => events.onReview?.(...a), onReviewRefused: (...a) => events.onReviewRefused?.(...a), onDm: (...a) => { ctx.dmChat?.receive(...a); events.onDm?.(...a); }, onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
+      onPresence: n => events.onPeers?.(n), onResumed: conflicts => { ctx.dmChat?.reconnected(); events.onResumed?.(conflicts); }, onGroup: () => {},
       onEnd: reason => { syncStandby(); if (!leaving) events.onEnd?.(reason); },
       onLost: reason => { events.onLost?.(reason, { retrying: true }); if (!electing) { electing = true; elect().catch(() => {}).finally(() => { electing = false; }); } },
     });

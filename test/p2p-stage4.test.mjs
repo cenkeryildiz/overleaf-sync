@@ -391,3 +391,18 @@ test('SU-04 standby under finder latency: a stalled coordinator is rejoined, not
   for (const marker of [owner.passcode, owner.passcode.replaceAll('-', ''), owner.link.split('#room=')[1], '"Ada"', '"Bo"', '"Cy"', '<Ada', '<Bo', '<Cy', 'start\n', 'main.tex']) assert.ok(!sent.includes(marker), marker);
   await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
 });
+
+test('private chat in an internet room: Bo and Cy write through the coordinator, which cannot read it; a message survives the coordinator crash', async () => {
+  const { pcs, rooms } = await handoverRoom(['Cy']), texts = (c, peer) => (c.conversations()[peer] ?? []).map(r => r.text ?? r.error);
+  const bo = await rooms.Bo.privateChat(), cy = await rooms.Cy.privateChat(), ada = await rooms.Ada.privateChat();
+  await bo.write('Cy', 'just between us');
+  await until(() => texts(cy, 'Bo').length === 1, 'delivered through Ada', 20000);
+  assert.deepEqual(texts(cy, 'Bo'), ['just between us']); assert.deepEqual(ada.conversations(), {}, 'the coordinator received nothing for itself');
+  assert.equal((await bo.peers()).find(p => p.name === 'Cy').safety, (await cy.peers()).find(p => p.name === 'Bo').safety);
+  // Ada crashes; Cy writes during the outage; it reaches Bo once Bo coordinates and Cy has rejoined
+  pcs.Ada.freeze();
+  await cy.write('Bo', 'still there?');
+  await until(() => rooms.Bo.role === 'coordinator' && texts(bo, 'Cy').length === 2 && cy.conversations().Bo.at(-1).state === 'delivered', 'delivered after the handover', 30000);
+  assert.deepEqual(texts(bo, 'Cy'), ['just between us', 'still there?']);
+  await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
+});

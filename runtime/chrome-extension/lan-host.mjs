@@ -14,6 +14,7 @@ import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
 import { ReviewLog, ID as REVIEW_ID, fold } from './review.mjs';
+import { validEnvelope } from './private-chat.mjs';
 
 const LOCAL = 'owner';
 // network: true binds this computer's private LAN address (the helper refuses public ones); tests keep the loopback default.
@@ -63,7 +64,7 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
 }
 const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view', review: 'view' }; // review: chat and comments for everyone; tracked changes and decisions need 'edit' (see onMessage)
+const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view', review: 'view', dm: 'view' }; // review: chat and comments for everyone; tracked changes and decisions need 'edit' (see onMessage)
 /** SU-09: how long a participant that lost its connection (and may resume) stays listed as present, so a reconnect does not flicker. */
 export const PRESENCE_GRACE = 15_000;
 /**
@@ -82,7 +83,7 @@ export const PRESENCE_GRACE = 15_000;
  * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill): 'all', 'own' (only the sender's entries) or false.
  */
 export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, compile = true, secrets,
-  client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false, onReview = () => {}, review: reviewSeed = [], expect = [], presenceGrace = PRESENCE_GRACE }) {
+  client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false, onReview = () => {}, onDm = () => {}, review: reviewSeed = [], expect = [], presenceGrace = PRESENCE_GRACE }) {
   const OWNER_CID = client.cid, NAME = client.name;
   const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set(), asked = new Map(); // asked: snapshot requests per connection
   let room, grants, group, stopped = false, fsTail = Promise.resolve(), fsSeq = 0, moving = null;
@@ -103,6 +104,13 @@ export async function startHost({ helper, source, permission = () => true, onRem
     }
     if (m.k !== 'add' || typeof m.id !== 'string' || !REVIEW_ID.test(m.id)) throw Error('Malformed review request');
     try { commit(name, m.id, m.item); } catch (error) { if (error.code !== 'full') throw error; return room.sendTo(peer, { t: 'review', k: 'refused', id: m.id, reason: 'full' }); }
+  };
+  // Private chat (private-chat.mjs): forwarded to the named member's connection only and never kept here; the envelope stays sealed.
+  const forwardDm = (from, to, env, peer = null) => {
+    if (typeof to !== 'string' || to.length > 64 || !validEnvelope(env)) throw Error('Malformed private message');
+    const targets = room.participants.filter(p => p.name === to);
+    if (targets.length) { for (const p of targets) room.sendTo(p.peer, { t: 'dm', from, env }).catch(() => {}); return; }
+    if (to === NAME && from !== NAME) return onDm(from, env); // this coordinator's own editor (no local participant connection)
   };
   const local = (path, m) => {
     if (Array.isArray(m.ops)) onEntry(path, { v: m.v, id: m.id, by: m.t === 'ack' ? NAME : m.by, src: m.src, ops: m.ops, own: m.t === 'ack' });
@@ -188,6 +196,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
       onCursor(cursor); return room.broadcast({ t: 'cursor', ...cursor }, peer);
     }
     if (m.t === 'review') return reviewRequest(peer, m, name);
+    if (m.t === 'dm') return forwardDm(name, m.to, m.env, peer);
     if (m.t === 'snapshot') {
       if (m.req !== true) throw Error('Unknown snapshot request');
       if ((asked.get(peer) ?? 0) >= 3) throw Error('Repeated snapshot request'); // a join asks once; each request hashes the whole project
@@ -266,6 +275,8 @@ export async function startHost({ helper, source, permission = () => true, onRem
     docs: () => Object.fromEntries([...syncs].map(([path, entry]) => [path, entry.state()])),
     cursor(c) { return room.broadcast({ t: 'cursor', name: NAME, ...c }).catch(() => {}); },
     /** SU-09: the owner's own chat, comments and tracked changes enter the same log as everyone's. */
+    /** Private chat for this coordinator's own editor; nothing is stored (see forwardDm). */
+    dm: { send: (to, env) => forwardDm(NAME, to, env) },
     review: {
       submit(item) { const id = `${OWNER_CID}.r${++ownerReviews}`; try { commit(NAME, id, item); } catch (error) { ownerReviews--; throw error; } return id; },
       view: () => fold(reviewLog.entries), entries: () => reviewLog.entries.map(e => ({ ...e })),

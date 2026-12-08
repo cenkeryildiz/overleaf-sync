@@ -41,7 +41,7 @@ const park = (roomId, views) => { unpark(views); const clock = setTimeout(() => 
  * onResumed(conflicts); `reconcile` below settles those explicitly. Revoke, stop and leave end everything.
  */
 export async function joinSession({ link, passcode, username, onRemote = () => {}, onCursor = () => {}, onEnd = () => {}, onGrant = () => {}, onPresence = () => {}, onFs = () => {},
-  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, onEntry = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false, onReview = () => {}, onReviewRefused = () => {} }) {
+  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, onEntry = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false, onReview = () => {}, onReviewRefused = () => {}, onDm = () => {} }) {
   // Stage 4 (p2p-room.mjs): identity signs each join; onTap(message, session) sees every owner message first; beforeAdopt(session, first)
   // runs once a new connection holds the project and before it is used (epoch check, handover catch-up); throwing refuses it.
   let target = parseJoinLink(link), current = link, code = passcode; // the passcode stays in this closure for the bounded rejoin; never logged or stored
@@ -166,6 +166,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       case 'remote': if (typeof m.id === 'string' && !m.id.startsWith(cid + '.') && Array.isArray(m.ops)) entry(m.path, m); break;
       case 'sync': page(m); break;
       case 'review': review.receive(m); break;
+      case 'dm': if (typeof m.from === 'string' && m.env && typeof m.env === 'object') onDm(m.from, m.env); break; // sealed private message (private-chat.mjs)
       case 'presence': if (Array.isArray(m.names) && m.names.length <= 64) onPresence(m.names.filter(n => typeof n === 'string' && n !== name)); break;
       case 'cursor': if (typeof m.name === 'string' && typeof m.path === 'string') { const c = { name: m.name, path: m.path, row: m.row, column: m.column }; cursors.set(m.name, c); onCursor(c); } break;
     }
@@ -325,6 +326,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       cursor: ({ path, row, column }) => state === 'live' ? conn.session.send({ t: 'cursor', path, row, column }).catch(() => {}) : Promise.resolve(),
       cursors: () => [...cursors.values()],
       /** SU-09: submit({k:'chat'|'comment'|'reply'|'resolve'|'remove'|'track'|'decide', ...}) -> id; view() -> {chat, comments, changes}; entries() seeds a successor coordinator. */
+      /** Private chat: one sealed envelope to the member `to`, forwarded by the coordinator; dropped while the connection is down (the outbox resends). */
+      dm: { send: (to, env) => state === 'live' ? conn.session.send({ t: 'dm', to, env }).catch(() => {}) : undefined },
       review: { submit: item => review.submit(item), view: () => review.view(), entries: () => review.entries.map(e => ({ ...e })), get pending() { return review.pending; } },
       rejoin,
       /**
