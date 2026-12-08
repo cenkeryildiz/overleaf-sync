@@ -57,7 +57,7 @@ function memorySource({ files, docs, folders, main }, events) {
  * Starts coordinating epoch `ctx.epoch`. ctx: { roomId, passcode, retired, identity, username, membership, epoch, net, events }.
  * Rejects with 'This room is already open' when another peer holds the room at the finder (it won the takeover).
  */
-async function coordinate(ctx, { source, seed = {}, client, standby }) {
+async function coordinate(ctx, { source, seed = {}, client, standby, review = [], expect = [] }) {
   const { events } = ctx, sent = new Set(), order = new Map(); // order: member key -> first time seen, for the succession list
   const claim = { t: 'epoch', room: ctx.roomId, epoch: ctx.epoch, key: ctx.identity.key, sig: await ctx.identity.sign(epochBytes(ctx.roomId, ctx.epoch, ctx.identity.key)) };
   const fillUntil = Date.now() + FILL_WINDOW;
@@ -116,7 +116,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby }) {
     }
   })().catch(() => {});
   host = await startHost({
-    compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember,
+    compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember, review, expect, onReview: (...a) => { if (!ctx.localParticipant) events.onReview?.(...a); },
     // Catch-up window: copy members may fill anyone's entries, other members only their own. shortcut: copy members are trusted; signed entries would remove that trust
     fillable: (peer) => { const role = Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role; return role === 'copy' ? 'all' : role === 'online' ? 'own' : false; },
     // A successor's editor is still a participant; its local connection delivers these events once.
@@ -145,7 +145,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby }) {
  * Only the room's creator works through the coordinator directly (its own project is the source).
  */
 function facade(ctx) {
-  let coord = null, ctl = null, replica = null, leaving = false, electing = false, standby = null;
+  let coord = null, ctl = null, replica = null, leaving = false, electing = false, standby = null, presenceNames = []; // presenceNames: the last list the coordinator sent (its own name first)
   const { events } = ctx;
   /**
    * SU-04: every member that does not coordinate keeps a listening finder connection (p2p-signal.mjs standby): the successor takes
@@ -183,6 +183,8 @@ function facade(ctx) {
     edit: (path, update) => session().edit(path, update),
     fs: op => session().fs(op),
     cursor: c => session().cursor(c),
+    /** SU-09: chat, comments and tracked changes through whichever session this computer works through (see review.mjs). */
+    get review() { return session().review; },
     // ---- membership (owner, backup, transfer recipient); documents go through the coordinator, which every peer re-verifies ----
     async sign(make) {
       const doc = await make(ctx.membership, ctx.identity);
@@ -223,8 +225,8 @@ function facade(ctx) {
     },
   };
 
-  const lead = async (source, seed, standby) => {
-    coord = await coordinate(ctx, { source, seed, standby, client: { cid: randomHex(16), name: ctx.username } });
+  const lead = async (source, seed, standby, extra = {}) => {
+    coord = await coordinate(ctx, { source, seed, standby, ...extra, client: { cid: randomHex(16), name: ctx.username } });
     ctx.source = source; if (ctl || ctx.localParticipant) { ctx.localParticipant = true; ctx.local = coord.helper; } events.onRole?.('coordinator');
   };
   /** Participant on a new or resumed connection, then election on loss. */
@@ -232,9 +234,11 @@ function facade(ctx) {
     replica = new Replica({ name: ctx.username });
     const epochs = new Map(); // session -> verified claim
     let heard = Date.now(), watched = null;
+    presenceNames = [];
     const tap = (m, session) => {
       heard = Date.now(); // any message of the session proves the coordinator alive (a large transfer delays its beats)
       replica.tap(m, session);
+      if (m.t === 'presence' && Array.isArray(m.names)) presenceNames = m.names.filter(n => typeof n === 'string').slice(0, 64);
       if (m.t === 'members' && Array.isArray(m.docs) && m.docs.length <= 1000) members(m.docs, session).catch(() => {});
       else if (m.t === 'epoch') claim(m, session).catch(() => {});
       else if (m.t === 'passcodes' && normalizePasscode(m.current) && Array.isArray(m.retired)) { ctx.passcode = m.current; ctx.retired = m.retired.filter(normalizePasscode).slice(0, 8); standby?.then(s => s?.rekey([ctx.passcode, ...ctx.retired])).catch(() => {}); }
@@ -267,7 +271,7 @@ function facade(ctx) {
     };
     ctl = await joinSession({
       link, passcode, username: ctx.username, identity: ctx.identity, P2PSocketImpl: Socket, retries: [], onTap: tap, beforeAdopt, keepOnLoss: true, // the room outlives its coordinator: the memory copy is wiped when it is given up
-      onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
+      onRemote: (...a) => events.onRemote?.(...a), onEntry: (...a) => events.onEntry?.(...a), onReview: (...a) => events.onReview?.(...a), onReviewRefused: (...a) => events.onReviewRefused?.(...a), onCursor: (...a) => events.onCursor?.(...a), onFs: op => events.onFs?.(op), onGrant: g => events.onGrant?.(g),
       onPresence: n => events.onPeers?.(n), onResumed: conflicts => events.onResumed?.(conflicts), onGroup: () => {},
       onEnd: reason => { syncStandby(); if (!leaving) events.onEnd?.(reason); },
       onLost: reason => { events.onLost?.(reason, { retrying: true }); if (!electing) { electing = true; elect().catch(() => {}).finally(() => { electing = false; }); } },
@@ -300,7 +304,9 @@ function facade(ctx) {
     const store = ctl.store, docs = new Set(ctl.docs);
     const project = { files: new Map(store.paths().map(p => [p, store.read(p)])), docs, folders: ctl.folders, main: ctl.main };
     const before = ctx.epoch, ready = await standby; standby = null; ctx.epoch = before + 1;
-    try { await lead(memorySource(project, events), replica.seed(), ready?.alive ? ready : null); return true; }
+    // SU-09: the review log this member followed continues; members that were present stay listed (not flickering) until they rejoin or the grace ends
+    const extra = { review: ctl.review.entries(), expect: presenceNames.slice(1).filter(n => n !== ctx.username) };
+    try { await lead(memorySource(project, events), replica.seed(), ready?.alive ? ready : null, extra); return true; }
     catch (error) { ctx.epoch = before; if (/already open/.test(error.message)) return false; throw error; }
     finally { ready?.close(); } // not taken (refused, or no longer listening): the next succession message opens a new one
   };

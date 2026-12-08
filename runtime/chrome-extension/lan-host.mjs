@@ -13,6 +13,7 @@ import { handleSnapshotRequest, offerSnapshot, servePart, dropOffer, streamFiles
 import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
+import { ReviewLog, ID as REVIEW_ID, fold } from './review.mjs';
 
 const LOCAL = 'owner';
 // network: true binds this computer's private LAN address (the helper refuses public ones); tests keep the loopback default.
@@ -62,14 +63,17 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
 }
 const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view' };
+const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view', review: 'view' }; // review: chat and comments for everyone; tracked changes and decisions need 'edit' (see onMessage)
+/** SU-09: how long a participant that lost its connection (and may resume) stays listed as present, so a reconnect does not flicker. */
+export const PRESENCE_GRACE = 15_000;
 /**
  * source: { tree() -> {files:[{path,bytes}], docs:[path], folders:[path], main}, text(path) -> {text, version} or null,
  *           persist(path, text), apply(op, by) }   persist runs after every committed entry (the editor mirrors it when open);
  *           apply performs one checked file-tree change (put ops carry `bytes`) on the owner's project and editor, or throws.
  * permission(info) is the owner-permission hook (see report): info = {peer, name, action:'view'|'edit', message}; return false to deny.
  * onEntry(path, {v, id, by, src, ops, own}) reports every committed entry, before persist (AG-07 history).
- * Events: onRemote(path, {op, v, by}), onCursor({name, path, row, column}), onPeers(names[]), onLost().
+ * Events: onRemote(path, {op, v, by}), onCursor({name, path, row, column}), onPeers(names[]), onLost(), onReview(entry) for every committed chat/comment/tracked-change entry (review.mjs).
+ * SU-09 options: `review` (entries a successor continues), `expect` (names of members to keep listed until they rejoin, for `presenceGrace` ms).
  */
 /**
  * Stage 4 options (p2p-room.mjs): `client` {cid, name} replaces the fixed owner identity, so a successor coordinator's own ids never
@@ -78,7 +82,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', w
  * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill): 'all', 'own' (only the sender's entries) or false.
  */
 export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, compile = true, secrets,
-  client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false }) {
+  client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false, onReview = () => {}, review: reviewSeed = [], expect = [], presenceGrace = PRESENCE_GRACE }) {
   const OWNER_CID = client.cid, NAME = client.name;
   const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set(), asked = new Map(); // asked: snapshot requests per connection
   let room, grants, group, stopped = false, fsTail = Promise.resolve(), fsSeq = 0, moving = null;
@@ -87,6 +91,19 @@ export async function startHost({ helper, source, permission = () => true, onRem
   const current = path => aliases.get(path) ?? path; // a participant may still use a name the owner has just changed
   const queue = task => { const run = fsTail.then(task); fsTail = run.catch(() => {}); return run; }; // one structural change at a time
   const names = () => room.participants.map(p => p.name);
+  const reviewLog = new ReviewLog(reviewSeed), grace = new Map(); // grace: name -> timer
+  let ownerReviews = 0;
+  const hold = name => { clearTimeout(grace.get(name)); const t = setTimeout(() => { grace.delete(name); presence(); }, presenceGrace); t.unref?.(); grace.set(name, t); };
+  const shown = () => { const live = names(); return [...live, ...[...grace.keys()].filter(n => !live.includes(n))]; };
+  const commit = (by, id, item) => { const entry = reviewLog.add(by, id, item); if (entry) { onReview(entry); room.broadcast({ t: 'review', k: 'entry', entry }).catch(() => {}); } return entry; };
+  const reviewRequest = (peer, m, name) => {
+    if (m.k === 'sync') {
+      if (!Number.isSafeInteger(m.have) || m.have < 0 || (m.at !== null && typeof m.at !== 'string')) throw Error('Malformed review sync');
+      return (async () => { for (const page of reviewLog.pages(m.have, m.at)) await room.sendTo(peer, page); })();
+    }
+    if (m.k !== 'add' || typeof m.id !== 'string' || !REVIEW_ID.test(m.id)) throw Error('Malformed review request');
+    try { commit(name, m.id, m.item); } catch (error) { if (error.code !== 'full') throw error; return room.sendTo(peer, { t: 'review', k: 'refused', id: m.id, reason: 'full' }); }
+  };
   const local = (path, m) => {
     if (Array.isArray(m.ops)) onEntry(path, { v: m.v, id: m.id, by: m.t === 'ack' ? NAME : m.by, src: m.src, ops: m.ops, own: m.t === 'ack' });
     if (m.t === 'remote') { onRemote(path, { op: m.ops, v: m.v - 1, by: m.by, id: m.id }); source.persist?.(path, syncs.get(path).text); }
@@ -157,19 +174,20 @@ export async function startHost({ helper, source, permission = () => true, onRem
     });
     lane.tail = run.catch(() => room.revoke(peer));
   };
-  const presence = () => { const list = names(); onPeers(list); room.broadcast({ t: 'presence', names: [NAME, ...list] }).catch(() => {}); };
-  const deny = (peer, m) => room.sendTo(peer, { t: 'denied', request: m.t, ref: m.ref ?? null });
+  const presence = () => { const list = shown(); onPeers(list); room.broadcast({ t: 'presence', names: [NAME, ...list] }).catch(() => {}); };
+  const deny = (peer, m) => room.sendTo(peer, { t: 'denied', request: m.t, ref: m.ref ?? (m.t === 'review' ? m.id : null) ?? null });
   const onMessage = (peer, m, name) => {
     if (grants.onMessage(room, peer, m, name)) return; // copy/export/download: owner-signed tickets (lan-grants.mjs); the room already refused non-grantees
     if (m.t === 'work' || m.t === 'compile') return compile ? group.onMessage(peer, name, m) : deny(peer, m); // internet rooms (compile: false) compile on each peer's own computer; no job is ever relayed
     if (m.t === 'member') return onMember(peer, m, name);
-    const action = ACTION[m.t];
+    const action = m.t === 'review' && (m.item?.k === 'track' || m.item?.k === 'decide') ? 'edit' : ACTION[m.t];
     if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
     if (m.t === 'cursor') {
       if (typeof m.path !== 'string' || m.path.length > 1024 || !Number.isSafeInteger(m.row) || !Number.isSafeInteger(m.column) || m.row < 0 || m.column < 0) throw Error('Malformed cursor');
       const cursor = { name, path: m.path, row: m.row, column: m.column };
       onCursor(cursor); return room.broadcast({ t: 'cursor', ...cursor }, peer);
     }
+    if (m.t === 'review') return reviewRequest(peer, m, name);
     if (m.t === 'snapshot') {
       if (m.req !== true) throw Error('Unknown snapshot request');
       if ((asked.get(peer) ?? 0) >= 3) throw Error('Repeated snapshot request'); // a join asks once; each request hashes the whole project
@@ -201,11 +219,13 @@ export async function startHost({ helper, source, permission = () => true, onRem
     send: (peer, bytes) => helper.send({ op: 'send', peer, data: b64(bytes) }),
     admit: peer => helper.call('admit', { peer }).catch(() => {}),
     drop: peer => helper.call('drop', { peer }).catch(() => {}),
-    onJoin: peer => { grants.onJoin(room, peer); if (compile) group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); presence(); },
+    onJoin: (peer, name) => { clearTimeout(grace.get(name)); grace.delete(name); grants.onJoin(room, peer); if (compile) group.announce(peer); presence(); },
+    onLeave: (peer, name) => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); if (!stopped && room.away.some(a => a.name === name)) hold(name); presence(); },
     onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin,
   }, secrets);
   for (const path of Object.keys(seed)) { sync(path); counters.set(path, Math.max(0, ...(seed[path].log ?? []).filter(e => e.id.startsWith(OWNER_CID + '.')).map(e => Number(e.id.split('.')[1])))); }
   grants = await GrantAuthority.create(room.roomId);
+  for (const name of expect) if (name !== NAME) hold(name);
   group = ownerGroup({ room, onChange: onPool, current: async () => { // the logs, not the saved files, hold the shared text
     const { files } = source.tree();
     return files.map(file => syncs.has(file.path) ? { path: file.path, bytes: new TextEncoder().encode(syncs.get(file.path).text) } : file);
@@ -220,7 +240,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
   if (!bind) { unsubscribe(); throw Error('No private network address found. Connect this computer to Wi-Fi or Ethernet and try again.'); }
   const { port, link } = await helper.call('open', { bind, port: 0, room: room.roomId }).catch(error => { unsubscribe(); throw error; }); // link: an internet room (p2p-transport.mjs)
   const stop = async () => {
-    if (stopped) return; stopped = true; unsubscribe(); group.stop();
+    if (stopped) return; stopped = true; unsubscribe(); group.stop(); for (const t of grace.values()) clearTimeout(t); grace.clear();
     await room.stop().catch(() => {}); await helper.call('close').catch(() => {}); helper.close();
     for (const w of waiting.values()) w.reject(Error('Sharing stopped'));
     waiting.clear();
@@ -245,6 +265,11 @@ export async function startHost({ helper, source, permission = () => true, onRem
     /** Every shared document's current text, version and log (the handover seed of the next coordinator). */
     docs: () => Object.fromEntries([...syncs].map(([path, entry]) => [path, entry.state()])),
     cursor(c) { return room.broadcast({ t: 'cursor', name: NAME, ...c }).catch(() => {}); },
+    /** SU-09: the owner's own chat, comments and tracked changes enter the same log as everyone's. */
+    review: {
+      submit(item) { const id = `${OWNER_CID}.r${++ownerReviews}`; try { commit(NAME, id, item); } catch (error) { ownerReviews--; throw error; } return id; },
+      view: () => fold(reviewLog.entries), entries: () => reviewLog.entries.map(e => ({ ...e })),
+    },
     participants: () => room.participants,
     setGrant: async (peer, grant) => { await room.setGrant(peer, grant); group.grant(peer, grant); },
     /** SU-05: participants whose connection was lost and who may still resume ({name, grant}); setAwayGrant changes what a resume gets. */
