@@ -10,7 +10,7 @@ const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'l
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 unambiguous symbols: 16 of them carry 80 bits
 const ROOM = /^[A-Za-z0-9_-]{22}$/, IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 // Participant message type -> the action the owner must allow. Unknown types end the connection.
-const ACTIONS = Object.freeze({ update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', file: 'view', want: 'view', copy: 'copy', export: 'copy', download: 'copy', leave: 'view', member: 'view', // member: stage 4 signed membership documents (p2p-membership.mjs), verified by the receiver
+const ACTIONS = Object.freeze({ update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', file: 'view', want: 'view', copy: 'copy', export: 'copy', download: 'copy', leave: 'view', review: 'view', member: 'view', // member: stage 4 signed membership documents (p2p-membership.mjs), verified by the receiver
   work: 'copy', compile: 'view' }); // stage 3: helping compile writes temporary files on that computer, so it needs the copy grant
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 // SU-07 hostile peers, enforced here for every transport (LAN helper, WebRTC, broker relay): a connection that has not joined within

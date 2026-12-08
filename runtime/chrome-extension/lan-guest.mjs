@@ -10,6 +10,7 @@ import { GrantGate, saveStandaloneCopy, exportCopy, copyResources } from './lan-
 import { apply, invert, diff } from './lan-ot.mjs';
 import { ProjectTree, SnapshotReceiver, streamFiles, rekey, within } from './lan-transfer.mjs';
 import { keepName } from './p2p-reconcile.mjs';
+import { ReviewReplica } from './review.mjs';
 
 const randomHex = bytes => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, '0')).join('');
 const TIMEOUT = 15000, HOLD = 5000;
@@ -40,12 +41,14 @@ const park = (roomId, views) => { unpark(views); const clock = setTimeout(() => 
  * onResumed(conflicts); `reconcile` below settles those explicitly. Revoke, stop and leave end everything.
  */
 export async function joinSession({ link, passcode, username, onRemote = () => {}, onCursor = () => {}, onEnd = () => {}, onGrant = () => {}, onPresence = () => {}, onFs = () => {},
-  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, onEntry = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false }) {
+  onLost = () => {}, onResumed = () => {}, onGroup = () => {}, onEntry = () => {}, retries = RETRIES, WebSocketImpl = globalThis.WebSocket, P2PSocketImpl = null, identity = null, onTap = () => {}, beforeAdopt = async () => {}, keepOnLoss = false, onReview = () => {}, onReviewRefused = () => {} }) {
   // Stage 4 (p2p-room.mjs): identity signs each join; onTap(message, session) sees every owner message first; beforeAdopt(session, first)
   // runs once a new connection holds the project and before it is used (epoch check, handover catch-up); throwing refuses it.
   let target = parseJoinLink(link), current = link, code = passcode; // the passcode stays in this closure for the bounded rejoin; never logged or stored
   const name = validUsername(username), cid = randomHex(16), waiting = new Map(), cursors = new Map(), files = new Map(), byKey = new Map(), counters = new Map();
   let conn = null, state = 'joining', token = null, timer = null, syncs = 0, conflicts = [];
+  const review = new ReviewReplica({ cid, onChange: () => onReview(review.view()), onRefused: onReviewRefused }); // SU-09: chat, comments, tracked changes (review.mjs)
+  const reviewSend = c => m => c.session.send(m);
   const settle = (key, ok, value) => { const w = waiting.get(key); if (w) { waiting.delete(key); ok ? w.resolve(value) : w.reject(value instanceof Error ? value : Error(String(value))); } };
   const failAll = reason => { for (const key of [...waiting.keys()]) settle(key, false, Error(reason)); };
   const wait = key => new Promise((resolve, reject) => {
@@ -136,6 +139,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   const handle = async (c, m) => {
     if (c.dead) return;
     try { onTap(m, c.session); } catch {} // the tap only observes
+    if (m.t === 'presence' && Array.isArray(m.names) && m.names.length <= 64) c.presence = m.names; // sent right after the welcome: shown once this connection is adopted
     if (c.gate.receive(m)) return; // grant key, tickets and the denials that answer a ticket request
     if (m.t === 'tree') {
       if (!c.treeSeen && Array.isArray(m.docs) && m.docs.length <= 1000 && m.docs.every(p => typeof p === 'string') && Number.isSafeInteger(m.seq)) {
@@ -158,9 +162,10 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
         else settle(`${m.path}\0join`, false, Error(`Refused by the owner (${m.reason})`));
         break;
       }
-      case 'denied': { const o = byKey.get(String(m.ref)); if (o) finish(o, null, Error('The owner has not allowed this action')); else settle(m.request === 'fs' ? `fs:${m.ref}` : String(m.ref), false, Error('The owner has not allowed this action')); break; }
+      case 'denied': { if (m.request === 'review' && typeof m.ref === 'string') { review.receive({ k: 'refused', id: m.ref, reason: 'denied' }); break; } const o = byKey.get(String(m.ref)); if (o) finish(o, null, Error('The owner has not allowed this action')); else settle(m.request === 'fs' ? `fs:${m.ref}` : String(m.ref), false, Error('The owner has not allowed this action')); break; }
       case 'remote': if (typeof m.id === 'string' && !m.id.startsWith(cid + '.') && Array.isArray(m.ops)) entry(m.path, m); break;
       case 'sync': page(m); break;
+      case 'review': review.receive(m); break;
       case 'presence': if (Array.isArray(m.names) && m.names.length <= 64) onPresence(m.names.filter(n => typeof n === 'string' && n !== name)); break;
       case 'cursor': if (typeof m.name === 'string' && typeof m.path === 'string') { const c = { name: m.name, path: m.path, row: m.row, column: m.column }; cursors.set(m.name, c); onCursor(c); } break;
     }
@@ -209,7 +214,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     } catch (error) { c.dead = true; c.blobs.abort(); c.chunks.abort(); c.session.leave(); c.store.wipe(); socket.close(); throw error; }
     finally { settled = true; clearTimeout(clock); }
   }
-  const adopt = c => { if (conn && conn !== c) conn.store.wipe(); conn = c; token = c.welcome.resume; c.gate.installStorageGuard(); };
+  const adopt = c => { if (conn && conn !== c) conn.store.wipe(); conn = c; token = c.welcome.resume; c.gate.installStorageGuard(); if (c.presence) onPresence(c.presence.filter(n => typeof n === 'string' && n !== name)); };
   function end(reason) {
     if (state === 'ended') return; state = 'ended'; clearTimeout(timer);
     conn.gate.end(); conn.blobs.abort(); conn.store.wipe(); failAll(reason);
@@ -220,7 +225,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     if (c.dead) return; c.dead = true; c.gate.end(); c.blobs.abort();
     if (c !== conn || state === 'ended') return;
     if (final) return end(reason);
-    state = 'lost'; syncs = 0; conflicts = []; failAll(reason);
+    state = 'lost'; syncs = 0; conflicts = []; failAll(reason); review.detach();
     for (const f of files.values()) Object.assign(f, { syncing: false, hold: null });
     onLost(reason, { retrying: retries.length > 0 }); retry(0, reason);
   }
@@ -268,6 +273,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     if (c.dead) return; // lost again meanwhile: lost() already locked editing and retries
     if (!same) { counters.clear(); for (const f of files.values()) Object.assign(f, { stale: true, hold: null, fork: 'room' }); conflicts = [...files.keys()]; }
     syncs = 1; // released by resumed() below once every file has caught up
+    review.attach(reviewSend(c));
     for (const [path, f] of files) if (!f.stale) { if (c.docs.has(path)) sync(path); else conflicts.push(path), f.stale = true; }
     resumed();
   }
@@ -280,7 +286,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   }
   try {
     adopt(await open(target, code)); conn.shown = true; // the native view is built from this first store
-    state = 'live';
+    state = 'live'; review.attach(reviewSend(conn));
   return {
       cid, name, get state() { return state; }, get link() { return current; }, get store() { return conn.store; }, get session() { return conn.session; },
       get docs() { return conn.docs; }, get folders() { return conn.tree.folders; }, get gate() { return conn.gate; }, get main() { return conn.store.main; }, get grant() { return conn.session.grant; },
@@ -318,6 +324,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       },
       cursor: ({ path, row, column }) => state === 'live' ? conn.session.send({ t: 'cursor', path, row, column }).catch(() => {}) : Promise.resolve(),
       cursors: () => [...cursors.values()],
+      /** SU-09: submit({k:'chat'|'comment'|'reply'|'resolve'|'remove'|'track'|'decide', ...}) -> id; view() -> {chat, comments, changes}; entries() seeds a successor coordinator. */
+      review: { submit: item => review.submit(item), view: () => review.view(), entries: () => review.entries.map(e => ({ ...e })), get pending() { return review.pending; } },
       rejoin,
       /**
        * The owner's current text for a conflicted file; its remote edits are held until rebase(). gone: the owner deleted the file
