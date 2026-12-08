@@ -359,7 +359,7 @@ try {
           if (!lan) return;
           for (let wait = 0; editors.get(doc)?.container.doc?.hasBufferedOps(); wait++) { if (wait > 50) throw Error('Finish typing, then approve again'); editors.get(doc).container.flush(); await new Promise(resolve => setTimeout(resolve, 100)); }
         },
-        flush: doc => { if (lan) editors.get(doc)?.container.flush(); },
+        flush: async doc => { if (lan) return editors.get(doc)?.container.flush(); await flush(); }, // alone: until the text is stored; sharing: send it now, never wait for the owner
         savingHeld: () => !!failure, file: doc => [...files.values()].find(file => file.doc === doc), named: path => files.get(path),
         taken: path => files.has(path) || [...folders.values()].some(folder => folder.path === path), live: doc => !!editors.get(doc)?.container.doc,
         chip: node => chips.before(node), toolbar: node => opener.before(node), onShared: listener => shareWatch.add(listener),

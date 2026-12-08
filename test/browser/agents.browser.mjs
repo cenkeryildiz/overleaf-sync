@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// AG-01..AG-04 and AG-07 for a project nobody shares: the real agent helper (MCP over stdio, socket, native messaging) and the real
+// AG-01..AG-04 and AG-07 (including reload mid-approval, one autosave/autocompile per approval, undo steps, compile cancel,
+// nested-file errors and typing latency with access off vs on) for a project nobody shares: the real agent helper (MCP over stdio, socket, native messaging) and the real
 // editor, offline, in a disposable profile and home. Synthetic project only.
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium> LATEX_EXTENSION_PATH=<built extension> LATEX_AGENT_HELPER=<latex-local-agent>
 //   [LATEX_PREVIOUS_EXTENSION=<older build>] node test/browser/agents.browser.mjs
@@ -23,12 +24,12 @@ function agent(name) {
   const child = spawn(helper, ['mcp'], { env: { HOME: work, PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'inherit'] }), waits = new Map(); let next = 1;
   createInterface({ input: child.stdout }).on('line', line => { const m = JSON.parse(line); waits.get(m.id)?.(m); waits.delete(m.id); }); // anything but protocol messages throws here
   const request = (method, params) => new Promise((resolve, reject) => { const id = next++, clock = setTimeout(() => reject(Error(`${method} ${params?.name ?? ''}: no answer`)), 60000); waits.set(id, m => { clearTimeout(clock); resolve(m); }); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
-  return { child, request, async call(tool, args = {}) { const { result, error } = await request('tools/call', { name: tool, arguments: args }); if (error) return { error: error.message };
+  return { child, request, last: () => next - 1, cancel: id => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } }) + '\n'), async call(tool, args = {}) { const { result, error } = await request('tools/call', { name: tool, arguments: args }); if (error) return { error: error.message };
     const [first, second] = result.content; if (result.isError) return { error: first.text }; if (first.type === 'image') return { image: first.data, text: second.text };
     try { return { value: JSON.parse(first.text), text: first.text }; } catch { return { value: first.text, text: first.text }; } }, start: () => request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name } }) };
 }
 let failed = 0, context; const passed = [];
-const check = async (name, run) => { try { await run(); passed.push(name); console.log('ok -', name); } catch (error) { failed++; console.log('FAIL -', name, '\n    ', String(error.message).slice(0, 700).replaceAll('\n', '\n      ')); } };
+const check = async (name, run) => { if (process.env.AG_ONLY && !new RegExp(process.env.AG_ONLY).test(name)) return; try { await run(); passed.push(name); console.log('ok -', name); } catch (error) { failed++; console.log('FAIL -', name, '\n    ', String(error.message).slice(0, 700).replaceAll('\n', '\n      ')); } };
 const errors = [], external = [];
 const until = async (test, what, ms = 15000) => { const end = Date.now() + ms; for (;;) { if (await Promise.resolve(test()).catch(() => false)) return; if (Date.now() > end) throw Error('Timed out: ' + what); await new Promise(r => setTimeout(r, 60)); } };
 const watch = page => { page.setDefaultTimeout(15000); page.on('pageerror', error => errors.push(error.message.slice(0, 200))); return page; };
@@ -46,17 +47,28 @@ const records = page => page.evaluate(() => new Promise(resolve => { const r = i
 const base = '\\documentclass{article}\n\\begin{document}\nAlpha line. Türkçe ğüş 😀 𝔛\n\nBeta line.\n\nGamma line.\n\\end{document}\n';
 const read = async (a, path = 'main.tex') => { const r = await a.call('read_file', { path }); assert.ok(r.text && !r.error, JSON.stringify(r)); return { version: r.text.match(/version (\w+)/)[1], body: r.text.slice(r.text.indexOf('\n') + 1).split('\n').map(l => l.slice(l.indexOf('\t') + 1)).join('\n') }; };
 const suggest = async (a, edits, path = 'main.tex') => a.call('suggest_edit', { path, version: (await read(a, path)).version, edits: edits.map(([old_text, new_text, replace_all]) => ({ old_text, new_text, ...(replace_all ? { replace_all } : {}) })) });
-const dead = setTimeout(() => { console.log('FAIL - time limit'); process.exit(3); }, 420000);
+const approveAll = async page => { await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await until(async () => !await page.locator('.olx-suggest-button').isVisible(), 'all approved'); };
+const pause = ms => new Promise(r => setTimeout(r, ms));
+// Typing cost of one character: the dispatch with every listener plus a forced layout read, 300 characters in the middle of the text.
+const latency = (page, n = 300) => editor(page).evaluate((node, n) => { const v = node.cmView.view, at = v.state.doc.toString().indexOf('Beta'), t = []; for (let i = 0; i < n; i++) { const a = performance.now(); v.dispatch({ changes: { from: at + i, insert: 'x' }, userEvent: 'input.type' }); v.coordsAtPos(at + i); t.push(performance.now() - a); }
+  t.sort((x, y) => x - y); return { median: +t[n >> 1].toFixed(2), p95: +t[Math.floor(n * 0.95)].toFixed(2), max: +t[n - 1].toFixed(2) }; }, n);
+// Counts what an approval causes: writes of main.tex to the project store and compile requests.
+const watchWork = page => page.evaluate(() => { const work = window.__work = { saves: [], compiles: [] }, put = IDBObjectStore.prototype.put, fetch_ = window.fetch;
+  if (!window.__watched) { window.__watched = true; IDBObjectStore.prototype.put = function (value, ...rest) { if (this.name === 'files' && value?.path === 'main.tex') window.__work.saves.push(value.content.length); return put.call(this, value, ...rest); };
+    window.fetch = function (input, init) { const url = typeof input === 'string' ? input : input?.url; if (/\/compile(\?|$)/.test(url ?? '') && (init?.method ?? input?.method) === 'POST') window.__work.compiles.push(url); return fetch_.call(this, input, init); }; } });
+const counted = page => page.evaluate(() => structuredClone(window.__work));
+const dead = setTimeout(() => { console.log('FAIL - time limit'); process.exit(3); }, 900000);
 const one = agent('Claude Code'), two = agent('Codex');
 try {
   context = await launch(extension);
   await context.route('**/*', route => { if (/^(https?|wss?):/.test(route.request().url())) { external.push(route.request().url().slice(0, 80)); return route.abort(); } return route.continue(); }); await context.setOffline(true);
-  const page = watch(await context.newPage()); await one.start(); await two.start();
+  let page = watch(await context.newPage()); await one.start(); await two.start();
   await page.goto(root + '/extension/index.html'); await page.waitForURL(/project-workspace/);
   await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Agents'); await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editor(page).waitFor({ timeout: 60000 }); await page.locator('.textLayer span').filter({ hasText: 'Hello world.' }).first().waitFor({ timeout: 120000 });
   await page.locator('button.compile-dropdown-toggle').click(); await page.getByRole('menuitem', { name: 'Off', exact: true }).click();
   await put(page, base); await saved(page, base);
+  const typingOff = await latency(page); await put(page, base); await saved(page, base);
 
   await check('off: no socket, nothing readable, tools still listed', async () => {
     assert.equal((await one.request('tools/list')).result.tools.length, 14); assert.deepEqual((await one.call('list_projects')).value.projects, []); assert.match((await one.call('read_file', { path: 'main.tex' })).error, /turn on agent access/);
@@ -128,6 +140,54 @@ try {
     await suggest(one, [[' \\wrongone', '']], 'part.tex'); assert.equal((await one.call('compile')).value.success, false, 'not before approval'); await page.locator('.olx-suggest-button').click(); await page.getByRole('menuitem', { name: 'Approve all' }).click(); await saved(page, 'Part here.\n', 'part.tex');
     assert.deepEqual((await Promise.all([one.call('compile'), two.call('compile')])).map(x => x.value?.success), [true, true]); assert.match((await one.call('view_pdf')).text, /Part here/); await put(page, base); await saved(page, base);
   });
+  await check('stop of a running compile through the agent path: no answer, editor usable, next compile works', async () => {
+    const heavy = '\\documentclass{article}\n\\begin{document}\n' + Array.from({ length: 700 }, (_, i) => `Paragraph ${i} ${'lorem ipsum dolor sit amet '.repeat(14)}\n\n`).join('') + '\\end{document}\n'; await put(page, heavy); await saved(page, heavy);
+    const answer = one.request('tools/call', { name: 'compile', arguments: {} }), id = one.last(); let done = false; answer.then(() => { done = true; }, () => {}); // a cancelled call is never answered; the helper's own 60 s clock then rejects
+    await until(async () => /Compiling/.test(await page.locator('#local-status').textContent()), 'compile running', 30000); assert.equal(done, false, 'the compile had not finished yet'); one.cancel(id);
+    await until(async () => !/Compiling/.test(await page.locator('#local-status').textContent()), 'compile stopped', 30000); await pause(1500); assert.equal(done, false, 'a cancelled call is not answered');
+    await type(page, 'Paragraph 0', 'Z'); const typed = heavy.replace('Paragraph 0', 'ZParagraph 0'); await saved(page, typed); assert.equal(await shown(page), typed);
+    const next = await one.call('compile'); assert.equal(next.value?.success, true, JSON.stringify(next)); assert.match((await one.call('view_pdf')).text, /ZParagraph 0/); await put(page, base); await saved(page, base);
+  });
+  await check('errors inside nested \\input files and after them: right file and line each time, fixed by approved suggestions', async () => {
+    const main = '\\documentclass{article}\n\\begin{document}\nAlpha line.\n\n\\input{sections/a}\n\n\\badone\n\\end{document}\n';
+    await one.call('suggest_create', { path: 'sections/a.tex', content: 'Alpha part.\n\\input{sections/b}\nAfter b.\n' }); await one.call('suggest_create', { path: 'sections/b.tex', content: 'Line one.\nLine two.\nLine three \\badtwo here.\nLine four.\n' }); await approveAll(page);
+    await saved(page, 'Line three', 'sections/b.tex').catch(() => {}); await until(async () => (await stored(page, 'sections/b.tex'))?.includes('badtwo'), 'files stored'); await put(page, main); await saved(page, main);
+    const first = (await one.call('compile')).value; assert.equal(first.success, false); assert.deepEqual(first.errors.map(e => [e.file, e.line]), [['sections/b.tex', 3]], JSON.stringify(first.errors)); // the compiler stops at the first error
+    await suggest(one, [[' \\badtwo', '']], 'sections/b.tex'); assert.equal((await one.call('compile')).value.success, false, 'not before approval'); await approveAll(page); await until(async () => (await stored(page, 'sections/b.tex'))?.includes('Line three here.'), 'fixed');
+    const second = (await one.call('compile')).value; assert.equal(second.success, false); assert.deepEqual(second.errors.map(e => [e.file, e.line]), [['main.tex', 7]], JSON.stringify(second.errors) + second.log_tail); // back in the main file after the nested ones closed
+    await suggest(one, [['\\badone\n', '']]); await approveAll(page); await saved(page, main.replace('\\badone\n', ''));
+    const fixed = (await one.call('compile')).value; assert.equal(fixed.success, true, JSON.stringify(fixed)); assert.match((await one.call('view_pdf')).text, /Line three here/); await put(page, base); await saved(page, base);
+  });
+  await check('an approval of several changes is one undo step beside typing, and one redo step', async () => {
+    await pause(800); // the editor joins edits made within 500 ms into one undo step
+    await type(page, 'Alpha', 'X '); const typed = base.replace('Alpha', 'X Alpha'), after = typed.replace('Beta line.', 'B1').replace('Gamma line.', 'G1'); await saved(page, typed);
+    await suggest(one, [['Beta line.', 'B1'], ['Gamma line.', 'G1']]); await approveAll(page); await saved(page, after); assert.equal(await shown(page), after);
+    await editor(page).focus(); const key = async (combo, text) => { await page.keyboard.press(combo); await until(async () => await shown(page) === text, `${combo}: ${JSON.stringify(await shown(page))}`); };
+    await key('Meta+z', typed); await key('Meta+z', base); await key('Meta+Shift+z', typed); await key('Meta+Shift+z', after); await saved(page, after); await put(page, base); await saved(page, base);
+  });
+  await check('one autosave and one autocompile per approval', async () => {
+    const plain = base.replace(' Türkçe ğüş 😀 𝔛', ''), compiled = async word => until(async () => { const pdf = await one.call('view_pdf'); return pdf.text?.includes(word) && !pdf.text.includes('older'); }, `${word} compiled`, 60000);
+    await put(page, plain); await saved(page, plain); await page.locator('button.compile-dropdown-toggle').click(); await page.getByRole('menuitem', { name: 'On', exact: true }).click();
+    try {
+      await type(page, 'Alpha', 'Q '); await compiled('Q Alpha'); await pause(1500); await watchWork(page); await page.evaluate(() => { window.__work.saves.length = 0; window.__work.compiles.length = 0; });
+      await suggest(one, [['Beta line.', 'Zeta line.'], ['Gamma line.', 'Eta line.']]); await approveAll(page); const want = plain.replace('Alpha', 'Q Alpha').replace('Beta line.', 'Zeta line.').replace('Gamma line.', 'Eta line.'); await saved(page, want);
+      await compiled('Zeta line'); await pause(4000);
+      const done = await counted(page); assert.equal(done.saves.length, 1, 'saves ' + JSON.stringify(done)); assert.equal(done.compiles.length, 1, 'compiles ' + JSON.stringify(done));
+    } finally { await page.locator('button.compile-dropdown-toggle').click(); await page.getByRole('menuitem', { name: 'Off', exact: true }).click(); await put(page, base); await saved(page, base); }
+  });
+  await check('the tab is killed during an approval: applied once or not at all, never half, suggestion state consistent', async () => {
+    const want = base.replace('Beta line.', 'BETA 😀').replace('Gamma line.', 'GAMMA'), outcomes = []; // kill the renderer a few milliseconds after the click; a plain reload finishes the approval first
+    for (const delay of [0, 2, 5, 10, 20, 40]) {
+      await turn(page, true); await suggest(one, [['Beta line.', 'BETA 😀'], ['Gamma line.', 'GAMMA']]); await buttons(page, 'Approve').first().waitFor(); await page.locator('.olx-suggest-button').click();
+      const url = page.url(), clicked = page.evaluate(() => [...document.querySelectorAll('[role=menuitem]')].find(node => node.textContent.includes('Approve all')).click()).catch(() => {}); await pause(delay); await page.close({ runBeforeUnload: false }); await clicked;
+      page = watch(await context.newPage()); await page.goto(url); await editor(page).waitFor({ timeout: 60000 }); await pause(1000);
+      const text = await shown(page), kept = await stored(page), r = await records(page); assert.equal(text, kept, `${delay} ms: shown and stored agree`); assert.ok(text === base || text === want, `${delay} ms: ${JSON.stringify(text)}`);
+      if (text === want) { assert.equal(r.suggestions.length, 0, 'an applied suggestion is not left waiting'); assert.equal(await buttons(page, 'Approve').count(), 0); assert.equal(r.entries.filter(e => e.path === 'main.tex').at(-1).source.kind, 'a', 'the change keeps its AI mark'); }
+      else { assert.equal(await buttons(page, 'Approve').count(), 2, `${delay} ms: the unapplied suggestion is still waiting, whole ` + JSON.stringify({ suggestions: r.suggestions.length, entries: r.entries.slice(-2).map(e => [e.state, e.source?.kind, e.path]), pending: r.pending.length })); assert.equal(r.suggestions.length, 1); await approveAll(page); await until(async () => await shown(page) === want, 'approved again'); await saved(page, want); assert.equal((await records(page)).entries.filter(e => e.path === 'main.tex').at(-1).source.kind, 'a'); }
+      assert.equal((await records(page)).pending.length, 0, `${delay} ms: no half-written history`); outcomes.push(`${delay}ms:${text === want ? 'applied' : 'not applied'}`); await put(page, base); await saved(page, base);
+    }
+    console.log('     ' + outcomes.join(', ')); await turn(page, true); // the checks below start with access on
+  });
   await check('a second tab of the project cannot be confused with the first', async () => {
     const other = watch(await context.newPage()); await other.goto(page.url()); await editor(other).waitFor({ timeout: 60000 }); await turn(other, true); assert.match((await one.call('read_file', { path: 'main.tex' })).error ?? '', /Several|several tabs/); await other.close(); await until(() => readdirSync(sockets).length === 1, 'its socket is gone'); assert.ok((await read(one)).body);
   });
@@ -150,6 +210,10 @@ try {
   await check('response time on a 200 KB file', async () => {
     await turn(page, true); const big = 'Some ordinary words in a line of text.\n'.repeat(5200) + 'UNIQUE\n'; await put(page, big); await saved(page, big); const times = []; let r; for (let i = 0; i < 20; i++) { const t = performance.now(); r = await one.call('read_file', { path: 'main.tex', from_line: 5190 }); times.push(performance.now() - t); } const { version } = { version: r.text.match(/version (\w+)/)[1] }, s = []; for (let i = 0; i < 20; i++) { const t = performance.now(); const x = await one.call('suggest_edit', { path: 'main.tex', version, edits: [{ old_text: 'UNIQUE', new_text: 'U' + i }] }); s.push(performance.now() - t); assert.ok(x.value, JSON.stringify(x)); await one.call('withdraw_suggestion', { suggestion: x.value.suggestion }); }
     const p95 = list => Math.round(list.sort((a, b) => a - b)[18]); console.log(`     read p95 ${p95(times)} ms, suggest p95 ${p95(s)} ms`); await put(page, base); await saved(page, base);
+  });
+  await check('typing latency with agent access on and idle, against off (same input, one run each)', async () => {
+    await turn(page, true); await pause(1500); const typingOn = await latency(page); console.log(`     typing, ms per character (300): access off ${JSON.stringify(typingOff)}, access on and idle ${JSON.stringify(typingOn)}`);
+    assert.ok(typingOn.median <= typingOff.median * 2 + 2 && typingOn.p95 <= typingOff.p95 * 2 + 5, 'typing is not slower with access on'); await put(page, base); await saved(page, base);
   });
   await check('turned off: socket gone, calls refused', async () => { await page.locator('.olx-agent-on').click(); await until(() => readdirSync(sockets).length === 0, 'socket'); assert.ok((await one.call('list_files')).error); });
   if (previous) await check('the previous app still opens the project with the same text', async () => {
