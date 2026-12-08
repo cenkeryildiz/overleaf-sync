@@ -186,11 +186,14 @@ export function mqttSignaling({ brokers = BROKERS, Socket = globalThis.overleafN
       };
     },
     async open({ roomId, role, passcodes = [], onSignal, onState = () => {}, standby }) {
-      const c = (role === 'owner' && standby?.take?.(roomId)) || await listen(roomId, passcodes);
-      let owner = null, beacon;
+      // SU-04: a warm standby connection serves either role; a peer then counts only beacons heard from now on (c.on starts here)
+      const c = standby?.take?.(roomId) || await listen(roomId, passcodes);
+      let owner = null, beacon, probed = 0;
       c.onDown = () => onState(false);
       c.on = env => {
         if (env.beacon) { if (role === 'peer' && !owner) owner = env.from; return; }
+        // a joining peer asks for a beacon at once instead of waiting up to BEACON ms; at most one extra beacon per 250 ms
+        if (env.probe) { if (role === 'owner' && beacon && Date.now() - probed >= 250) { probed = Date.now(); c.publish({ from: c.id, beacon: true }).catch(() => {}); } return; }
         if (env.to !== c.id || (role === 'peer' && env.from !== owner)) return;
         try { onSignal(role === 'peer' ? 'owner' : env.from, checkSignal(env.m)); } catch {}
       };
@@ -205,7 +208,8 @@ export function mqttSignaling({ brokers = BROKERS, Socket = globalThis.overleafN
         const tick = () => c.publish({ from: c.id, beacon: true }).catch(() => {});
         tick(); beacon = setInterval(tick, BEACON);
       } else {
-        for (let t = 0; t < FIND && !owner; t += 100) await wait(100);
+        c.publish({ from: c.id, probe: true }).catch(() => {});
+        for (let t = 0; t < FIND && !owner; t += 50) await wait(50);
         if (!owner) { c.close(); throw Error('Nobody is sharing this room right now (or the passcode is not this room’s)'); } // a wrong passcode cannot decrypt the beacons
       }
       return {

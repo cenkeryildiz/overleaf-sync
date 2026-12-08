@@ -147,15 +147,19 @@ async function coordinate(ctx, { source, seed = {}, client, standby }) {
 function facade(ctx) {
   let coord = null, ctl = null, replica = null, leaving = false, electing = false, standby = null;
   const { events } = ctx;
-  /** SU-04: while this member is next in the succession list it keeps a listening finder connection (p2p-signal.mjs standby). */
+  /**
+   * SU-04: every member that does not coordinate keeps a listening finder connection (p2p-signal.mjs standby): the successor takes
+   * the room over it, the others rejoin over it, so a handover opens no new broker connection. Cost: one idle subscription per broker.
+   */
   const syncStandby = () => {
-    const next = !coord && !leaving && ctl && ctl.state !== 'ended' && ctx.succession?.[0] === ctx.identity.key && ctx.net.signaling.standby;
+    const next = !coord && !leaving && ctl && ctl.state !== 'ended' && ctx.succession?.includes(ctx.identity.key) && ctx.net.signaling.standby;
     if (!next) { standby?.then(s => s?.close()); standby = null; return; }
     if (standby) return;
     const mine = standby = ctx.net.signaling.standby({ roomId: ctx.roomId, passcodes: [ctx.passcode, ...ctx.retired] }).catch(() => null);
     mine.then(s => { if (!s && standby === mine) standby = null; }); // unreachable now: the next succession message tries again
   };
-  const Remote = p2pSocket({ ...ctx.net, passcode: () => ctx.passcode, onPath: (path, why) => { ctx.path = { path, why }; events.onPath?.(path, why); } });
+  const warm = { open: async o => { const ready = o.role === 'peer' ? await standby : null; if (ready) standby = null; return ctx.net.signaling.open({ ...o, standby: ready?.alive ? ready : undefined }).finally(() => ready?.close()); } }; // a rejoin uses the warm connection once
+  const Remote = p2pSocket({ ...ctx.net, ...(ctx.net.signaling.standby ? { signaling: warm } : {}), passcode: () => ctx.passcode, onPath: (path, why) => { ctx.path = { path, why }; events.onPath?.(path, why); } });
   let remote = null; // the newest network connection; a coordinator on this computer is reached in memory and needs no watch
   class Socket { constructor(url) { return (remote = ctx.local ? null : new Remote(url)) ?? ctx.local.connectLocal(url); } } // eslint-disable-line no-constructor-return
   const session = () => ctl ?? coord?.host;

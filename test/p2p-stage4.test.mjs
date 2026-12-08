@@ -365,7 +365,7 @@ test('SU-04 split-brain guard: a stalled coordinator that still holds the room i
 test('SU-04 standby under finder latency: a stalled coordinator is rejoined, not replaced; the standby sends no secret, name or source', { timeout: 300_000 }, async () => {
   const { make, wire } = latencyFinder(), { pcs, rooms, editors, owner } = await handoverRoom(['Cy'], { make });
   const open = name => [...pcs[name].sockets].filter(s => !s.closed);
-  await until(() => open('Bo').length === 3 && open('Cy').length === 0, 'Bo alone keeps a standby connection', 20000);
+  await until(() => open('Bo').length === 3 && open('Cy').length === 3, 'every member keeps one standby connection', 20000);
   // Stalled: data channels silent, but Ada still beacons. Bo's standby hears it, so Bo rejoins Ada instead of taking over.
   pcs.Ada.freeze({ finder: false });
   editors.Cy.submit([{ p: 0, i: '<Cy1>' }]);
