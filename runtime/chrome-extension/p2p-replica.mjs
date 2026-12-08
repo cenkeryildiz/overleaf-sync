@@ -4,7 +4,7 @@
 // onTap; it only reads messages and sends its own 'join' requests and handover catch-up ('fill'). Memory only.
 import { ot } from './lan-ot.mjs';
 import { validKey, applyOps, checked, whole } from './authorship.mjs';
-export const LIMITS = Object.freeze({ entries: 2000, bytes: 2 * 1024 * 1024, docs: 1000, wait: 5_000 });
+export const LIMITS = Object.freeze({ entries: 2000, bytes: 2 * 1024 * 1024, docs: 1000, wait: 5_000, settle: 2_000 }); // settle: how long a refused fill waits for the entries' authors to fill them
 const isInt = n => Number.isSafeInteger(n) && n >= 0, size = v => JSON.stringify(v).length;
 const within = (path, root) => path === root || path.startsWith(root + '/');
 
@@ -66,10 +66,9 @@ export class Replica {
    */
   async catchUp(session) {
     const out = { filled: [], refused: [], diverged: [] };
+    const ask = async path => { const reply = this.#wait(`doc\0${path}`); await session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); return reply; };
     await Promise.all([...this.docs].map(async ([path, d]) => {
-      const reply = this.#wait(`doc\0${path}`);
-      await session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {});
-      const theirs = await reply;
+      const theirs = await ask(path);
       if (!theirs || theirs.v >= d.v) return;
       const first = d.log[0]?.v ?? d.v + 1, i = theirs.v - first + 1; // index of our entry right after their head
       if (i < 0) { out.refused.push(path); return; } // our log no longer reaches back to their head
@@ -77,7 +76,13 @@ export class Replica {
       if (theirs.v > 0 && ours !== theirs.at) { out.diverged.push(path); return; }
       const filled = this.#wait(`fill\0${path}`);
       await session.send({ t: 'update', k: 'fill', path, entries: d.log.slice(i) }).catch(() => {});
-      ((await filled)?.t === 'filled' ? out.filled : out.refused).push(path);
+      if ((await filled)?.t === 'filled') { out.filled.push(path); return; }
+      // Members may fill only their own entries: the author of the entries we hold may be filling them now.
+      for (const end = Date.now() + this.limits.settle; Date.now() < end;) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const now = await ask(path); if (now && now.v >= d.v) { out.filled.push(path); return; }
+      }
+      out.refused.push(path);
     }));
     this.#session = session;
     return out;

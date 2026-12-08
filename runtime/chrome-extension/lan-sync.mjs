@@ -120,11 +120,20 @@ export class OwnerSync {
    */
   #fill(peer, name, m) {
     if (!Array.isArray(m.entries) || m.entries.length > this.limits.logEntries || size(m.entries) > this.limits.logBytes) throw Error('Malformed fill');
-    if (this.#ops || !this.fillable?.(peer, name)) return this.#refuse(peer, 'fill_closed');
-    let text = this.text;
-    try { for (const [i, e] of m.entries.entries()) { if (e?.v !== this.version + 1 + i || typeof e.id !== 'string' || !validKey(e.src) || !Array.isArray(e.ops)) throw Error(); text = this.ot.apply(text, e.ops); } }
-    catch { return this.#refuse(peer, 'fill_mismatch'); }
-    for (const e of m.entries) if (!this.#index.has(e.id)) {
+    const scope = this.#ops ? false : this.fillable?.(peer, name); // true/'all': any entries; 'own': only the sender's own (SU-04)
+    if (!scope) return this.#refuse(peer, 'fill_closed');
+    let text = this.text, skip = 0;
+    while (skip < m.entries.length && this.#index.get(m.entries[skip]?.id)?.v === m.entries[skip].v && m.entries[skip].v <= this.version) skip++; // already filled by another member
+    const entries = m.entries.slice(skip);
+    try {
+      for (const [i, e] of entries.entries()) {
+        if (e?.v !== this.version + 1 + i || typeof e.id !== 'string' || !validKey(e.src) || !Array.isArray(e.ops)) throw Error();
+        const cid = e.id.split('.')[0], bound = this.#clients.get(cid)?.name;
+        if (scope === 'own' && (e.by !== name || (bound !== undefined && bound !== name))) throw Error(); // authorship cannot be forged
+        text = this.ot.apply(text, e.ops);
+      }
+    } catch { return this.#refuse(peer, 'fill_mismatch'); }
+    for (const e of entries) if (!this.#index.has(e.id)) {
       const [cid, n] = e.id.split('.'), c = this.#clients.get(cid);
       if (CID.test(cid) && isInt(Number(n))) { if (!c) this.#clients.set(cid, { name: String(e.by ?? ''), hi: Number(n) }); else c.hi = Math.max(c.hi, Number(n)); }
       this.#commit(e.id, String(e.by ?? ''), e.ops, null, null, e.src);

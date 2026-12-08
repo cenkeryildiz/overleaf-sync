@@ -24,7 +24,9 @@ import { identityStore, verify, KEY } from './p2p-identity.mjs';
 import { Membership } from './p2p-membership.mjs';
 import { Replica } from './p2p-replica.mjs';
 
-export const STEP = 2500, FILL_WINDOW = 10_000, GIVE_UP = 30_000;
+// SU-04: the coordinator beats every HEARTBEAT ms; a member that hears nothing for LOSS ms treats it as gone (a crashed
+// computer whose WebRTC connection has not noticed yet). LOSS tolerates Chrome's 1 s timer alignment in a hidden tab.
+export const STEP = 1500, FILL_WINDOW = 10_000, GIVE_UP = 30_000, HEARTBEAT = 500, LOSS = 2000;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const randomHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
@@ -62,7 +64,7 @@ async function coordinate(ctx, { source, seed = {}, client }) {
   let host; const helper = p2pHelper({ ...ctx.net, passcodes: () => [ctx.passcode, ...ctx.retired] });
   const succession = () => {
     const rank = r => r === ctx.membership.owner ? 0 : ctx.membership.member(r)?.role === 'copy' ? 1 : 2;
-    return host.participants().filter(p => p.id).map(p => p.id).sort((a, b) => rank(a) - rank(b) || order.get(a) - order.get(b));
+    return host.participants().filter(p => p.id && p.id !== ctx.identity.key).map(p => p.id).sort((a, b) => rank(a) - rank(b) || order.get(a) - order.get(b));
   };
   const announce = () => host.room.broadcast({ t: 'succession', keys: succession() }).catch(() => {});
   const passcodes = () => ({ t: 'passcodes', current: ctx.passcode, retired: ctx.retired });
@@ -75,7 +77,7 @@ async function coordinate(ctx, { source, seed = {}, client }) {
       if (!m) { removed = true; await host.revoke(p.peer); } else if (m.role !== p.grant) await host.setGrant(p.peer, m.role).catch(() => {});
     }
     if (removed) { ctx.passcode = host.room.rotatePasscode(); ctx.retired = host.room.retired; helper.rekey()?.catch?.(() => {}); await host.room.broadcast(passcodes()).catch(() => {}); events.onPasscode?.(ctx.passcode); }
-    events.onMembers?.(ctx.membership.members, ctx.membership.frozen);
+    announce(); events.onMembers?.(ctx.membership.members, ctx.membership.frozen);
   };
   const apply = async doc => {
     const result = await ctx.membership.accept(doc);
@@ -114,7 +116,8 @@ async function coordinate(ctx, { source, seed = {}, client }) {
   })().catch(() => {});
   host = await startHost({
     helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember,
-    fillable: (peer) => Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role === 'copy', // shortcut: catch-up trusts copy members' entries; signed entries would remove that trust
+    // Catch-up window: copy members may fill anyone's entries, other members only their own. shortcut: copy members are trusted; signed entries would remove that trust
+    fillable: (peer) => { const role = Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role; return role === 'copy' ? 'all' : role === 'online' ? 'own' : false; },
     // A successor's editor is still a participant; its local connection delivers these events once.
     onEntry: (...a) => { if (!ctx.localParticipant) events.onEntry?.(...a); },
     onRemote: (...a) => { if (!ctx.localParticipant) events.onRemote?.(...a); }, onCursor: (...a) => { if (!ctx.localParticipant) events.onCursor?.(...a); }, onPool: () => {}, onLost: () => events.onLost?.('The room finder connection was lost', { retrying: false }),
@@ -129,6 +132,8 @@ async function coordinate(ctx, { source, seed = {}, client }) {
     },
   });
   ctx.retired = host.room.retired;
+  const beat = setInterval(() => host.room.broadcast({ t: 'beat' }).catch(() => {}), HEARTBEAT); beat.unref?.();
+  const stop = host.stop; host.stop = (...a) => { clearInterval(beat); return stop(...a); };
   return { host, helper, apply };
 }
 
@@ -142,7 +147,8 @@ function facade(ctx) {
   let coord = null, ctl = null, replica = null, leaving = false, electing = false;
   const { events } = ctx;
   const Remote = p2pSocket({ ...ctx.net, passcode: () => ctx.passcode });
-  class Socket { constructor(url) { return ctx.local ? ctx.local.connectLocal(url) : new Remote(url); } } // eslint-disable-line no-constructor-return
+  let remote = null; // the newest network connection; a coordinator on this computer is reached in memory and needs no watch
+  class Socket { constructor(url) { return (remote = ctx.local ? null : new Remote(url)) ?? ctx.local.connectLocal(url); } } // eslint-disable-line no-constructor-return
   const session = () => ctl ?? coord?.host;
   const self = {
     get role() { return coord ? 'coordinator' : ctl ? 'participant' : 'none'; },
@@ -209,7 +215,9 @@ function facade(ctx) {
   const participate = async ({ link, passcode }) => {
     replica = new Replica({ name: ctx.username });
     const epochs = new Map(); // session -> verified claim
+    let heard = Date.now(), watched = null;
     const tap = (m, session) => {
+      heard = Date.now(); // any message of the session proves the coordinator alive (a large transfer delays its beats)
       replica.tap(m, session);
       if (m.t === 'members' && Array.isArray(m.docs) && m.docs.length <= 1000) members(m.docs, session).catch(() => {});
       else if (m.t === 'epoch') claim(m, session).catch(() => {});
@@ -249,6 +257,12 @@ function facade(ctx) {
       onLost: reason => { events.onLost?.(reason, { retrying: true }); if (!electing) { electing = true; elect().catch(() => {}).finally(() => { electing = false; }); } },
     });
     ctx.passcode = passcode;
+    // Silent coordinator (crashed computer, frozen tab): close the connection so the ordinary loss path elects a successor at once.
+    const watch = setInterval(() => {
+      if (leaving || ctl.state === 'ended') return clearInterval(watch);
+      if (ctl.state !== 'live' || ctl.session !== watched) { watched = ctl.state === 'live' ? ctl.session : null; heard = Date.now(); return; }
+      if (remote && Date.now() - heard > LOSS) remote.close();
+    }, HEARTBEAT / 2); watch.unref?.();
     events.onRole?.(coord ? 'coordinator' : 'participant');
   };
   /** Coordinator gone: rejoin whoever takes over; members in the succession list take over in turn. */
@@ -262,7 +276,7 @@ function facade(ctx) {
         if (!copy) { leaving = true; ctl.leave(); } // restricted members keep nothing once the room is gone
         events.onLost?.('Nobody is online in this room', { retrying: false, reopen: copy }); return;
       }
-      await sleep(1000);
+      await sleep(HEARTBEAT);
     }
   };
   /** Start coordinating the next epoch from this member's replica and memory copy; false when someone else holds the room. */
