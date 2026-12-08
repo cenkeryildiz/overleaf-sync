@@ -5,6 +5,7 @@
 import { el, style, copyButton, hueOf, GRANT_LABELS } from './lan-ui.mjs';
 import { memoryProjects } from './lan-guest.mjs';
 import { createInternetRoom, joinInternetRoom, reopenInternetRoom } from './p2p-room.mjs';
+import { pathText } from './p2p-transport.mjs';
 
 const extra = el('style', { textContent: `
 .lan-choice{display:grid;gap:8px;margin-top:4px}.lan-choice .lan-btn{height:auto;padding:10px 12px;text-align:left;font-weight:550}.lan-choice .lan-btn b{display:block;font-weight:650}
@@ -60,12 +61,18 @@ export function roomPanel(room, { onClose = () => {} } = {}) {
     note, el('div', { className: 'lan-actions' }, save, leave), end);
   const online = () => new Set([...(room.host?.participants() ?? []).map(p => p.name), ...(room.ctl ? [] : [])]);
   const say = text => { note.textContent = text; };
+  // SU-01: the real path, from the transport: this computer's own, or which members reach the coordinator through the broker.
+  const route = () => {
+    if (room.role !== 'coordinator') return room.path ? ` ${pathText(room.path.path, room.path.why)}` : '';
+    const relayed = room.paths.filter(p => p.path === 'relay'), names = relayed.map(r => room.host?.participants().find(p => p.peer === r.peer)?.name).filter(Boolean);
+    return names.length ? ` Through the message broker relay (end to end encrypted, no direct connection): ${names.join(', ')}.` : '';
+  };
   const act = async (task, done) => { try { await task(); if (done) say(done); } catch (error) { say(error.message); } render(); };
   const render = () => {
     const members = room.members, owner = members.find(m => m.key === room.me) && room.owner, here = online();
     pass.textContent = room.passcode ?? ''; passStep.hidden = !room.passcode;
     count.textContent = ` · ${members.length}`;
-    state.textContent = `${room.role === 'coordinator' ? 'This computer coordinates the room now.' : 'Another member’s computer coordinates the room.'}${room.frozen ? ' Permission changes are frozen: two different member lists exist.' : ''}`;
+    state.textContent = `${room.role === 'coordinator' ? 'This computer coordinates the room now.' : 'Another member’s computer coordinates the room.'}${route()}${room.frozen ? ' Permission changes are frozen: two different member lists exist.' : ''}`;
     save.hidden = members.find(m => m.key === room.me)?.role !== 'copy'; end.hidden = !owner;
     people.replaceChildren(...members.map(m => {
       const avatar = el('span', { className: 'lan-avatar', textContent: [...m.name][0]?.toUpperCase() ?? '?' }); avatar.style.background = `hsl(${hueOf(m.name)} 55% 46%)`;
@@ -130,14 +137,15 @@ export const shelf = {
  * Join form, internet branch: join by link + passcode; with nobody online, offer to reopen from this computer's saved copy.
  * Resolves like the LAN join ({api, shared, project, docIds}) plus `room`.
  */
-export async function joinInternet({ link, passcode, username, events, offerReopen }) {
+export async function joinInternet({ link, passcode, username, events, offerReopen, onStatus = () => {} }) {
   const panelEvents = {};
   const wrapped = { ...events,
     ...Object.fromEntries(['onRemote', 'onEntry', 'onCursor', 'onFs', 'onGrant', 'onPeers', 'onResumed', 'onEnd'].map(name => [name, (...args) => events[name]?.(...args)])),
     onLost: (reason, info) => events.onLost?.(reason, { ...info, continueHere: info.reopen ? () => room.continueHere() : undefined }),
     onTransferOffer: offer => offerBanner(room, offer), onMembers: () => panelEvents.render?.(),
     onRole: role => { events.onRole?.(role); panelEvents.render?.(); }, onRemoved: () => events.onEnd?.('The owner removed you from this room'),
-    onFork: paths => events.onFork?.(paths) };
+    onFork: paths => events.onFork?.(paths),
+    onPath: (path, why) => { onStatus(pathText(path, why)); events.onPath?.(path, why); panelEvents.render?.(); } };
   let room;
   try { room = await joinInternetRoom({ link, passcode, username, events: wrapped }); }
   catch (error) {

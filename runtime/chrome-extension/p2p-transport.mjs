@@ -4,6 +4,14 @@
 // p2pSocket() returns a WebSocket-shaped class for lan-guest.mjs joinSession, so the sealed room protocol (lan-room.mjs),
 // snapshot transfer, OT and grants run unchanged and end to end inside the channel. The room finder (p2p-signal.mjs) sees only
 // WebRTC session descriptions and ICE candidates. Everything from the finder or a peer is untrusted.
+//
+// SU-01 layered fallback: (1) a direct WebRTC data channel; (2) TURN/TLS 443 is not configured (it needs a provider the user
+// approves, with a hard spending cap: ICE_SERVERS in p2p-providers.mjs is the seam); (3) when no direct channel opens within
+// DIRECT_TIMEOUT or ICE fails, the same framed room bytes travel through the room finder itself (the approved MQTT brokers) as
+// numbered 'data' messages. They are sealed by the room protocol (lan-room.mjs AES-GCM, end to end) and again by the finder's
+// passcode-derived key, so a broker sees neither source, passcode nor names. There is no cleartext path.
+// SU-02 diagnosis: the participant's own attempt is the probe. Its local ICE candidates show whether STUN answered (a 'srflx'
+// candidate), the owner's candidates whether the owner's network did; nothing extra is sent. Each cause has its own message.
 import { MAX_MESSAGE, roomLink } from './lan-room.mjs';
 import { selectSignaling } from './p2p-signal.mjs';
 
@@ -11,6 +19,24 @@ export const PIECE = 64 * 1024 - 1;           // payload per data-channel messag
 export const QUEUE_LIMIT = 96 * 1024 * 1024;  // bytes waiting per peer; a full 64 MB snapshot in base64 frames fits, more drops the peer
 export const OPEN_TIMEOUT = 20_000;           // a connection attempt that never opens its channel is closed (strangers cannot pile up)
 export const MAX_PEERS = 32, CLOSE_GRACE = 2000, DISCONNECT_GRACE = 3000;
+export const DIRECT_TIMEOUT = 12_000;           // a direct channel not open by then: try the broker relay within OPEN_TIMEOUT
+export const RELAY_PIECE = 24 * 1024;           // keeps each encrypted broker message under the finder's 64 KiB payload bound
+export const RELAY_QUEUE_LIMIT = 24 * 1024 * 1024; // bytes waiting per relayed peer; a larger backlog drops the peer (bounded queue)
+/** SU-02: one plain sentence per cause; `why` codes come from p2p-signal.mjs RELAY_WHY. No claim that diagnosis fixes anything. */
+export const WHY = Object.freeze({
+  udp: 'UDP is blocked on this network (the STUN server did not answer)',
+  'owner-udp': 'UDP is blocked on the owner’s network',
+  nat: 'the two networks do not allow a direct connection (strict NAT or firewall)',
+});
+/** Room status text for a path: 'direct', 'relay' (connected through the broker) or 'trying-relay' (direct failed, relay pending). */
+export function pathText(path, why) {
+  if (path === 'direct') return 'Connected directly (peer to peer).';
+  const cause = WHY[why] ?? 'no direct connection opened';
+  if (path === 'trying-relay') return `No direct connection: ${cause}. Trying the message broker relay…`;
+  if (path === 'relay') return `Connected through the message broker relay, end to end encrypted, because ${cause}.`;
+  return '';
+}
+const srflx = c => / typ srflx( |$)/.test(String(c?.candidate ?? ''));
 const HIGH = 1024 * 1024, MORE = 0, LAST = 1;
 const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -19,7 +45,7 @@ const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
  * One reliable ordered channel, framed: every room frame is split into pieces with a 1-byte more/last header and joined again,
  * bounded by MAX_MESSAGE. Sending queues behind the channel's buffer and flushes on `bufferedamountlow`; past QUEUE_LIMIT it fails.
  */
-function framed(channel, { onFrame, onFail }) {
+function framed(channel, { onFrame, onFail, piece: PIECE_SIZE = PIECE, limit = QUEUE_LIMIT }) {
   let parts = [], size = 0, queue = [], queued = 0;
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = HIGH / 2;
@@ -37,15 +63,43 @@ function framed(channel, { onFrame, onFail }) {
   };
   return bytes => {
     if (bytes.length > MAX_MESSAGE) throw Error('Message too large');
-    for (let at = 0; at < bytes.length || at === 0; at += PIECE) {
-      const body = bytes.subarray(at, at + PIECE), piece = new Uint8Array(body.length + 1);
-      piece[0] = at + PIECE >= bytes.length ? LAST : MORE; piece.set(body, 1);
+    for (let at = 0; at < bytes.length || at === 0; at += PIECE_SIZE) {
+      const body = bytes.subarray(at, at + PIECE_SIZE), piece = new Uint8Array(body.length + 1);
+      piece[0] = at + PIECE_SIZE >= bytes.length ? LAST : MORE; piece.set(body, 1);
       queue.push(piece); queued += piece.length;
-      if (at + PIECE >= bytes.length) break;
+      if (at + PIECE_SIZE >= bytes.length) break;
     }
-    if (queued > QUEUE_LIMIT) { queue = []; queued = 0; onFail(Error('The peer is not keeping up')); return; }
+    if (queued > limit) { queue = []; queued = 0; onFail(Error('The peer is not keeping up')); return; }
     flush();
   };
+}
+
+/**
+ * Rung 3: a channel-shaped object over the room finder for framed(). Pieces are numbered and sent one after another (each waits
+ * for the finder to accept the previous one: bufferedAmount is what is still unsent). Duplicates (several brokers) are dropped;
+ * a gap closes the channel, so a lost piece ends the session instead of corrupting it. close() sends 'bye' after queued pieces.
+ */
+function relayChannel(finder, to, first) {
+  let out = 0, expect = 1, tail = Promise.resolve(first).catch(() => {});
+  const ch = { readyState: 'open', bufferedAmount: 0, binaryType: 'arraybuffer', bufferedAmountLowThreshold: 0,
+    send(piece) {
+      if (ch.readyState !== 'open') throw Error('not open');
+      const n = ++out, size = piece.length; ch.bufferedAmount += size;
+      tail = tail.then(() => finder.send(to, { t: 'data', n, d: b64(piece) })).catch(() => {})
+        .then(() => { ch.bufferedAmount -= size; if (ch.bufferedAmount <= ch.bufferedAmountLowThreshold) ch.onbufferedamountlow?.(); });
+    },
+    receive(m) {
+      if (ch.readyState !== 'open' || m.n < expect) return;
+      if (m.n > expect) { ch.close(); return; }
+      expect++; ch.onmessage?.({ data: unb64(m.d).buffer });
+    },
+    close() {
+      if (ch.readyState !== 'open') return tail;
+      ch.readyState = 'closed'; queueMicrotask(() => ch.onclose?.());
+      return (tail = tail.then(() => finder.send(to, { t: 'bye' })).catch(() => {}));
+    },
+  };
+  return ch;
 }
 
 // A transient network change may recover; repeated state events must not postpone a persistent loss.
@@ -72,7 +126,9 @@ const candidate = c => c && { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLine
  */
 export function p2pHelper({ signaling = selectSignaling(), RTC = globalThis.RTCPeerConnection, iceServers = [], passcodes = () => [] } = {}) {
   const listeners = new Set(), peers = new Map(), byFrom = new Map(); let next = 1, finder = null, closed = false;
-  const helper = { state: 'down', get peers() { return peers.size; } };
+  const helper = { state: 'down', get peers() { return peers.size; },
+    /** Path per connected remote peer: what the room status shows (SU-01). */
+    paths: () => [...peers].filter(([, p]) => p.open && !p.local).map(([peer, p]) => ({ peer, path: p.relay ? 'relay' : 'direct', why: p.relay || null })) };
   const emit = event => { for (const listener of listeners) listener(event); };
   const end = (peer, notify = true) => {
     const p = peers.get(peer); if (!p) return;
@@ -82,7 +138,7 @@ export function p2pHelper({ signaling = selectSignaling(), RTC = globalThis.RTCP
     const pc = p.pc, later = setTimeout(() => { try { pc.close(); } catch {} }, CLOSE_GRACE);
     if (p.channel) p.channel.onclose = () => { clearTimeout(later); try { pc.close(); } catch {} };
     try { p.channel?.close(); } catch {} if (!p.channel) { clearTimeout(later); try { pc.close(); } catch {} }
-    try { finder?.send(p.from, { t: 'bye' }); } catch {}
+    if (!p.relay) try { finder?.send(p.from, { t: 'bye' }); } catch {} // a relay channel sends its own 'bye' after its queued pieces
     if (p.open && notify) emit({ ev: 'gone', peer });
   };
   const onSignal = (from, message) => {
@@ -109,9 +165,27 @@ export function p2pHelper({ signaling = selectSignaling(), RTC = globalThis.RTCP
       }).catch(() => end(peer));
       return;
     }
+    if (message.t === 'relay' && !p?.open) { // rung 3: no direct channel opened; carry the same framed bytes through the finder
+      let peer = known;
+      if (!p) {
+        if (peers.size >= MAX_PEERS) { try { finder.send(from, { t: 'bye' }); } catch {} return; }
+        peer = next++; peers.set(peer, { from, open: false }); byFrom.set(from, peer);
+      }
+      const entry = peers.get(peer); clearTimeout(entry.timer); entry.stopWatching?.(); entry.stopWatching = null;
+      if (entry.channel) { entry.channel.onclose = null; try { entry.channel.close(); } catch {} }
+      try { entry.pc?.close(); } catch {} entry.pc = null;
+      entry.relay = message.why ?? 'nat';
+      let ack; try { ack = finder.send(from, { t: 'relay' }); } catch { end(peer); return; }
+      entry.channel = relayChannel(finder, from, ack);
+      entry.send = framed(entry.channel, { onFrame: bytes => emit({ ev: 'data', peer, data: b64(bytes) }), onFail: () => end(peer), piece: RELAY_PIECE, limit: RELAY_QUEUE_LIMIT });
+      entry.channel.onclose = () => end(peer);
+      entry.open = true; emit({ ev: 'peer', peer });
+      return;
+    }
     if (!p) return;
+    if (message.t === 'data') { if (p.relay) p.channel.receive(message); return; }
     if (message.t === 'ice') p.chain = p.chain.then(() => p.pc.addIceCandidate(message.c)).catch(() => {}); // a bad candidate is skipped, not fatal
-    else if (message.t === 'bye' && !p.open) end(known); // an open channel ends only on its own close: the finder cannot cut a session
+    else if (message.t === 'bye' && (!p.open || p.relay)) end(known); // an open direct channel ends only on its own close: the finder cannot cut it
   };
   Object.assign(helper, {
     async call(op, args = {}) {
@@ -121,7 +195,7 @@ export function p2pHelper({ signaling = selectSignaling(), RTC = globalThis.RTCP
       if (op === 'open') {
         if (!signaling) throw noFinder();
         if (finder) throw Error('This room is already open');
-        finder = await signaling.open({ roomId: args.room, role: 'owner', passcodes: passcodes(), onSignal, onState: up => { helper.state = up ? 'up' : 'down'; } });
+        finder = await signaling.open({ roomId: args.room, role: 'owner', passcodes: passcodes(), onSignal, onState: up => { helper.state = up ? 'up' : 'down'; if (!up) for (const [peer, p] of [...peers]) if (p.relay) end(peer); } });
         helper.state = 'up';
         return { port: 0, link: roomLink(args.room) };
       }
@@ -156,38 +230,75 @@ export function p2pHelper({ signaling = selectSignaling(), RTC = globalThis.RTCP
  * Participant side: a WebSocket-shaped class (`new Socket('p2p:<roomId>')`) for joinSession. It offers one data channel to the
  * room's owner through the finder; once open, the finder is left and the session no longer depends on it.
  */
-export function p2pSocket({ signaling = selectSignaling(), RTC = globalThis.RTCPeerConnection, iceServers = [], passcode = () => null } = {}) {
+export function p2pSocket({ signaling = selectSignaling(), RTC = globalThis.RTCPeerConnection, iceServers = [], passcode = () => null, onPath = () => {} } = {}) {
   return class P2PSocket {
-    #pc = null; #channel = null; #finder = null; #send = null; #state = 0; #timer; #stopWatching;
+    #pc = null; #channel = null; #finder = null; #send = null; #state = 0; #timer; #deadline; #stopWatching; #srflx = false; #ownerSrflx = false; #why = null;
     constructor(url) {
       this.url = url; this.binaryType = 'arraybuffer';
       const roomId = /^p2p:([A-Za-z0-9_-]{22})$/.exec(String(url))?.[1];
       queueMicrotask(() => this.#start(roomId).catch(error => this.#fail(error)));
     }
     get readyState() { return this.#state; }
+    /** 'direct' or 'relay' once open; `why` is the cause code when the direct path failed. */
+    get path() { return this.#state !== 1 ? null : this.#why ? 'relay' : 'direct'; }
+    get why() { return this.#why; }
     async #start(roomId) {
       if (!roomId) throw Error('This is not a valid room link');
       if (!signaling) throw noFinder();
-      this.#finder = await signaling.open({ roomId, role: 'peer', passcodes: [passcode()].filter(Boolean), onSignal: (from, m) => this.#signal(from, m) });
+      this.#finder = await signaling.open({ roomId, role: 'peer', passcodes: [passcode()].filter(Boolean), onSignal: (from, m) => this.#signal(from, m),
+        onState: up => { if (!up && this.#why) this.close(); } }); // on the relay path the finder is the connection
       if (this.#state !== 0) { this.#finder.close(); return; }
       const pc = this.#pc = new RTC({ iceServers }), channel = this.#channel = pc.createDataChannel('room', { ordered: true });
       this.#send = framed(channel, { onFrame: bytes => this.onmessage?.({ data: bytes.buffer }), onFail: () => this.close() });
-      channel.onopen = () => { clearTimeout(this.#timer); this.#state = 1; this.#finder?.close(); this.#finder = null; this.onopen?.(); };
+      channel.onopen = () => this.#opened();
       channel.onclose = () => this.#end();
-      this.#stopWatching = watchConnection(pc, () => this.#fail(Error('No direct connection path to the room was found. This network may require relay fallback, which is not available yet')));
-      pc.onicecandidate = event => { if (event.candidate) try { this.#finder?.send('owner', { t: 'ice', c: candidate(event.candidate) }); } catch {} };
-      this.#timer = setTimeout(() => this.#fail(Error('The room did not open a direct connection. Keep the owner’s shared project open. This network may require relay fallback, which is not available yet')), OPEN_TIMEOUT);
+      this.#stopWatching = watchConnection(pc, () => this.#state === 0 ? this.#fallback() : this.close());
+      pc.onicecandidate = event => { if (!event.candidate) return; if (srflx(event.candidate)) this.#srflx = true; try { this.#finder?.send('owner', { t: 'ice', c: candidate(event.candidate) }); } catch {} };
+      this.#timer = setTimeout(() => this.#fallback(), DIRECT_TIMEOUT);
+      this.#deadline = setTimeout(() => this.#fail(Error(this.#why
+        ? `Cannot connect to this room: ${WHY[this.#why]}, and the owner did not answer through the message broker relay. Keep the owner’s shared project open; the owner may need the current extension version`
+        : 'The room did not open a connection. Keep the owner’s shared project open')), OPEN_TIMEOUT);
       await pc.setLocalDescription(await pc.createOffer());
       this.#finder.send('owner', { t: 'offer', sdp: pc.localDescription.sdp });
     }
+    #opened() {
+      if (this.#state !== 0) return;
+      clearTimeout(this.#timer); clearTimeout(this.#deadline); this.#state = 1;
+      if (!this.#why) { this.#finder?.close(); this.#finder = null; }
+      onPath(this.path, this.#why); this.onopen?.();
+    }
+    /** SU-02: the cause comes from this attempt's own candidates; then rung 3 (the broker relay). */
+    #fallback() {
+      if (this.#state !== 0 || this.#why || !this.#finder) return;
+      this.#why = !this.#srflx ? 'udp' : !this.#ownerSrflx ? 'owner-udp' : 'nat';
+      clearTimeout(this.#timer); this.#stopWatching?.(); this.#stopWatching = null;
+      const old = this.#channel; old.onopen = old.onclose = null; try { old.close(); } catch {} try { this.#pc.close(); } catch {} this.#pc = null;
+      onPath('trying-relay', this.#why);
+      const channel = this.#channel = relayChannel(this.#finder, 'owner');
+      this.#send = framed(channel, { onFrame: bytes => this.onmessage?.({ data: bytes.buffer }), onFail: () => this.close(), piece: RELAY_PIECE, limit: RELAY_QUEUE_LIMIT });
+      channel.onclose = () => this.#end();
+      try { this.#finder.send('owner', { t: 'relay', why: this.#why }); } catch (error) { this.#fail(error); }
+    }
     #signal(from, m) {
-      if (from !== 'owner' || !this.#pc || this.#state !== 0) return;
-      if (m.t === 'answer') this.#pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(error => this.#fail(error));
-      else if (m.t === 'ice') this.#pc.addIceCandidate(m.c).catch(() => {});
-      else if (m.t === 'bye') this.#fail(Error('The room refused the connection'));
+      if (from !== 'owner' || this.#state === 3) return;
+      if (this.#why) {
+        if (m.t === 'relay') this.#opened();
+        else if (m.t === 'data' && this.#state === 1) this.#channel.receive(m);
+        else if (m.t === 'bye') { if (this.#state === 0) this.#fail(Error('The room refused the connection')); else this.#end(); }
+        return;
+      }
+      if (!this.#pc || this.#state !== 0) return;
+      if (m.t === 'answer') this.#pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(() => this.#fallback());
+      else if (m.t === 'ice') { if (srflx(m.c)) this.#ownerSrflx = true; this.#pc.addIceCandidate(m.c).catch(() => {}); }
+      else if (m.t === 'bye') this.#fallback(); // the owner gave up on the direct attempt (or is full: then the relay request is refused too)
     }
     #fail(error) { if (this.#state === 0) { this.#state = 3; this.#teardown(); this.onerror?.(error); } else this.close(); }
-    #teardown() { clearTimeout(this.#timer); this.#stopWatching?.(); this.#stopWatching = null; try { this.#channel?.close(); } catch {} try { this.#pc?.close(); } catch {} this.#finder?.close(); this.#finder = null; }
+    #teardown() {
+      clearTimeout(this.#timer); clearTimeout(this.#deadline); this.#stopWatching?.(); this.#stopWatching = null;
+      const finder = this.#finder; this.#finder = null;
+      let closing; try { closing = this.#channel?.close(); } catch {} try { this.#pc?.close(); } catch {}
+      Promise.resolve(closing).then(() => finder?.close()); // a relay channel says 'bye' through the finder first
+    }
     #end() { if (this.#state === 3) return; const was = this.#state; this.#state = 3; this.#teardown(); if (was === 1) this.onclose?.(); }
     send(bytes) { if (this.#state !== 1) throw Error('Not connected'); this.#send(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); }
     close() { if (this.#state === 0) { this.#state = 3; this.#teardown(); return; } this.#end(); }

@@ -9,13 +9,20 @@
 //   A peer addresses the owner as 'owner'; the owner answers the `from` it received. `from` is chosen by the service: untrusted.
 //   open rejects when the service is unreachable, when nobody is sharing that room (role 'peer'), or when the room is taken (role 'owner').
 //   onState(false) reports an outage after open; connections already made do not depend on the service.
+//   send may return a promise that settles once the service accepted the message (the broker relay paces itself on it).
 // Message shapes (checkSignal is the only gate, in both directions):
 //   {t:'offer'|'answer', sdp}  {t:'ice', c:{candidate, sdpMid, sdpMLineIndex}}  {t:'bye'}
-export const MAX_SDP = 16 * 1024, MAX_CANDIDATE = 1024;
+//   SU-01 broker relay, when no direct path opens: {t:'relay', why?} asks for / acknowledges it; {t:'data', n, d} carries numbered
+//   pieces of sealed room frames (base64). `why` is one of RELAY_WHY: a cause code, no project data, passcode or name.
+export const MAX_SDP = 16 * 1024, MAX_CANDIDATE = 1024, MAX_DATA = 44 * 1024;
+export const RELAY_WHY = Object.freeze(['udp', 'owner-udp', 'nat']);
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export function checkSignal(m) {
   if ((m?.t === 'offer' || m?.t === 'answer') && typeof m.sdp === 'string' && m.sdp.length <= MAX_SDP) return { t: m.t, sdp: m.sdp };
   if (m?.t === 'bye') return { t: 'bye' };
+  if (m?.t === 'relay' && (m.why == null || RELAY_WHY.includes(m.why))) return m.why == null ? { t: 'relay' } : { t: 'relay', why: m.why };
+  if (m?.t === 'data' && Number.isSafeInteger(m.n) && m.n > 0 && typeof m.d === 'string' && m.d.length <= MAX_DATA && BASE64.test(m.d)) return { t: 'data', n: m.n, d: m.d };
   const c = m?.t === 'ice' ? m.c : null;
   if (c && typeof c.candidate === 'string' && c.candidate.length <= MAX_CANDIDATE && (c.sdpMid == null || (typeof c.sdpMid === 'string' && c.sdpMid.length <= 32)) &&
     (c.sdpMLineIndex == null || (Number.isInteger(c.sdpMLineIndex) && c.sdpMLineIndex >= 0 && c.sdpMLineIndex < 16)))
@@ -65,7 +72,7 @@ export function bridgeSignaling(call = (...args) => globalThis.__p2pSignal(...ar
     async open({ roomId, role, onSignal, onState = () => {} }) {
       const handle = crypto.randomUUID(); open.set(handle, { onSignal, onState });
       try { await call('open', { handle, roomId, role }); } catch (error) { open.delete(handle); throw Error(String(error?.message ?? error).replace(/^.*?Error: /, '')); }
-      return { send: (to, message) => { call('send', { handle, to, message: checkSignal(message) }).catch(() => {}); }, close: () => { open.delete(handle); call('close', { handle }).catch(() => {}); } };
+      return { send: (to, message) => call('send', { handle, to, message: checkSignal(message) }).catch(() => {}), close: () => { open.delete(handle); call('close', { handle }).catch(() => {}); } };
     },
   };
 }
@@ -111,7 +118,7 @@ function mqtt(url, topic, onPayload, onDown, Socket) {
         if (type === 2) { // CONNACK
           if (body[1] !== 0) { ws.close(); return; }
           ws.send(packet(0x82, [0, 1, ...str(topic), 0]));
-        } else if (type === 9) { clearTimeout(timer); up = true; ping = setInterval(() => { try { ws.send(Uint8Array.of(0xC0, 0)); } catch {} }, 30_000); resolve({ publish: p => ws.send(packet(0x30, [...str(topic), ...p])), close: () => { up = false; clearInterval(ping); try { ws.close(); } catch {} } }); }
+        } else if (type === 9) { clearTimeout(timer); up = true; ping = setInterval(() => { try { ws.send(Uint8Array.of(0xC0, 0)); } catch {} }, 30_000); resolve({ publish: p => ws.send(packet(0x30, [...str(topic), ...p])), buffered: () => ws.bufferedAmount, close: () => { up = false; clearInterval(ping); try { ws.close(); } catch {} } }); }
         else if (type === 3 && body.length >= 2) { const n = (body[0] << 8) | body[1]; onPayload(body.subarray(2 + n)); }
       }
     };
@@ -143,10 +150,12 @@ export function mqttSignaling({ brokers = BROKERS, Socket = globalThis.overleafN
         const iv = crypto.getRandomValues(new Uint8Array(12)), data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, keys[0], enc.encode(JSON.stringify(env))));
         const payload = enc.encode(b64(iv) + b64(data));
         for (const link of links) try { link.publish(payload); } catch {}
+        // Backpressure for the broker relay: settle only when every broker socket has room again (bounded, never unbounded buffering).
+        for (let t = 0; t < 600 && [...links].some(l => l.buffered?.() > 512 * 1024); t++) await new Promise(r => setTimeout(r, 25));
       };
       const down = link => { links.delete(link); if (!links.size && !closed) onState(false); };
       await Promise.all(brokers.map(async url => { let link; try { link = await mqtt(url, topic, incoming, () => down(link), Socket); links.add(link); } catch {} }));
-      if (!links.size) throw Error('The room finder is unreachable');
+      if (!links.size) throw Error('The room finder is unreachable: none of the public message brokers answered from this network. Check the internet connection, or a firewall that blocks secure WebSockets');
       const wait = ms => new Promise(r => setTimeout(r, ms));
       if (role === 'owner') {
         await wait(LISTEN);
@@ -158,7 +167,7 @@ export function mqttSignaling({ brokers = BROKERS, Socket = globalThis.overleafN
         if (!owner) { for (const l of links) l.close(); throw Error('Nobody is sharing this room right now (or the passcode is not this room’s)'); } // a wrong passcode cannot decrypt the beacons
       }
       return {
-        send(to, message) { if (closed) return; publish({ from: id, to: to === 'owner' ? owner : to, m: checkSignal(message) }).catch(() => {}); },
+        send(to, message) { if (closed) return; return publish({ from: id, to: to === 'owner' ? owner : to, m: checkSignal(message) }).catch(() => {}); },
         close() { if (closed) return; closed = true; clearInterval(beacon); for (const l of links) l.close(); },
         /** After a passcode rotation: encrypt with the new one, still read the older ones. */
         async rekey(list) { if (list?.length) keys = await Promise.all(list.slice(0, 9).map(code => finderKey(roomId, code))); },

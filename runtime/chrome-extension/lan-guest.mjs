@@ -166,8 +166,8 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     const socket = new (t.p2p ? P2PSocketImpl ?? p2pSocket() : WebSocketImpl)(t.url); socket.binaryType = 'arraybuffer';
     await new Promise((resolve, reject) => { // a dropped SYN (firewall, isolated Wi-Fi) never fires onerror: bound the wait
       const unreachable = error => { clearTimeout(clock); socket.close(); reject(Error(error?.message ? `${error.message}.` : t.p2p
-        ? 'Cannot connect to this internet room. Keep the owner’s shared project open. This network may block direct peer connections; relay fallback is not available yet.'
-        : 'Cannot reach the owner at this link. Check that both computers are on the same network and that the owner allowed incoming connections.')); };
+        ? 'Cannot connect to this internet room. Keep the owner’s shared project open.'
+        : 'Cannot reach the owner at this link. It is a same-network link: both computers must be on the same network and the owner must allow incoming connections. Guest, hotel and some office networks isolate devices; then ask the owner for an internet link.')); };
       // Internet discovery finishes before the transport's own connection timer starts.
       const clock = setTimeout(unreachable, t.p2p ? CONNECT + FIND + OPEN_TIMEOUT + 1000 : TIMEOUT); socket.onopen = () => { clearTimeout(clock); resolve(); }; socket.onerror = unreachable;
     });
