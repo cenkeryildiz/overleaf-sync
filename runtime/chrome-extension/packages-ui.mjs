@@ -3,7 +3,7 @@
 // packages" button on a failed compile. Every download is a click here; nothing installs on open, import or join.
 import { settingRow } from './this-computer.mjs';
 import * as store from './packages/store.mjs';
-import { fromSources, fromLog } from './packages/detect.mjs';
+import { fromSources, fromLog, hintText } from './packages/detect.mjs';
 
 const node = (tag, props = {}, ...children) => { const element = document.createElement(tag); for (const [k, v] of Object.entries(props)) k.startsWith('data-') ? element.setAttribute(k, v) : (element[k] = v); element.append(...children.filter(c => c !== null && c !== undefined)); return element; };
 const button = (label, onclick, primary = false) => node('button', { type: 'button', className: `btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-sm`, textContent: label, onclick });
@@ -65,9 +65,9 @@ export async function packageRows(context) {
 export async function compileHint(log) {
   document.getElementById('olx-package-hint')?.remove();
   const files = log ? fromLog(log) : []; if (!files.length) return;
-  const rows = await store.resolve(files), useful = rows.filter(r => r.state === 'missing'); // only what can be installed: an unknown file (often the project's own) is a source error if (!useful.length) return;
+  const rows = await store.resolve(files), text = hintText(rows); if (!text) return; // only what can be installed: an unknown file (often the project's own) is a source error
   const status = document.querySelector('#local-status'); if (!status) return;
-  status.after(node('button', { type: 'button', id: 'olx-package-hint', className: 'btn btn-primary btn-sm', textContent: 'Install missing packages', title: useful.map(r => r.file).join(', '),
+  status.after(node('button', { type: 'button', id: 'olx-package-hint', className: 'btn btn-primary btn-sm', textContent: text, title: `${files.join(', ')} not found; opens Settings › Packages, where nothing installs until you confirm`,
     onclick: async () => {
       const settings = [...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent).trim() === 'Settings'); settings?.click();
       for (let i = 0; i < 40 && !document.getElementById('ide-settings-tabs-tab-packages'); i++) await new Promise(r => setTimeout(r, 50));

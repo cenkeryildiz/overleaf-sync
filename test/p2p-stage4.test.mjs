@@ -132,6 +132,21 @@ test('coordinator crash: the next member takes over and every acknowledged and p
   await cy.leave(); await bo.leave();
 });
 
+// SU-10 / S4-08: an internet room compiles on each peer's own computer; the coordinator never brokers a compile between peers.
+test('internet room: a copy-grant peer cannot register as a compile worker and a compile request is denied; no job leaves any peer', async () => {
+  const hub = memorySignaling(), A = computer(hub), B = computer(hub), C = computer(hub);
+  const owner = await createInternetRoom({ source: project('start\n'), username: 'Ada', ...A });
+  const bo = await member(owner.link, owner.passcode, 'Bo', B), cy = await member(owner.link, owner.passcode, 'Cy', C);
+  await until(() => owner.members.length === 3, 'members added');
+  await owner.setRole(owner.members.find(m => m.name === 'Bo').key, 'copy'); await until(() => bo.session.grant === 'copy', 'Bo holds the copy grant');
+  const group = owner.session.group;
+  await bo.session.session.send({ t: 'work', k: 'ready', engines: ['pdflatex'] });
+  await cy.session.session.send({ t: 'compile', k: 'req', req: 'a'.repeat(24), main: 'main.tex', compiler: 'pdflatex', digest: '0'.repeat(64) });
+  await tick(); await tick(); await until(async () => (await owner.session.participants()).length === 2, 'both peers still connected');
+  assert.deepEqual(group.workers, [], 'Bo is not a worker'); assert.equal(group.queued, 0);
+  await cy.leave(); await bo.leave();
+});
+
 test('removing a member rotates the passcode; the removed identity cannot rejoin even with the new passcode', async () => {
   const hub = memorySignaling(), A = computer(hub), B = computer(hub);
   const ended = [], owner = await createInternetRoom({ source: project('x'), username: 'Ada', ...A });

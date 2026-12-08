@@ -77,7 +77,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', w
  * `checkJoin` admits members by signed identity (lan-room.mjs); `onMember(peer, m, name)` receives membership documents;
  * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill): 'all', 'own' (only the sender's entries) or false.
  */
-export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, secrets,
+export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, compile = true, secrets,
   client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false }) {
   const OWNER_CID = client.cid, NAME = client.name;
   const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set(), asked = new Map(); // asked: snapshot requests per connection
@@ -161,7 +161,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
   const deny = (peer, m) => room.sendTo(peer, { t: 'denied', request: m.t, ref: m.ref ?? null });
   const onMessage = (peer, m, name) => {
     if (grants.onMessage(room, peer, m, name)) return; // copy/export/download: owner-signed tickets (lan-grants.mjs); the room already refused non-grantees
-    if (m.t === 'work' || m.t === 'compile') return group.onMessage(peer, name, m);
+    if (m.t === 'work' || m.t === 'compile') return compile ? group.onMessage(peer, name, m) : deny(peer, m); // internet rooms (compile: false) compile on each peer's own computer; no job is ever relayed
     if (m.t === 'member') return onMember(peer, m, name);
     const action = ACTION[m.t];
     if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
@@ -201,7 +201,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     send: (peer, bytes) => helper.send({ op: 'send', peer, data: b64(bytes) }),
     admit: peer => helper.call('admit', { peer }).catch(() => {}),
     drop: peer => helper.call('drop', { peer }).catch(() => {}),
-    onJoin: peer => { grants.onJoin(room, peer); group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); presence(); },
+    onJoin: peer => { grants.onJoin(room, peer); if (compile) group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); presence(); },
     onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin,
   }, secrets);
   for (const path of Object.keys(seed)) { sync(path); counters.set(path, Math.max(0, ...(seed[path].log ?? []).filter(e => e.id.startsWith(OWNER_CID + '.')).map(e => Number(e.id.split('.')[1])))); }

@@ -39,7 +39,7 @@ export function ownerGroup({ room, current, now = Date.now, onChange = () => {},
   let serial = 0, turn = 0, stopped = false, kicked = false;
   const send = (peer, m) => room.sendTo(peer, m).catch(() => {});
   const engines = () => [...new Set([...workers.values()].flatMap(w => w.engines))];
-  const changed = () => { const info = { workers: workers.size, engines: engines() }; onChange(info); room.broadcast({ t: 'pool', ...info }).catch(() => {}); };
+  const changed = () => { const info = { workers: workers.size, engines: engines(), busy: [...workers.values()].filter(w => w.job).map(w => w.name) }; onChange(info); room.broadcast({ t: 'pool', ...info }).catch(() => {}); };
   const reply = (job, m) => job.requester === LOCAL ? job.local(m) : send(job.requester, { t: 'compiled', req: job.req, ...m });
   const kick = () => { if (!kicked) { kicked = true; queueMicrotask(() => { kicked = false; dispatch(); }); } };
   const end = (job, m) => { // terminal: the job leaves every table, so a late or repeated result finds nothing to complete
@@ -47,12 +47,12 @@ export function ownerGroup({ room, current, now = Date.now, onChange = () => {},
     const w = workers.get(job.worker); if (w?.job === job.id) w.job = null;
     const at = queue.indexOf(job.id); if (at >= 0) queue.splice(at, 1);
     if (m) reply(job, m);
-    kick();
+    changed(); kick();
   };
   const cancel = (job, m) => { if (job.state === 'leased') send(job.worker, { t: 'work', k: 'stop', job: job.id }); end(job, m); };
   /** The worker was lost, opted out or lost its grant: the job goes back to the front of the queue once, then fails visibly. */
   const release = (job, reason) => {
-    const w = workers.get(job.worker); if (w?.job === job.id) w.job = null;
+    const w = workers.get(job.worker); if (w?.job === job.id) { w.job = null; changed(); }
     if (job.attempts >= ATTEMPTS) return end(job, { k: 'failed', reason: `Shared compilation failed: ${reason}. Your files and previous PDF are retained.` });
     Object.assign(job, { state: 'queued', worker: null }); queue.unshift(job.id);
     reply(job, { k: 'queued', retry: true, reason }); kick();
@@ -71,7 +71,7 @@ export function ownerGroup({ room, current, now = Date.now, onChange = () => {},
       if (!idle) continue;
       queue.splice(i--, 1);
       Object.assign(job, { state: 'leased', worker: idle.peer, lease: ++serial, until: now() + LEASE, started: now() }); job.attempts++;
-      Object.assign(idle, { job: job.id, turn: ++turn });
+      Object.assign(idle, { job: job.id, turn: ++turn }); changed();
       reply(job, { k: 'started', by: idle.name });
       const lease = job.lease;
       room.sendTo(idle.peer, { t: 'work', k: 'job', job: job.id, lease, digest: job.digest, main: job.main, compiler: job.compiler })
@@ -182,12 +182,15 @@ export function ownerGroup({ room, current, now = Date.now, onChange = () => {},
   };
 }
 
+/** "Who is compiling" for the existing status text: the helping computers that are running a job right now. */
+export const compilingNow = busy => busy?.length ? ` Compiling now: ${busy.join(', ')}.` : '';
+
 /**
  * Participant side. send(m): the sealed session's send. tex: texHost() (or a test double) for this computer's chosen TeX.
  * onChange(state) after every change of {workers, engines, helping, status, done}. handle(m) takes the owner's messages.
  */
 export function participantGroup({ send, tex, onChange = () => {}, now = Date.now }) {
-  const pending = new Map(), state = { workers: 0, engines: [], helping: false, status: 'Off', done: 0 };
+  const pending = new Map(), state = { workers: 0, engines: [], busy: [], helping: false, status: 'Off', done: 0 };
   let active = null, beat = null;
   const update = changes => { Object.assign(state, changes); onChange({ ...state }); };
   const stopActive = () => { clearInterval(beat); beat = null; if (active) { active.receiver.abort(); active.cancelled = true; tex?.cancel().catch(() => {}); } active = null; };
@@ -248,7 +251,7 @@ export function participantGroup({ send, tex, onChange = () => {}, now = Date.no
   return {
     get state() { return { ...state }; },
     async handle(m) {
-      if (m.t === 'pool') return update({ workers: Number.isSafeInteger(m.workers) ? m.workers : 0, engines: Array.isArray(m.engines) ? ENGINES.filter(e => m.engines.includes(e)) : [] });
+      if (m.t === 'pool') return update({ workers: Number.isSafeInteger(m.workers) ? m.workers : 0, engines: Array.isArray(m.engines) ? ENGINES.filter(e => m.engines.includes(e)) : [], busy: Array.isArray(m.busy) ? m.busy.slice(0, 16).map(n => String(n).slice(0, 32)) : [] });
       if (m.t === 'compiled') return compiled(m);
       if (m.t === 'work') return work(m);
       if (m.t === 'denied' && m.request === 'work') { stopActive(); return update({ helping: false, status: 'The owner must allow “Can keep a copy” before this computer can compile for the group' }); }
@@ -281,7 +284,7 @@ export function participantGroup({ send, tex, onChange = () => {}, now = Date.no
       }
     },
     /** The connection was lost: in-flight requests fail visibly and contribution stops until the participant opts in again. */
-    lost() { for (const [req, p] of pending) { pending.delete(req); p.reject(Error('The connection to the owner was lost; your previous PDF is retained')); } stopActive(); update({ helping: false, workers: 0, engines: [], status: 'Off' }); },
+    lost() { for (const [req, p] of pending) { pending.delete(req); p.reject(Error('The connection to the owner was lost; your previous PDF is retained')); } stopActive(); update({ helping: false, workers: 0, engines: [], busy: [], status: 'Off' }); },
   };
 }
 

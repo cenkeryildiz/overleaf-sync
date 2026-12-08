@@ -116,7 +116,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby }) {
     }
   })().catch(() => {});
   host = await startHost({
-    helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember,
+    compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember,
     // Catch-up window: copy members may fill anyone's entries, other members only their own. shortcut: copy members are trusted; signed entries would remove that trust
     fillable: (peer) => { const role = Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role; return role === 'copy' ? 'all' : role === 'online' ? 'own' : false; },
     // A successor's editor is still a participant; its local connection delivers these events once.

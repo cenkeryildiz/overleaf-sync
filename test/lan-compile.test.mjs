@@ -3,7 +3,7 @@
 // room. The room's grant check is lan-room.mjs's own (tested in lan-room.test.mjs); here every peer is already authorized.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ownerGroup, participantGroup, texHost, identity, LEASE, ATTEMPTS } from '../runtime/chrome-extension/lan-compile.mjs';
+import { ownerGroup, participantGroup, texHost, identity, compilingNow, LEASE, ATTEMPTS } from '../runtime/chrome-extension/lan-compile.mjs';
 
 const enc = text => new TextEncoder().encode(text), everyone = [];
 test.afterEach(() => { for (const group of everyone.splice(0)) group.lost(); }); // stops heartbeat timers of abandoned workers
@@ -43,7 +43,7 @@ test('no helping computer: shared compilation reports unavailable and never queu
 test('a requester gets the PDF compiled by the one opted-in participant; the identity is the exact input', async () => {
   const h = harness(), texA = fakeTex(), a = h.join('a', 'Ana', texA), b = h.join('b', 'Bea'), c = h.join('c', 'Cem');
   await a.help(true); await settle();
-  assert.deepEqual(h.info.at(-1), { workers: 1, engines: ['pdflatex'] }); assert.equal(b.state.workers, 1); assert.equal(c.state.workers, 1);
+  assert.deepEqual(h.info.at(-1), { workers: 1, engines: ['pdflatex'], busy: [] }); assert.equal(b.state.workers, 1); assert.equal(c.state.workers, 1);
   const statuses = [], pending = b.request({ main: 'main.tex', compiler: 'pdflatex', files: h.files }, s => statuses.push(s));
   await until(() => texA.runs.length === 1, 'job reaches the contributor');
   assert.deepEqual(texA.runs[0].files.map(f => f.path).sort(), ['fig/a.bin', 'main.tex']);
@@ -198,4 +198,22 @@ test('texHost stages exact chunks and reassembles streamed PDF and SyncTeX parts
   assert.deepEqual(chunks.map(m => m.offset), [0, 270000, 540000]); assert.ok(chunks.every(m => m.data.length <= 360000));
   assert.equal(posted.filter(m => m.op === 'begin').length, 2, 'a just-finished compile is waited for, not reported');
   hold = true; const asked = host.status(); listeners.gone(); assert.equal(errorReads, 1); await assert.rejects(asked, error => /not installed/.test(error.message) && error.lost === true); // the helper went away mid-call
+});
+
+// SU-10: two devices share the load evenly and everyone can see who is compiling right now.
+test('two helping devices split ten sequential compiles five and five, and the pool names who is compiling', async () => {
+  const h = harness(), ta = fakeTex(), tc = fakeTex(), a = h.join('a', 'Ana', ta), c = h.join('c', 'Cem', tc), b = h.join('b', 'Bea');
+  await a.help(true); await c.help(true); await settle();
+  const count = { Ana: 0, Cem: 0 };
+  for (let i = 0; i < 10; i++) {
+    const beforeA = ta.runs.length, before = beforeA + tc.runs.length, p = request(b, h.files);
+    await until(() => ta.runs.length + tc.runs.length === before + 1, 'next job');
+    const busyNow = h.info.at(-1).busy; assert.equal(busyNow.length, 1, 'exactly one device is compiling');
+    assert.equal(compilingNow(b.state.busy), compilingNow(busyNow), 'a requester sees the same list'); assert.match(compilingNow(busyNow), /^ Compiling now: (Ana|Cem)\.$/);
+    (ta.runs.length > beforeA ? ta : tc).runs.at(-1).ok();
+    count[(await p).stats.by]++;
+    await until(() => h.info.at(-1).busy.length === 0, 'status clears when the job ends');
+  }
+  assert.deepEqual(count, { Ana: 5, Cem: 5 });
+  assert.equal(compilingNow([]), '');
 });

@@ -4,7 +4,7 @@
 // compile route the workspace asks first (globalThis.overleafGroupCompile); it answers undefined whenever the bundled
 // in-browser compiler should run instead. The dialog is rebuilt on every open, so state lives here, not in the rows.
 import { settingRow } from './this-computer.mjs';
-import { participantGroup, texHost, bytesOf } from './lan-compile.mjs';
+import { participantGroup, texHost, bytesOf, compilingNow } from './lan-compile.mjs';
 
 let ui = null, texStatus = null; // set by mount(); computerRows() and chosenTex() read them
 
@@ -70,7 +70,7 @@ export function mount({ lan, joined, events }) {
     const usable = !!lan() && p.workers > 0;
     group.checked = view.wanted && usable; group.disabled = !usable;
     g.describe(!lan() ? 'Shared compilation: available only while sharing on this network.' : usable
-      ? `Shared compilation: available, ${p.workers} computer${p.workers === 1 ? '' : 's'} helping (${p.engines.join(', ')}). Off: this browser compiles.`
+      ? `Shared compilation: available, ${p.workers} computer${p.workers === 1 ? '' : 's'} helping (${p.engines.join(', ')}).${compilingNow(p.busy)} Off: this browser compiles.`
       : 'Shared compilation: unavailable, no computer is helping. This browser keeps compiling your PDFs.');
   }
   const toggle = onChange => { const box = Object.assign(document.createElement('input'), { type: 'checkbox', className: 'form-check-input' }); box.setAttribute('role', 'switch'); box.addEventListener('change', () => onChange(box.checked, box)); return box; };

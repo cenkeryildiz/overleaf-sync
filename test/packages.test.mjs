@@ -8,7 +8,7 @@ import { rsaKeys, verifyDetached, dearmor } from '../runtime/packages/openpgp.mj
 import { parseTlpdb, closure, unsupported, fileIndex, fontMaps } from '../runtime/packages/tlpdb.mjs';
 import { readTar } from '../runtime/packages/tar.mjs';
 import { lsR, MIRRORS } from '../runtime/packages/store.mjs';
-import { fromSources, fromLog } from '../runtime/packages/detect.mjs';
+import { fromSources, fromLog, hintText } from '../runtime/packages/detect.mjs';
 
 const fixture = name => readFileSync(new URL('fixtures/packages/' + name, import.meta.url), 'utf8');
 const key = readFileSync(new URL('../runtime/packages/texlive.asc', import.meta.url), 'utf8');
@@ -90,4 +90,15 @@ test('every mirror the store may contact is named in the manifest, and nothing e
   assert.deepEqual(JSON.parse(sw.match(/const MIRROR_ORIGINS = new Set\((\[[^\]]*\])\)/)[1]), origins, 'the service worker passes exactly these origins through');
   const page = readFileSync(new URL('../runtime/browser-recovery/native-workspace.mjs', import.meta.url), 'utf8');
   assert.deepEqual(JSON.parse(page.match(/const MIRROR_ORIGINS = new Set\((\[[^\]]*\])\)/)[1]), origins, 'the workspace fetch passes exactly these origins through');
+});
+
+// SU-10: a failed compile (solo or in an internet room) names the missing package on the one existing offer button.
+test('the compile-error offer names the packages to install, or the files to look up before the list is downloaded; source errors offer nothing', () => {
+  const missing = (file, pkg) => ({ file, state: 'missing', package: pkg, install: [pkg], bytes: 1, license: 'lppl' });
+  assert.equal(hintText([missing('tabu.sty', 'tabu'), missing('tabu.sty', 'tabu'), missing('a.sty', 'apkg')]), 'Install missing packages: tabu, apkg');
+  assert.equal(hintText(['a', 'b', 'c', 'd', 'e'].map(n => missing(n + '.sty', n))), 'Install missing packages: a, b, c and 2 more');
+  const noList = file => ({ file, state: 'unknown', reason: 'Refresh the package list to look it up' });
+  assert.equal(hintText([noList('tabu.sty'), noList('chapter1.tex')]), 'Find the package for tabu.sty', 'a missing project file is not a package');
+  assert.equal(hintText([{ file: 'mine.sty', state: 'unknown', reason: 'not found in TeX Live; it may be defined by a macro or come from the project' }, { file: 'x.sty', state: 'bundled' }]), null);
+  assert.equal(hintText([]), null);
 });

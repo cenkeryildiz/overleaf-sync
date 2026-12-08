@@ -24,3 +24,11 @@ export function fromLog(log) {
   for (const m of text.matchAll(/Metric \(TFM\) file not found|Font \\[^=]+=([A-Za-z0-9_-]{1,60})(?: at [^ ]+)? not loadable: Metric \(TFM\) file not found/g)) if (m[1]) out.add(m[1] + '.tfm');
   return [...out].filter(name => /^[A-Za-z0-9._@-]+$/.test(name));
 }
+
+/** The compile-error offer for resolved rows (store.resolve): names the packages to install, or the files to look up while the list is not downloaded yet; null when nothing can be offered. */
+export function hintText(rows) {
+  const names = [...new Set(rows.filter(r => r.state === 'missing').map(r => r.package))];
+  if (names.length) return `Install missing packages: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
+  const files = rows.filter(r => r.state === 'unknown' && r.reason?.startsWith('Refresh') && /\.(?:sty|cls|bst|tfm)$/.test(r.file)).map(r => r.file);
+  return files.length ? `Find the package for ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}` : null;
+}
