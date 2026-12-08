@@ -13,6 +13,13 @@ const ROOM = /^[A-Za-z0-9_-]{22}$/, IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\
 const ACTIONS = Object.freeze({ update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', file: 'view', want: 'view', copy: 'copy', export: 'copy', download: 'copy', leave: 'view', member: 'view', // member: stage 4 signed membership documents (p2p-membership.mjs), verified by the receiver
   work: 'copy', compile: 'view' }); // stage 3: helping compile writes temporary files on that computer, so it needs the copy grant
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+// SU-07 hostile peers, enforced here for every transport (LAN helper, WebRTC, broker relay): a connection that has not joined within
+// HANDSHAKE ms is dropped (slow-loris; the LAN helper has its own 10 s bound, the WebRTC and relay paths had none once open); at most
+// MAX_UNJOINED connections may be mid-handshake and MAX_PEERS connected at all (= p2p-membership MAX_MEMBERS). Per connection, more than
+// FLOOD.messages frames or FLOOD.bytes in one FLOOD.window, or FLOOD.queued bytes received but not yet processed, drops it.
+// Legitimate peak (a 1000-file replica join, a 64 MB upload in base64 chunks, a 64 MB pull in 64 KB parts) stays well inside.
+export const HANDSHAKE = 15_000, MAX_UNJOINED = 16, MAX_PEERS = 64;
+export const FLOOD = Object.freeze({ window: 10_000, messages: 4000, bytes: 256 * 1024 * 1024, queued: 128 * 1024 * 1024 });
 
 const random = length => globalThis.crypto.getRandomValues(new Uint8Array(length));
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -107,13 +114,20 @@ export class OwnerRoom {
   get retired() { return [...this.#retired]; }
   get participants() { return [...this.#peers].filter(([, p]) => p.state === 'joined').map(([peer, p]) => ({ peer, name: p.name, grant: p.grant, id: p.id ?? null })); }
   connected(peer) {
-    if (this.#stopped || this.#peers.has(peer)) { this.transport.drop(peer); return; }
-    this.#peers.set(peer, { state: 'hello', queue: serial() });
+    const unjoined = [...this.#peers.values()].filter(p => p.state !== 'joined').length;
+    if (this.#stopped || this.#peers.has(peer) || unjoined >= MAX_UNJOINED || this.#peers.size >= MAX_PEERS) { this.transport.drop(peer); return; }
+    const entry = { state: 'hello', queue: serial(), since: Date.now(), count: 0, bytes: 0, queued: 0 };
+    entry.deadline = setTimeout(() => { if (this.#peers.get(peer) === entry && entry.state !== 'joined') this.#remove(peer, true); }, HANDSHAKE);
+    entry.deadline.unref?.();
+    this.#peers.set(peer, entry);
   }
   receive(peer, bytes) {
     const entry = this.#peers.get(peer);
     if (!entry) return Promise.resolve();
-    return entry.queue(() => this.#peers.get(peer) === entry && this.#handle(peer, entry, bytes)).catch(() => this.#remove(peer, true));
+    const now = Date.now(); if (now - entry.since >= FLOOD.window) Object.assign(entry, { since: now, count: 0, bytes: 0 });
+    entry.queued += bytes.length;
+    if (++entry.count > FLOOD.messages || (entry.bytes += bytes.length) > FLOOD.bytes || entry.queued > FLOOD.queued) { this.#remove(peer, true); return Promise.resolve(); }
+    return entry.queue(() => { entry.queued -= bytes.length; return this.#peers.get(peer) === entry && this.#handle(peer, entry, bytes); }).catch(() => this.#remove(peer, true));
   }
   disconnected(peer) { this.#remove(peer, false); }
   authorize(peer, action) {
@@ -157,7 +171,7 @@ export class OwnerRoom {
   #remove(peer, drop) {
     const entry = this.#peers.get(peer);
     if (!entry) return;
-    this.#peers.delete(peer);
+    this.#peers.delete(peer); clearTimeout(entry.deadline);
     if (drop) this.transport.drop(peer);
     if (entry.state === 'joined') this.onLeave(peer, entry.name);
   }
@@ -189,7 +203,7 @@ export class OwnerRoom {
       if (held && valid) this.#remove(held.peer, true); // the same participant on a new connection: the old one is stale
       else if (held) { await this.#send(peer, entry, { t: 'refused', reason: 'That name is already in use in this session' }); throw Error('Name in use'); }
       const resume = base64url(random(16)), grant = verdict?.grant ?? (valid ? this.#resume.get(name).grant : 'online'); this.#resume.set(name, { token: resume, grant });
-      Object.assign(entry, { state: 'joined', name, grant, id: verdict?.grant ? message.id : null });
+      Object.assign(entry, { state: 'joined', name, grant, id: verdict?.grant ? message.id : null }); clearTimeout(entry.deadline);
       this.transport.admit(peer);
       await this.#send(peer, entry, { t: 'welcome', protocol: PROTOCOL, grant: entry.grant, participants: this.participants.map(p => p.name), resume });
       this.onJoin(peer, name);
@@ -213,7 +227,7 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
   if (!ROOM.test(String(roomId))) throw Error('This is not a valid join link');
   if (!code) throw Error('Enter the passcode exactly as shown by the owner');
   if (!name) throw Error('Choose a name of 1 to 32 visible characters');
-  let state = 'connecting', grant = null, channel = null, pair = null, own = null, settle;
+  let state = 'connecting', grant = null, channel = null, pair = null, own = null, settle, queued = 0;
   const joined = new Promise((resolve, reject) => { settle = { resolve, reject }; });
   joined.catch(() => {});
   const queue = serial();
@@ -254,7 +268,10 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
     get state() { return state; },
     /** Mirrors the owner's grant for the UI only; the owner enforces every request. */
     can(action) { return state === 'joined' && (action === 'view' || action === 'edit' || (action === 'copy' && grant === 'copy')); },
-    receive: bytes => queue(() => handle(bytes)).catch(() => end('The connection to the owner failed', Error('Room unavailable or passcode incorrect'))),
+    receive: bytes => { // a hostile owner flooding faster than this side can open frames is cut off at FLOOD.queued, not buffered without end
+      if ((queued += bytes.length) > FLOOD.queued) { end('The connection to the owner failed', Error('Room unavailable or passcode incorrect')); return Promise.resolve(); }
+      return queue(() => { queued -= bytes.length; return handle(bytes); }).catch(() => end('The connection to the owner failed', Error('Room unavailable or passcode incorrect')));
+    },
     closed: () => queue(() => end('The owner is unreachable; editing is locked until you rejoin', Error('Room unavailable or passcode incorrect'))).catch(() => {}),
     async send(message) {
       if (state !== 'joined' || !Object.hasOwn(ACTIONS, message?.t)) throw Error('Not connected');

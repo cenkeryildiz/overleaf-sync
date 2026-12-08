@@ -14,6 +14,17 @@
 //   {t:'offer'|'answer', sdp}  {t:'ice', c:{candidate, sdpMid, sdpMLineIndex}}  {t:'bye'}
 //   SU-01 broker relay, when no direct path opens: {t:'relay', why?} asks for / acknowledges it; {t:'data', n, d} carries numbered
 //   pieces of sealed room frames (base64). `why` is one of RELAY_WHY: a cause code, no project data, passcode or name.
+//
+// SU-07 what the finder can learn (metadata, not content). A signaling service that can read these messages (the in-process hub;
+// on the brokers, only someone holding the passcode, since envelopes are sealed with a passcode-derived key) sees, per connection:
+// ICE ufrag/pwd and the DTLS certificate fingerprint in the SDP; ICE candidates, i.e. the public IP and port each side's STUN
+// reflexive candidate reveals (host candidates are Chrome's mDNS `.local` names, not private addresses; there are no TURN
+// candidates); that a data channel is negotiated; endpoint ids, how many peers join a room, when, how often and how many bytes
+// they relay. The brokers themselves see only the SHA-256 topic of the room ID, ciphertext sizes, timing and the client IPs of
+// their WebSocket connections. Because the finder carries the SDP, a hostile finder can swap fingerprints and sit in the middle of
+// the WebRTC DTLS layer, or drop/forge 'data' relay pieces: it then holds only lan-room.mjs frames sealed end to end with keys
+// derived from the passcode and a fresh ECDH exchange, so it can stall or cut a session (a forged piece fails AES-GCM and drops
+// the peer) but cannot read, alter or replay it.
 export const MAX_SDP = 16 * 1024, MAX_CANDIDATE = 1024, MAX_DATA = 44 * 1024;
 export const RELAY_WHY = Object.freeze(['udp', 'owner-udp', 'nat']);
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;

@@ -80,7 +80,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', w
 export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, secrets,
   client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false }) {
   const OWNER_CID = client.cid, NAME = client.name;
-  const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set();
+  const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set(), asked = new Map(); // asked: snapshot requests per connection
   let room, grants, group, stopped = false, fsTail = Promise.resolve(), fsSeq = 0, moving = null;
   const initial = source.tree();
   const tree = new ProjectTree({ files: initial.files.map(file => ({ path: file.path, size: file.bytes.length })), folders: initial.folders ?? [], main: initial.main });
@@ -166,12 +166,14 @@ export async function startHost({ helper, source, permission = () => true, onRem
     const action = ACTION[m.t];
     if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
     if (m.t === 'cursor') {
-      if (typeof m.path !== 'string' || !Number.isSafeInteger(m.row) || !Number.isSafeInteger(m.column) || m.row < 0 || m.column < 0) throw Error('Malformed cursor');
+      if (typeof m.path !== 'string' || m.path.length > 1024 || !Number.isSafeInteger(m.row) || !Number.isSafeInteger(m.column) || m.row < 0 || m.column < 0) throw Error('Malformed cursor');
       const cursor = { name, path: m.path, row: m.row, column: m.column };
       onCursor(cursor); return room.broadcast({ t: 'cursor', ...cursor }, peer);
     }
     if (m.t === 'snapshot') {
       if (m.req !== true) throw Error('Unknown snapshot request');
+      if ((asked.get(peer) ?? 0) >= 3) throw Error('Repeated snapshot request'); // a join asks once; each request hashes the whole project
+      asked.set(peer, (asked.get(peer) ?? 0) + 1);
       return queue(async () => { // the tree, its change number and the bytes are taken together; later changes follow in order
         const { docs, folders, ...project } = source.tree();
         await room.sendTo(peer, { t: 'tree', docs, folders: tree.folders, seq: fsSeq });
@@ -197,7 +199,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     send: (peer, bytes) => helper.send({ op: 'send', peer, data: b64(bytes) }),
     admit: peer => helper.call('admit', { peer }).catch(() => {}),
     drop: peer => helper.call('drop', { peer }).catch(() => {}),
-    onJoin: peer => { grants.onJoin(room, peer); group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); group.leave(peer, 'gone'); presence(); },
+    onJoin: peer => { grants.onJoin(room, peer); group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); presence(); },
     onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin,
   }, secrets);
   for (const path of Object.keys(seed)) { sync(path); counters.set(path, Math.max(0, ...(seed[path].log ?? []).filter(e => e.id.startsWith(OWNER_CID + '.')).map(e => Number(e.id.split('.')[1])))); }

@@ -127,15 +127,18 @@ export async function offerSnapshot(room, peer, project) {
   }
   const manifest = { t: 'chunks', xfer: randomId(), main: project.main ?? null, total: entries.reduce((n, e) => n + e.size, 0), files: entries };
   checkParts(manifest);
-  (offers.get(room) ?? offers.set(room, new Map()).get(room)).set(peer, { xfer: manifest.xfer, index });
+  // budget: parts this offer may still send. A receiver asks for each missing part once; twice the set (plus a window) leaves room for
+  // honest retries, while a peer re-requesting the same valid parts in a loop is cut off instead of costing unbounded uploads (SU-07).
+  (offers.get(room) ?? offers.set(room, new Map()).get(room)).set(peer, { xfer: manifest.xfer, index, budget: 2 * index.size + WINDOW });
   await room.sendTo(peer, manifest);
   return manifest;
 }
-/** Owner: answers {t:'want', xfer, h:[hash...]} (at most WINDOW); an empty list ends the offer. Throws on anything else. */
+/** Owner: answers {t:'want', xfer, h:[hash...]} (at most WINDOW); an empty list ends the offer. Throws on anything else or past the budget. */
 export function servePart(room, peer, m) {
   const offer = offers.get(room)?.get(peer);
   if (!offer || m.xfer !== offer.xfer || !Array.isArray(m.h) || m.h.length > WINDOW || !m.h.every(h => offer.index.has(h))) throw Error('Unexpected snapshot request');
   if (!m.h.length) { offers.get(room).delete(peer); return; }
+  if ((offer.budget -= m.h.length) < 0) { offers.get(room).delete(peer); throw Error('Snapshot parts requested too often'); }
   for (const h of m.h) room.sendTo(peer, { t: 'part', xfer: offer.xfer, h, data: encode(offer.index.get(h)) }).catch(() => {});
 }
 export const dropOffer = (room, peer) => offers.get(room)?.delete(peer);
