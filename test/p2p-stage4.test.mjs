@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Membership } from '../runtime/chrome-extension/p2p-membership.mjs';
 import { newIdentity, identityStore } from '../runtime/chrome-extension/p2p-identity.mjs';
 import { planMerge, keepName } from '../runtime/chrome-extension/p2p-reconcile.mjs';
-import { createInternetRoom, joinInternetRoom, reopenInternetRoom, STEP } from '../runtime/chrome-extension/p2p-room.mjs';
+import { createInternetRoom, joinInternetRoom, reopenInternetRoom, STEP, LOSS } from '../runtime/chrome-extension/p2p-room.mjs';
 import { memorySignaling } from '../runtime/chrome-extension/p2p-signal.mjs';
 import { apply, transformX } from '../runtime/chrome-extension/lan-ot.mjs';
 import { RTC } from './p2p-fake-rtc.mjs';
@@ -81,7 +81,11 @@ class Editor {
   #pump() {
     if (this.inflight || !this.pending.length) return;
     this.inflight = this.pending.shift();
-    this.room.edit(this.path, { op: this.inflight, v: this.version }).then(applied => { assert.equal(applied, this.version); this.version++; this.inflight = null; this.#pump(); }, error => { this.error = error; });
+    this.room.edit(this.path, { op: this.inflight, v: this.version }).then(applied => {
+      assert.equal(applied, this.version); this.version++; this.inflight = null;
+      if (this.room.epoch > 1) this.resumedAt ??= Date.now(); // first acknowledgement from a successor coordinator
+      this.#pump();
+    }, error => { this.error = error; });
   }
   get idle() { return !this.inflight && !this.pending.length; }
 }
@@ -90,7 +94,9 @@ function computer(hub) {
   const pcs = new Set(), endpoints = new Set();
   const Rtc = class extends RTC { constructor(c) { super(c); pcs.add(this); } };
   const signaling = { async open(o) { const e = await hub.open(o); endpoints.add(e); return e; } };
-  return { RTC: Rtc, signaling, identities: identityStore({ memory: true }), crash() { for (const e of endpoints) e.close(); for (const p of pcs) p.close(); } };
+  return { RTC: Rtc, signaling, identities: identityStore({ memory: true }), crash() { for (const e of endpoints) e.close(); for (const p of pcs) p.close(); },
+    /** A silent crash: nothing more leaves or reaches this computer's connections, which stay open (no close event anywhere). */
+    freeze({ finder = true } = {}) { if (finder) for (const e of endpoints) e.close(); for (const p of pcs) if (p.channel) { p.channel.stall = true; p.channel.onmessage = null; } } };
 }
 function project(text) {
   const files = new Map([['main.tex', enc(text)], ['fig.bin', Uint8Array.of(0, 255, 7)]]);
@@ -172,4 +178,121 @@ test('concurrent identity requests share one key and forget waits for an in-flig
   const pending = store.forRoom('T'.repeat(22));
   await store.forget('T'.repeat(22));
   assert((await pending).key !== (await store.forRoom('T'.repeat(22))).key, 'Forgotten pending identity must not reappear');
+});
+
+// ---- SU-04 / P2P-T05: faster handover -------------------------------------------------------------------------------------
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/** A room with Ada (owner, coordinator), Bo (copy: pre-elected successor) and `others` online members, each with an editor. */
+async function handoverRoom(others = ['Cy']) {
+  const hub = memorySignaling(), A = computer(hub), B = computer(hub), pcs = { Ada: A, Bo: B }, editors = {};
+  const owner = await createInternetRoom({ source: project('start\n'), username: 'Ada', ...A, events: { onRemote: (path, e) => editors.Ada?.remote(e.op, e.v) } });
+  editors.Ada = new Editor(owner, 'main.tex', await owner.join('main.tex'));
+  const rooms = { Ada: owner };
+  for (const name of ['Bo', ...others]) { pcs[name] ??= computer(hub); rooms[name] = await member(owner.link, owner.passcode, name, pcs[name]); }
+  await until(() => owner.members.length === 2 + others.length, 'members added');
+  await owner.setRole(owner.members.find(m => m.name === 'Bo').key, 'copy');
+  await until(() => Object.values(rooms).every(r => r.members.find(m => m.name === 'Bo')?.role === 'copy'), 'roles seen');
+  for (const name of ['Bo', ...others]) editors[name] = await rooms[name].open('main.tex');
+  await sleep(20); // the succession list announced after the role change
+  return { hub, pcs, rooms, editors, owner };
+}
+/** Oracle: every token in `must` exactly once, `may` at most once, identical text everywhere, each entry attributed to its author. */
+function oracle(texts, coordinator, must, may = []) {
+  const text = texts[0];
+  for (const t of texts) assert.equal(t, text, 'all editors converge');
+  for (const token of must) assert.equal(text.split(token).length - 1, 1, `${token} exactly once`);
+  for (const token of may) assert.ok(text.split(token).length - 1 <= 1, `${token} at most once`);
+  assert.equal(coordinator.host.text('main.tex'), text, 'editors match the coordinator');
+  for (const e of coordinator.host.docs()['main.tex'].log) for (const o of e.ops) if (typeof o.i === 'string') { const by = /^<(\w+?)\d+>$/.exec(o.i)?.[1]; if (by) assert.equal(e.by, by, `${o.i} attributed to ${by}`); }
+}
+const close = async rooms => { for (const r of Object.values(rooms)) await r.leave().catch(() => {}); };
+
+test('SU-04: silent coordinator crash under concurrent typing; pause p95 within 5 s, every edit exactly once', async () => {
+  const runs = Number(process.env.P2P_HANDOVER_RUNS ?? 3), pauses = [];
+  for (let run = 0; run < runs; run++) {
+    const { pcs, rooms, editors } = await handoverRoom();
+    const typed = { Ada: [], Bo: [], Cy: [] }; let n = 0, typing = true, crashed = false;
+    const type = name => { const e = editors[name], token = `<${name}${++n}>`; typed[name].push(token); e.submit([{ p: Math.random() < 0.5 ? 0 : e.text.length, i: token }]); };
+    const loop = (async () => { while (typing) { for (const name of ['Bo', 'Cy']) type(name); if (!crashed) type('Ada'); await sleep(15); } })();
+    await sleep(150);
+    const t0 = Date.now(); crashed = true; pcs.Ada.freeze();
+    await until(() => editors.Bo.resumedAt && editors.Cy.resumedAt, 'both survivors edit again', 20000);
+    pauses.push(Math.max(editors.Bo.resumedAt, editors.Cy.resumedAt) - t0);
+    await sleep(100); typing = false; await loop;
+    await until(() => editors.Bo.idle && editors.Cy.idle && editors.Bo.text === editors.Cy.text && rooms.Bo.host.text('main.tex') === editors.Bo.text, 'converged');
+    assert.ok(!editors.Bo.error && !editors.Cy.error, 'no edit refused');
+    assert.equal(rooms.Bo.role, 'coordinator'); assert.equal(rooms.Bo.epoch, 2); assert.equal(rooms.Cy.epoch, 2);
+    oracle([editors.Bo.text, editors.Cy.text], rooms.Bo, [...typed.Bo, ...typed.Cy], typed.Ada); // the crashed author's last edits may die with it
+    await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
+  }
+  const sorted = [...pauses].sort((a, b) => a - b), p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
+  console.log(`SU-04 handover pause over ${runs} silent crashes: p50 ${sorted[Math.floor(sorted.length / 2)]} ms, p95 ${p95} ms, max ${sorted.at(-1)} ms (loss detection ${LOSS} ms)`);
+  assert.ok(p95 <= 5000, `pause p95 ${p95} ms`);
+});
+
+/**
+ * Crash at the acknowledgement of Cy's edit. before: the entry reached every member but the ack never left. after: the ack
+ * reached Cy and the entry reached nobody else. partial: neither the ack nor the entry reached the successor; only Dee (online)
+ * saw it. behind: everyone but Dee saw it and Cy was acknowledged (Dee missed ops and is filled from the log).
+ */
+for (const kind of ['before', 'after', 'partial', 'behind']) test(`SU-04: coordinator crash ${kind} acknowledging an edit; it lands exactly once`, async () => {
+  const { pcs, rooms, editors } = await handoverRoom(['Cy', 'Dee']), room = rooms.Ada.host.room;
+  const peerOf = name => rooms.Ada.host.participants().find(p => p.id === rooms[name].me).peer;
+  const { sendTo, broadcast } = room; let armed = true, dead = false; // dead: the computer stopped right here; nothing more leaves it
+  room.broadcast = (m, except) => {
+    if (dead) return Promise.resolve();
+    if (!armed || m.t !== 'remote' || m.by !== 'Cy' || kind === 'before') return broadcast.call(room, m, except);
+    if (kind === 'after') return Promise.resolve();
+    if (kind === 'partial') return sendTo.call(room, peerOf('Dee'), m);
+    return sendTo.call(room, peerOf('Bo'), m);
+  };
+  room.sendTo = async (peer, m) => {
+    if (dead) return;
+    if (!armed || m.t !== 'ack' || peer !== peerOf('Cy')) return sendTo.call(room, peer, m);
+    armed = false; dead = true;
+    if (kind === 'after' || kind === 'behind') await sendTo.call(room, peer, m);
+    setTimeout(() => pcs.Ada.crash(), 30); // what was sent arrives, then the computer is gone
+  };
+  if (kind === 'partial') { const { open } = pcs.Cy.signaling; pcs.Cy.signaling.open = async o => { await sleep(1500); return open(o); }; } // Dee reaches Bo before the author resends
+  editors.Cy.submit([{ p: 0, i: '<Cy1>' }]); editors.Dee.submit([{ p: 0, i: '<Dee1>' }]);
+  await until(() => rooms.Bo.role === 'coordinator' && rooms.Cy.epoch === 2 && rooms.Dee.epoch === 2, 'Bo takes over', 20000);
+  for (const name of ['Bo', 'Cy', 'Dee']) editors[name].submit([{ p: editors[name].text.length, i: `<${name}9>` }]);
+  await until(() => ['Bo', 'Cy', 'Dee'].every(n => editors[n].idle) && editors.Bo.text === editors.Cy.text && editors.Cy.text === editors.Dee.text, 'converged', 20000);
+  for (const name of ['Bo', 'Cy', 'Dee']) assert.ok(!editors[name].error, `${name}: no edit refused`);
+  oracle(['Bo', 'Cy', 'Dee'].map(n => editors[n].text), rooms.Bo, ['<Cy1>', '<Dee1>', '<Bo9>', '<Cy9>', '<Dee9>']);
+  await close({ Bo: rooms.Bo, Cy: rooms.Cy, Dee: rooms.Dee });
+});
+
+test('SU-04: graceful departure hands over at once, twice in a row; the departed coordinator is never ranked as its own successor', async () => {
+  const { rooms, editors } = await handoverRoom(['Cy']), typed = [];
+  const type = name => { const token = `<${name}${typed.length}>`; typed.push(token); editors[name].submit([{ p: editors[name].text.length, i: token }]); };
+  type('Ada'); type('Bo'); type('Cy');
+  await until(() => ['Ada', 'Bo', 'Cy'].every(n => editors[n].idle), 'first round');
+  let t0 = Date.now(); await rooms.Ada.leave(); type('Cy');
+  await until(() => rooms.Bo.role === 'coordinator' && editors.Cy.idle && editors.Cy.resumedAt, 'Bo coordinates', 10000);
+  const first = Date.now() - t0;
+  type('Bo'); await until(() => editors.Bo.idle && editors.Cy.idle && editors.Bo.text === editors.Cy.text);
+  t0 = Date.now(); await rooms.Bo.leave(); type('Cy');
+  await until(() => rooms.Cy.role === 'coordinator' && rooms.Cy.epoch === 3 && editors.Cy.idle, 'Cy coordinates', 10000);
+  const second = Date.now() - t0;
+  console.log(`SU-04 graceful departure pause: ${first} ms, then ${second} ms`);
+  assert.ok(second < STEP, 'the next member takes over without waiting for the departed one\'s turn');
+  oracle([editors.Cy.text], rooms.Cy, typed);
+  await rooms.Cy.leave();
+});
+
+test('SU-04 split-brain guard: a stalled coordinator that still holds the room is rejoined, not replaced; a successor holds the room alone', async () => {
+  const { hub, pcs, rooms, editors } = await handoverRoom(['Cy']);
+  pcs.Ada.freeze({ finder: false }); // its connections go silent, but it still holds the room at the finder (it is alive)
+  editors.Cy.submit([{ p: 0, i: '<Cy1>' }]);
+  await until(() => editors.Cy.idle && rooms.Cy.session?.state === 'live', 'Cy back on Ada', 20000);
+  assert.equal(rooms.Bo.role, 'participant'); assert.equal(rooms.Bo.epoch, 1); assert.equal(rooms.Cy.epoch, 1); // never a second coordinator
+  editors.Bo.submit([{ p: 0, i: '<Bo1>' }]); editors.Ada.submit([{ p: 0, i: '<Ada1>' }]);
+  await until(() => ['Ada', 'Bo', 'Cy'].every(n => editors[n].idle) && editors.Bo.text === editors.Cy.text && editors.Cy.text === editors.Ada.text, 'converged');
+  oracle([editors.Ada.text, editors.Bo.text, editors.Cy.text], rooms.Ada, ['<Ada1>', '<Bo1>', '<Cy1>']);
+  // Now a real crash: Bo takes over epoch 2 and holds the room; the old coordinator cannot hold it again.
+  pcs.Ada.crash();
+  await until(() => rooms.Bo.role === 'coordinator' && rooms.Cy.epoch === 2, 'Bo takes over', 20000);
+  await assert.rejects(hub.open({ roomId: rooms.Bo.link.split('#room=')[1], role: 'owner', onSignal: () => {} }), /already open/);
+  await close({ Bo: rooms.Bo, Cy: rooms.Cy }); await rooms.Ada.leave();
 });

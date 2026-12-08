@@ -75,7 +75,7 @@ const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', w
  * Stage 4 options (p2p-room.mjs): `client` {cid, name} replaces the fixed owner identity, so a successor coordinator's own ids never
  * collide with the previous coordinator's; `seed` {path: {text, version, log}} continues each document's numbering and log;
  * `checkJoin` admits members by signed identity (lan-room.mjs); `onMember(peer, m, name)` receives membership documents;
- * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill).
+ * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill): 'all', 'own' (only the sender's entries) or false.
  */
 export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, secrets,
   client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false }) {
