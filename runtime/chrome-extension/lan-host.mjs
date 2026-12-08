@@ -9,7 +9,7 @@
 import { OwnerRoom, MAX_MESSAGE, joinLink } from './lan-room.mjs';
 import { GrantAuthority } from './lan-grants.mjs';
 import { OwnerSync } from './lan-sync.mjs';
-import { handleSnapshotRequest, streamFiles, SnapshotReceiver, ProjectTree, within, rekey } from './lan-transfer.mjs';
+import { handleSnapshotRequest, offerSnapshot, servePart, dropOffer, streamFiles, SnapshotReceiver, ProjectTree, within, rekey } from './lan-transfer.mjs';
 import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
@@ -62,7 +62,7 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
 }
 const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view' };
+const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view' };
 /**
  * source: { tree() -> {files:[{path,bytes}], docs:[path], folders:[path], main}, text(path) -> {text, version} or null,
  *           persist(path, text), apply(op, by) }   persist runs after every committed entry (the editor mirrors it when open);
@@ -175,9 +175,11 @@ export async function startHost({ helper, source, permission = () => true, onRem
       return queue(async () => { // the tree, its change number and the bytes are taken together; later changes follow in order
         const { docs, folders, ...project } = source.tree();
         await room.sendTo(peer, { t: 'tree', docs, folders: tree.folders, seq: fsSeq });
-        handleSnapshotRequest(room, peer, m, () => project)?.catch(() => {});
+        if (m.parts === true) await offerSnapshot(room, peer, project).catch(() => {}); // SU-08: parts follow on request ('want')
+        else handleSnapshotRequest(room, peer, m, () => project)?.catch(() => {});
       });
     }
+    if (m.t === 'want') return servePart(room, peer, m);
     if (m.t === 'fs') return fsRequest(peer, m, name);
     if (typeof m.path !== 'string' || m.path.length > 1024) throw Error('Malformed update');
     if (moving && within(current(m.path), moving.from)) return moving.done.then(() => onMessage(peer, m, name)).catch(() => room.revoke(peer)); // wait for the rename/delete
@@ -195,7 +197,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     send: (peer, bytes) => helper.send({ op: 'send', peer, data: b64(bytes) }),
     admit: peer => helper.call('admit', { peer }).catch(() => {}),
     drop: peer => helper.call('drop', { peer }).catch(() => {}),
-    onJoin: peer => { grants.onJoin(room, peer); group.announce(peer); presence(); }, onLeave: peer => { group.leave(peer, 'gone'); presence(); },
+    onJoin: peer => { grants.onJoin(room, peer); group.announce(peer); presence(); }, onLeave: peer => { dropOffer(room, peer); group.leave(peer, 'gone'); presence(); },
     onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin,
   }, secrets);
   for (const path of Object.keys(seed)) { sync(path); counters.set(path, Math.max(0, ...(seed[path].log ?? []).filter(e => e.id.startsWith(OWNER_CID + '.')).map(e => Number(e.id.split('.')[1])))); }

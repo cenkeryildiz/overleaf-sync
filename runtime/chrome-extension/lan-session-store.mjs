@@ -3,7 +3,7 @@
 // no IndexedDB, localStorage, caches or logging. Leaving the session (revoke, stop, leave, host loss) wipes it.
 // Copies are released only while the owner's grant is 'copy', and each is an independent project with a new identity.
 import { joinRoom, GRANTS } from './lan-room.mjs';
-import { SnapshotReceiver, validPath, pathKey, MAX_FILES, MAX_FILE, MAX_TOTAL } from './lan-transfer.mjs';
+import { SnapshotReceiver, ChunkReceiver, validPath, pathKey, MAX_FILES, MAX_FILE, MAX_TOTAL } from './lan-transfer.mjs';
 
 const KINDS = new Set(['copy', 'export', 'download', 'persist']);
 const identity = () => [...globalThis.crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -70,17 +70,20 @@ export class SessionStore {
  * joinRoom + receiver + store. Verified snapshots replace the project atomically; failed transfers keep the previous one.
  * Any end of the session (owner revoked/stopped, you left, host lost) aborts staging and wipes the store.
  */
-export function connectStore({ onProject = () => {}, onTransferError = () => {}, onMessage = () => {}, onGrant = () => {}, onEnd = () => {}, keepOnLoss = false, ...join }) {
-  const store = new SessionStore(), receiver = new SnapshotReceiver();
+export function connectStore({ onProject = () => {}, onTransferError = () => {}, onMessage = () => {}, onGrant = () => {}, onEnd = () => {}, keepOnLoss = false, prior, park, onProgress, ...join }) {
+  // SU-08: `parts` asks for the content-addressed pull transfer (ChunkReceiver); an owner without it answers with the push one.
+  const store = new SessionStore(), receiver = new SnapshotReceiver(), chunks = new ChunkReceiver({ send: m => session.send(m), prior, park, onProgress });
+  const loaded = project => { if (project) { store.load(project); onProject(project); } };
   const session = joinRoom({
     ...join,
     onMessage: message => {
+      if (message.t === 'chunks' || message.t === 'part') return void chunks.accept(message).then(loaded, error => onTransferError(error));
       if (message.t !== 'snapshot' && message.t !== 'file') return onMessage(message);
-      receiver.accept(message).then(project => { if (project) { store.load(project); onProject(project); } }, error => onTransferError(error));
+      receiver.accept(message).then(loaded, error => onTransferError(error));
     },
     onGrant: grant => { store.setGrant(grant); onGrant(grant); },
-    onEnd: (reason, final) => { receiver.abort(); if (final || !keepOnLoss) store.wipe(); onEnd(reason, final); }, // keepOnLoss (stage 4 only): memory copy kept until a takeover reads it or a newer connection replaces it
+    onEnd: (reason, final) => { receiver.abort(); chunks.abort(); if (final || !keepOnLoss) store.wipe(); onEnd(reason, final); }, // keepOnLoss (stage 4 only): memory copy kept until a takeover reads it or a newer connection replaces it
   });
   session.joined.then(({ grant }) => { if (store.grant === null) store.setGrant(grant); }, () => {});
-  return { session, store, requestSnapshot: () => session.send({ t: 'snapshot', req: true }) };
+  return { session, store, chunks, requestSnapshot: () => session.send({ t: 'snapshot', req: true, parts: true }) };
 }

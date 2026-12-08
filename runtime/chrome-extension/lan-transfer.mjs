@@ -105,6 +105,105 @@ export function handleSnapshotRequest(room, peer, message, getProject) {
   return Promise.resolve().then(() => sendSnapshot(room, peer, getProject())).finally(() => busy.delete(peer));
 }
 
+// ---- SU-08 join snapshot: content-addressed parts, pulled by the participant (kept apart from edits by a small window) ----
+// Old peers keep the push transfer above: the owner answers {t:'snapshot',req:true} without `parts` with it, so nothing mis-parses.
+export const PART = 64 * 1024, WINDOW = 4;  // in flight per joining peer: WINDOW parts (~350 KB sealed), so edits never queue behind a whole figure
+const isHash = h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h);
+/** checkManifest plus: every file lists the SHA-256 of each PART-sized piece. */
+export function checkParts(m) {
+  if (m?.t !== 'chunks' || !Array.isArray(m.files)) throw Error('Invalid snapshot manifest');
+  for (const file of m.files) if (!Array.isArray(file?.parts) || !Number.isSafeInteger(file.size) || file.size < 0 || file.parts.length !== Math.ceil(file.size / PART) || !file.parts.every(isHash)) throw Error('Invalid file entry');
+  checkManifest({ ...m, files: m.files.map(file => ({ ...file, chunks: Math.ceil(file.size / CHUNK) })) });
+}
+const offers = new WeakMap();                             // room -> Map peer -> { xfer, index: hash -> bytes }
+/** Owner: hashes the project into parts and sends the manifest only; parts follow on request (servePart). */
+export async function offerSnapshot(room, peer, project) {
+  const files = project?.files; if (!Array.isArray(files) || files.some(file => !(file?.bytes instanceof Uint8Array))) throw Error('Invalid project');
+  const index = new Map(), entries = [];
+  for (const { path, bytes } of files) {
+    const parts = [];
+    for (let at = 0; at < bytes.length; at += PART) { const piece = bytes.subarray(at, at + PART), h = await sha256(piece); parts.push(h); if (!index.has(h)) index.set(h, piece); }
+    entries.push({ path, size: bytes.length, sha256: await sha256(bytes), parts });
+  }
+  const manifest = { t: 'chunks', xfer: randomId(), main: project.main ?? null, total: entries.reduce((n, e) => n + e.size, 0), files: entries };
+  checkParts(manifest);
+  (offers.get(room) ?? offers.set(room, new Map()).get(room)).set(peer, { xfer: manifest.xfer, index });
+  await room.sendTo(peer, manifest);
+  return manifest;
+}
+/** Owner: answers {t:'want', xfer, h:[hash...]} (at most WINDOW); an empty list ends the offer. Throws on anything else. */
+export function servePart(room, peer, m) {
+  const offer = offers.get(room)?.get(peer);
+  if (!offer || m.xfer !== offer.xfer || !Array.isArray(m.h) || m.h.length > WINDOW || !m.h.every(h => offer.index.has(h))) throw Error('Unexpected snapshot request');
+  if (!m.h.length) { offers.get(room).delete(peer); return; }
+  for (const h of m.h) room.sendTo(peer, { t: 'part', xfer: offer.xfer, h, data: encode(offer.index.get(h)) }).catch(() => {});
+}
+export const dropOffer = (room, peer) => offers.get(room)?.delete(peer);
+
+/**
+ * Participant: takes 'chunks'/'part' messages, asks only for parts it does not hold (prior(): byte arrays it already has, e.g. a
+ * kept copy or parts of an interrupted join), verifies each part and then every assembled file before resolving a project.
+ * abort() hands the verified parts to park(views) when given (resume), otherwise zeroes them. `received`: part bytes received.
+ */
+export class ChunkReceiver {
+  #tail = Promise.resolve(); #x = null; received = 0;
+  constructor({ send, prior = () => [], park = null, onProgress = () => {} }) { Object.assign(this, { send, prior, park, onProgress }); }
+  accept(message) { const run = this.#tail.then(() => this.#accept(message)); this.#tail = run.catch(() => {}); return run; }
+  abort() {
+    const x = this.#x; this.#x = null; if (!x) return;
+    const held = [...x.have.values()];
+    if (this.park && held.length) this.park(held); else for (const buffer of x.bufs) buffer?.fill(0);
+  }
+  #fill(x, h, piece) {
+    for (const [i, at] of x.where.get(h)) (x.bufs[i] ??= new Uint8Array(x.files[i].size)).set(piece, at);
+    const [i, at] = x.where.get(h)[0]; x.have.set(h, x.bufs[i].subarray(at, at + piece.length)); x.asked.delete(h);
+  }
+  #request(x) {
+    if (x.asked.size > WINDOW / 2) return;
+    const h = x.missing.splice(0, WINDOW - x.asked.size); for (const one of h) x.asked.add(one);
+    if (h.length) Promise.resolve().then(() => this.send({ t: 'want', xfer: x.id, h })).catch(() => {});
+  }
+  async #finish(x) {
+    for (let i = 0; i < x.files.length; i++) {
+      const bytes = x.bufs[i] ??= new Uint8Array(0), digest = await sha256(bytes);
+      if (this.#x !== x) throw Error('Transfer was cancelled');
+      if (digest !== x.files[i].sha256) throw Error('File content does not match manifest');
+    }
+    this.#x = null;                                       // ownership of the verified buffers passes to the caller
+    Promise.resolve().then(() => this.send({ t: 'want', xfer: x.id, h: [] })).catch(() => {});
+    return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id };
+  }
+  async #accept(m) {
+    try {
+      if (m?.t === 'chunks') {
+        const earlier = this.#x ? [...this.#x.have.values()] : []; this.#x = null;
+        checkParts(m);
+        const x = this.#x = { id: m.xfer, files: m.files, main: m.main ?? null, total: m.total, bufs: new Array(m.files.length).fill(null), where: new Map(), have: new Map(), asked: new Set(), missing: [] };
+        m.files.forEach((file, i) => file.parts.forEach((h, k) => { const at = x.where.get(h); if (at) at.push([i, k * PART]); else x.where.set(h, [[i, k * PART]]); }));
+        for (const source of [earlier, this.prior()]) for (const bytes of source) {
+          if (!(bytes instanceof Uint8Array)) continue;
+          for (let at = 0; at < bytes.length; at += PART) {
+            const piece = bytes.subarray(at, at + PART), h = await sha256(piece);
+            if (this.#x !== x) throw Error('Transfer was cancelled');
+            if (x.where.has(h) && !x.have.has(h)) this.#fill(x, h, piece);
+          }
+        }
+        x.missing = [...x.where.keys()].filter(h => !x.have.has(h));
+        if (!x.missing.length) return await this.#finish(x);
+        this.#request(x); return null;
+      }
+      const x = this.#x;
+      if (!x || m?.t !== 'part' || m.xfer !== x.id || !x.asked.has(m.h)) throw Error('Out-of-order, repeated or unexpected chunk');
+      const bytes = decode(m.data), [i, at] = x.where.get(m.h)[0];
+      if (bytes.length !== Math.min(PART, x.files[i].size - at) || await sha256(bytes) !== m.h) throw Error('Chunk content does not match manifest');
+      if (this.#x !== x) throw Error('Transfer was cancelled');
+      this.#fill(x, m.h, bytes); this.received += bytes.length; this.onProgress();
+      if (!x.asked.size && !x.missing.length) return await this.#finish(x);
+      this.#request(x); return null;
+    } catch (error) { this.abort(); throw error; }
+  }
+}
+
 const parentOf = path => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 export const within = (path, root) => path === root || path.startsWith(root + '/');
 /** Moves every key of `map` at or below `from` ('path' or 'path\0suffix') to `to` (null: deletes); returns the removed values. */
