@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -15,25 +16,27 @@ const extension = resolve(process.env.LATEX_EXTENSION_PATH || '/Users/macc/Downl
 const pages = Number(process.env.SIZE_PAGES || 120), compiles = Number(process.env.SIZE_COMPILES || 6), idleMs = Number(process.env.SIZE_IDLE_MS ?? 75000), sampleMs = Number(process.env.SIZE_SAMPLE_MS || 500);
 const manifest = JSON.parse(readFileSync(join(extension, 'manifest.json')));
 const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)].map(byte => String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
+const run = promisify(execFile);
 const root = `chrome-extension://${id}`, work = mkdtempSync(join(tmpdir(), 'latex-size-memory-'));
 const marker = '--user-data-dir=' + join(work, 'profile');
 // Memory of the launched browser and every descendant, in MiB. rss: resident set (ps), as in the SIZE-01 baseline; shared pages can be counted in several
 // processes and macOS compresses idle pages out of it, so it can fall without any release. footprint: macOS phys_footprint (dirty + compressed), which does not.
-function memoryMiB() {
-  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n')
+// Asynchronous: footprint of a browser tree takes seconds, and a blocking call starves Playwright's own event loop (the editor then never opens within its timeout).
+async function memoryMiB() {
+  const rows = (await run('/bin/ps', ['-axo', 'pid=,ppid=,rss=,command='], { maxBuffer: 32 << 20 })).stdout.trim().split('\n')
     .map(line => { const [pid, ppid, rss, ...command] = line.trim().split(/\s+/); return [Number(pid), Number(ppid), Number(rss), command.join(' ')]; });
   const top = rows.find(([, ppid, , command]) => command.includes(marker) && !rows.some(([pid, , , parent]) => pid === ppid && parent.includes(marker)));
   if (!top) return null;
   const tree = new Set([top[0]]); let grew = true;
   while (grew) { grew = false; for (const [pid, ppid] of rows) if (tree.has(ppid) && !tree.has(pid)) { tree.add(pid); grew = true; } }
   const rss = Math.round(rows.filter(([pid]) => tree.has(pid)).reduce((sum, [, , rss]) => sum + rss, 0) / 1024);
-  const text = spawnSync('/usr/bin/footprint', [...tree].map(String), { encoding: 'utf8', maxBuffer: 64 << 20 }).stdout ?? '';
+  const text = (await run('/usr/bin/footprint', [...tree].map(String), { maxBuffer: 64 << 20 }).catch(error => error)).stdout ?? '';   // footprint exits non-zero for a process that just ended
   const unit = { KB: 1 / 1024, MB: 1, GB: 1024 };
   const fp = Math.round([...text.matchAll(/Footprint:\s+([\d.]+)\s+(KB|MB|GB)/g)].reduce((sum, m) => sum + Number(m[1]) * unit[m[2]], 0));
   return { mib: rss, fp };
 }
 const samples = []; let phase = 'startup', sampling = false;
-const sampler = setInterval(() => { if (sampling) return; sampling = true; try { const m = memoryMiB(); if (m) samples.push({ phase, ...m }); } finally { sampling = false; } }, sampleMs);
+const sampler = setInterval(async () => { if (sampling) return; sampling = true; const at = phase; try { const m = await memoryMiB(); if (m) samples.push({ phase: at, ...m }); } catch {} finally { sampling = false; } }, sampleMs);
 const stat = (list, key) => { const v = list.map(s => s[key]).sort((a, b) => a - b); return v.length ? { n: v.length, median: v[v.length >> 1], peak: v.at(-1), last: v.length ? list.at(-1)[key] : 0 } : null; };
 const stats = list => ({ rss: stat(list, 'mib'), footprint: stat(list, 'fp') });
 const median = list => [...list].sort((a, b) => a - b)[list.length >> 1];
