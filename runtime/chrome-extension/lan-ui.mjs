@@ -65,20 +65,21 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   let host;
   // One row per participant: session name as text plus the owner's choice. The room enforces it (lan-grants.mjs), not this select.
   const render = names => {
-    const list = host ? host.participants() : names.map(name => ({ name }));
+    const list = host ? [...host.participants(), ...host.away().map(p => ({ ...p, away: true }))] : names.map(name => ({ name })); // away: lost connection, may resume (SU-05)
     count.textContent = list.length ? ` · ${list.length}` : '';
     if (!list.length) { people.replaceChildren(el('li', { className: 'lan-empty', textContent: 'Nobody has joined yet' })); return; }
-    people.replaceChildren(...list.map(({ peer, name, grant }) => {
+    people.replaceChildren(...list.map(({ peer, name, grant, away }) => {
       const avatar = el('span', { className: 'lan-avatar', textContent: [...name][0]?.toUpperCase() ?? '?' }); avatar.style.background = `hsl(${hueOf(name)} 55% 46%)`;
-      if (!peer) return el('li', { className: 'lan-person' }, avatar, el('span', { className: 'lan-name', textContent: name }));
+      if (!peer && !away) return el('li', { className: 'lan-person' }, avatar, el('span', { className: 'lan-name', textContent: name }));
       const choice = el('select', { ariaLabel: `Permission for ${name}` }, ...GRANT_LABELS.map(([value, label]) => el('option', { value, textContent: label })));
       choice.value = grant;
       choice.onchange = async () => {
         choice.disabled = true;
-        try { await host.setGrant(peer, choice.value); note.textContent = choice.value === 'copy' ? `${name} may now save, export and download a copy.` : `${name} can no longer make copies. Copies already made are not recalled.`; }
-        catch { choice.value = host.participants().find(p => p.peer === peer)?.grant ?? 'online'; note.textContent = `${name} is no longer in the session.`; }
+        try { await (away ? host.setAwayGrant(name, choice.value) : host.setGrant(peer, choice.value)); note.textContent = choice.value === 'copy' ? `${name} may now save, export and download a copy.` : `${name} can no longer make copies. Copies already made are not recalled.`; }
+        catch { choice.value = (away ? host.away().find(p => p.name === name) : host.participants().find(p => p.peer === peer))?.grant ?? 'online'; note.textContent = `${name} is no longer in the session.`; }
         finally { choice.disabled = false; }
       };
+      if (away) return el('li', { className: 'lan-person' }, avatar, el('span', { className: 'lan-name', textContent: `${name} (away)`, title: `${name}: connection lost; applies when they reconnect` }), choice);
       const remove = el('button', { type: 'button', className: 'lan-remove', textContent: 'Remove', ariaLabel: `Remove ${name}` }); let armed;
       const disarm = () => { armed = undefined; remove.textContent = 'Remove'; remove.ariaLabel = `Remove ${name}`; remove.classList.remove('lan-confirm'); };
       remove.onclick = async () => {
