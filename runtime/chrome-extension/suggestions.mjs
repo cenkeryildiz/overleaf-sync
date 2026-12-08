@@ -16,7 +16,7 @@ export function createSuggestions(context, history) {
   const active = () => history.active();
   const problem = fault => context.status(fault.message, true);
   const persist = item => {
-    if (!history.available) return;
+    if (!history.available || item.applying) return; // while approving, the stored copy stays until the text is saved
     const write = item.state === 'waiting' ? history.put('suggestions', structuredClone({ ...item, project: context.project() })) : history.remove('suggestions', item.id);
     write.catch(() => {}); // it stays in memory; only surviving a reload is lost
   };
@@ -77,11 +77,11 @@ export function createSuggestions(context, history) {
     if (changes.some((change, index) => index && change.from < changes[index - 1].to)) refuse('These changes overlap. Approve them one at a time.');
     const file = current(item);
     const here = active(), list = changes.map(change => ({ from: change.from, to: change.to, insert: change.new }));
-    for (const change of changes) change.state = 'approved'; // before applying: its own edit must not count as outdating it
+    item.applying = true; for (const change of changes) change.state = 'approved'; // before applying: its own edit must not count as outdating it
     try {
       if (here?.doc === item.doc) {
         const { view, facade } = here, isolate = () => view.dispatch({ annotations: history.cm.isolateHistory.of('full') });
-        isolate(); history.attribute(source(item), () => facade.cmChange(list)); isolate(); context.flush(item.doc); // one undo step of its own, on the editor's own edit path
+        isolate(); history.attribute(source(item), () => facade.cmChange(list)); isolate(); // one undo step of its own, on the editor's own edit path
       } else if (context.live(item.doc)) refuse(`Open ${file.path} to approve this change.`);
       else {
         const before = context.text(file.path); let after = before; const record = [];
@@ -93,8 +93,9 @@ export function createSuggestions(context, history) {
         for (const other of waiting()) if (other.kind === 'edit' && other.doc === item.doc) fresh(other);
         await saved(item.doc, after);
       }
-    } catch (error) { for (const change of changes) change.state = 'waiting'; throw error; }
-    settle(item);
+    } catch (error) { item.applying = false; item.state = 'waiting'; for (const change of changes) change.state = 'waiting'; throw error; }
+    if (here?.doc === item.doc) await context.flush(item.doc).catch(() => {}); // the stored suggestion goes only once the text is saved: a crash before that keeps it waiting
+    item.applying = false; settle(item);
   }
   async function applyFile(item) {
     await may();

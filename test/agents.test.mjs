@@ -37,3 +37,41 @@ test('access off, refused or ended answers nothing', async () => {
   reason = 'ended'; call(4, 'list_projects'); await wait(); assert.deepEqual(p.sent.at(-1), { id: 4, error: 'ended' });
   agent.stop(); assert.equal(p.closed, true); const n = p.sent.length; call(5, 'list_projects'); await wait(); assert.equal(p.sent.length, n);
 });
+
+// AG-07: history in the project ZIP. The worker is run here as it runs in the extension, on ZIPs made by projectZip.
+globalThis.self = globalThis; const answers = []; globalThis.postMessage = message => answers.push(message);
+await import('../runtime/chrome-extension/zip-worker.mjs');
+const importZip = async blob => { answers.length = 0; await globalThis.onmessage({ data: [new File([blob], 'p.zip')] }); return answers[0]; };
+const digestOf = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('');
+const HISTORY = '.latex-local/history.json';
+
+test('a ZIP carries the history as one member and import hands it back without making it a file', async () => {
+  const { projectZip } = await import('../runtime/browser-recovery/project-zip.mjs'), text = 'Hello 😀\n', record = JSON.stringify({ entries: [{ path: 'main.tex' }], authorship: [] });
+  const files = [{ path: 'main.tex', content: text }, { path: 'img.bin', data: 'AAEC' }];
+  const got = await importZip(await projectZip(files, record));
+  assert.deepEqual(got.resources.map(r => r.path), ['main.tex', 'img.bin']); assert.deepEqual(got.folders, []); assert.equal(got.resources[0].content, text); assert.deepEqual(got.history, JSON.parse(record));
+  const none = await importZip(await projectZip(files)); assert.equal(none.history, undefined); assert.equal(none.resources.length, 2);
+  const blocked = await projectZip([...files, { path: HISTORY, content: 'mine' }], record); const mine = await importZip(blocked); assert.equal(mine.history, undefined); assert.equal(mine.resources.length, 2); // a project file of that name is kept at export, and read back as no history
+});
+
+test('a malformed or oversized history member is ignored and the project still imports', async () => {
+  const { projectZip } = await import('../runtime/browser-recovery/project-zip.mjs'), main = { path: 'main.tex', content: 'x\n' };
+  for (const [what, member] of [['not JSON', 'not json {'], ['bad UTF-8', null], ['too large', '"' + 'a'.repeat(13 * 1024 * 1024) + '"'], ['deep', '['.repeat(200000)]]) {
+    const files = [main, member === null ? { path: HISTORY, data: '/w==' } : { path: HISTORY, content: member }];
+    const got = await importZip(await projectZip(files)); assert.deepEqual(got.resources.map(r => r.path), ['main.tex'], what); assert.equal(got.history, undefined, what); assert.equal(got.error, undefined, what);
+  }
+  const folder = await importZip(await projectZip([main, { path: '.latex-local/other.txt', content: 'k' }])); assert.deepEqual(folder.resources.map(r => r.path), ['main.tex', '.latex-local/other.txt']); // only the one reserved name is special
+});
+
+test('only history that fits the project is restored; nothing in it is trusted', async () => {
+  const { clean } = await import('../runtime/chrome-extension/history.mjs'), text = 'AB\nCD\n', files = [{ path: 'main.tex', doc: 'newdoc', content: text }, { path: 'b.png', data: 'AA==' }];
+  const entry = (extra = {}) => ({ doc: 'old', path: 'main.tex', time: 5, end: 6, source: { kind: 'a', agent: 'Claude Code', approver: 'You' }, state: 'saved', changes: [{ at: 0, del: '', ins: 'AB' }], ...extra });
+  const row = async (extra = {}) => ({ doc: 'old', path: 'main.tex', digest: await digestOf(text), spans: [[3, 'd'], [3, 'a:Claude Code']], ...extra });
+  const good = await clean({ entries: [entry(), entry({ event: 'created', to: 'x.tex', compacted: true, changes: [] })], authorship: [await row()] }, files);
+  assert.deepEqual(good.heads, [{ doc: 'newdoc', digest: await digestOf(text), spans: [[3, 'd'], [3, 'a:Claude Code']] }]); assert.equal(good.entries.length, 2); assert.equal(good.entries[0].doc, 'newdoc'); assert.deepEqual(good.entries[1], { ...entry({ event: 'created', to: 'x.tex', compacted: true, changes: [] }), doc: 'newdoc' });
+  const hostile = [{ ...entry(), source: { kind: 'x' } }, entry({ source: { kind: 'a', agent: 'x‮y' } }), entry({ state: 'saved!' }), entry({ time: 'now' }), entry({ end: -1 }), entry({ event: 'wipe' }), entry({ changes: [{ at: -1, del: '', ins: '' }] }),
+    entry({ changes: [{ at: 0, del: '', ins: 'x'.repeat(30000) }] }), entry({ path: '../../x' }), entry({ path: 'a\\b' }), null, 7, entry({ source: { kind: 'd', by: 'a'.repeat(300) } }), { ...entry(), __proto__: { kind: 'd' } }];
+  assert.equal((await clean({ entries: hostile, authorship: [] }, files)).entries.length, 1); // only the last, whose own fields are fine
+  for (const bad of [{ spans: [[3, 'd']] }, { spans: [[6, 'zz']] }, { spans: [[-1, 'd'], [7, 'd']] }, { digest: await digestOf('other') }, { path: 'b.png' }, { path: '../main.tex' }]) assert.deepEqual((await clean({ entries: [], authorship: [await row(bad)] }, files)).heads, []);
+  for (const bad of [null, [], 'x', { entries: {}, authorship: [] }, { entries: [], authorship: 3 }]) assert.deepEqual(await clean(bad, files), { entries: [], heads: [] });
+});

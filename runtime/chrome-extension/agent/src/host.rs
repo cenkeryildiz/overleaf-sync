@@ -34,8 +34,8 @@ fn request(line: &[u8]) -> Result<Value, String> {
     Ok(json!({"ev": "call", "client": client, "agent": agent, "tool": tool, "args": value["args"]}))
 }
 
-fn handle(stream: &mut UnixStream, waiting: &Waiting, id: u64) -> Result<Value, String> {
-    if !socket::same_user(stream) { return Err("Refused".into()); }
+fn handle(stream: &mut UnixStream, waiting: &Waiting, id: u64, user: u32) -> Result<Value, String> {
+    if !socket::peer_is(stream, user) { return Err("Refused".into()); }
     let mut call = request(&socket::read_line(stream, MAX_REQUEST, REQUEST_WITHIN)?)?;
     call["id"] = json!(id);
     let (answer, answers) = mpsc::channel();
@@ -81,7 +81,7 @@ pub fn serve() -> Result<(), String> {
             }
             let (id, waiting, open) = (next.fetch_add(1, Ordering::Relaxed), Arc::clone(&accepted), Arc::clone(&open));
             thread::spawn(move || {
-                let reply = match handle(&mut stream, &waiting, id) { Ok(value) => value, Err(error) => json!({"error": error}) };
+                let reply = match handle(&mut stream, &waiting, id, socket::me()) { Ok(value) => value, Err(error) => json!({"error": error}) };
                 let mut line = reply.to_string();
                 if line.len() > MAX_RESPONSE { line = json!({"error": "The answer is too large; ask for a smaller part"}).to_string(); }
                 line.push('\n');
@@ -103,5 +103,18 @@ pub fn serve() -> Result<(), String> {
         let id = value["id"].as_u64().ok_or("Invalid answer")?;
         let reply = match value.get("error").and_then(Value::as_str) { Some(error) => json!({"error": error}), None => json!({"result": value["result"]}) };
         if let Some(answer) = waiting.lock().map_err(|_| "Input closed")?.remove(&id) { let _ = answer.send(reply); } // late answers are dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_with_the_wrong_user_id_gets_no_answer_and_reaches_no_tab() {
+        let (mut ours, _theirs) = UnixStream::pair().unwrap();
+        let waiting: Waiting = Arc::default();
+        assert_eq!(handle(&mut ours, &waiting, 1, socket::me() + 1).unwrap_err(), "Refused");
+        assert!(waiting.lock().unwrap().is_empty());
     }
 }

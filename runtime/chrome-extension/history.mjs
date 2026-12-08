@@ -2,7 +2,7 @@
 // AG-07: who wrote what. Every change carries a source; this records what the app saw and never guesses.
 // A separate database, so that an older app still opens the projects. Order for each save: pending record, text, entry.
 // Span keys: d direct, a:<agent> AI, b before history, u unknown origin. Editing approved text is the person's own direct change.
-import { splice, total, applyOps, checked, whole } from './authorship.mjs';
+import { splice, total, applyOps, checked, whole, validKey } from './authorship.mjs';
 const DB = 'overleaf-local-history', GROUP_MS = 60_000, GROUP_CHANGES = 200, KEEP_DETAIL = 2000, MAX_DETAIL = 20_000;
 const DIRECT = Object.freeze({ kind: 'd' }), UNKNOWN = Object.freeze({ kind: 'u' });
 const keyOf = source => source.kind === 'a' ? `a:${source.agent}` : source.kind;
@@ -17,6 +17,52 @@ export function difference(before, after) {
   while (from < most && before[from] === after[from]) from++;
   while (end < most - from && before.at(-1 - end) === after.at(-1 - end)) end++;
   return { at: from, del: before.slice(from, before.length - end), ins: after.slice(from, after.length - end) };
+}
+
+// Export in a ZIP: one JSON member (also in zip-worker.mjs and project-zip.mjs). Import trusts none of it: whatever does not fit is left out.
+const MAX_ENTRIES = 20_000, MAX_JSON = 4_000_000, STATES = ['saved', 'not saved', 'uncertain'], EVENTS = ['created', 'renamed', 'deleted', 'restored', 'imported'];
+const word = (value, max = 200) => typeof value === 'string' && value.length <= max && !/[\p{Cc}\p{Cf}]/u.test(value);
+const safe = value => word(value, 1024) && !/[\\:]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..'); // as the importer's project paths
+const when = value => Number.isFinite(value) && value >= 0 && value <= 8.64e15;
+function cleanSource(s) {
+  if (!s || !['d', 'a', 'b', 'u'].includes(s.kind) || (s.kind === 'a' && !(typeof s.agent === 'string' && validKey('a:' + s.agent)))) return null;
+  const out = { kind: s.kind, ...(s.kind === 'a' && { agent: s.agent }) };
+  for (const key of ['by', 'approver']) if (s[key] !== undefined) { if (!word(s[key])) return null; out[key] = s[key]; }
+  return out;
+}
+function cleanEntry(e, doc) {
+  const source = cleanSource(e?.source);
+  if (!source || !safe(e.path) || !STATES.includes(e.state) || !when(e.time) || !when(e.end) || !Array.isArray(e.changes) || e.changes.length > 1000
+    || (e.event !== undefined && !EVENTS.includes(e.event)) || (e.to !== undefined && !safe(e.to))
+    || !e.changes.every(c => c && Number.isSafeInteger(c.at) && c.at >= 0 && typeof c.del === 'string' && typeof c.ins === 'string' && c.del.length <= MAX_DETAIL + 1 && c.ins.length <= MAX_DETAIL + 1)) return null;
+  return { doc, path: e.path, time: e.time, end: e.end, source, state: e.state, changes: e.changes.map(({ at, del, ins }) => ({ at, del, ins })),
+    ...(e.event && { event: e.event }), ...(e.to !== undefined && { to: e.to }), ...(e.compacted === true && { compacted: true }) };
+}
+/** What of an exported history fits the files of this project (docs, paths, texts): `{ entries, heads }`. Pure; never throws. */
+export async function clean(data, files) {
+  const byPath = new Map(files.filter(file => file.doc && typeof file.content === 'string').map(file => [file.path, file])), docs = new Map(), heads = [];
+  if (!Array.isArray(data?.entries) || !Array.isArray(data.authorship)) return { entries: [], heads };
+  for (const row of data.authorship.slice(0, 1000)) {
+    const file = row && typeof row.path === 'string' ? byPath.get(row.path) : null, spans = file && checked(row.spans, file.content.length);
+    if (spans && row.digest === await digest(file.content) && !heads.some(head => head.doc === file.doc)) { heads.push({ doc: file.doc, digest: row.digest, spans }); docs.set(row.doc, file.doc); }
+  }
+  const entries = data.entries.slice(0, MAX_ENTRIES).map(e => cleanEntry(e, docs.get(e?.doc) ?? byPath.get(e?.path)?.doc)).filter(Boolean);
+  return { entries, heads };
+}
+/** Writes the part of an exported history that fits the project just created; any failure leaves the project with a fresh history. */
+export async function restore(project, files, data) {
+  try {
+    const { entries, heads } = await clean(data, files); if (!entries.length && !heads.length) return false;
+    const db = await open();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(['entries', 'heads'], 'readwrite'); tx.oncomplete = resolve; tx.onabort = tx.onerror = () => reject(tx.error);
+        for (const entry of entries) tx.objectStore('entries').put({ project, ...entry });
+        for (const head of heads) tx.objectStore('heads').put({ project, ...head });
+      });
+    } finally { db.close(); }
+    return true;
+  } catch { return false; }
 }
 /** Joins typing that continues the previous change. */
 export function join(changes, next) {
@@ -241,8 +287,25 @@ export class History {
     } catch (error) { this.#fail(error); }
   }
   async entries() { return (await this.all('entries')).sort((a, b) => b.end - a.end || b.id - a.id); }
-  /** For export: the same records, without keys of this browser's storage. */
-  async dump() { try { return this.available ? { entries: await this.entries(), authorship: [...this.#heads.values()].map(({ doc, digest, spans }) => ({ doc, digest, spans })) } : null; } catch { return null; } }
+  /** For export: the same records, without keys of this browser's storage. `files` (path, doc, text) ties each file's spans to the exact text exported. */
+  async dump(files = []) {
+    try {
+      if (!this.available) return null;
+      const authorship = [], byDoc = new Map(files.filter(file => file.doc && typeof file.content === 'string').map(file => [file.doc, file]));
+      for (const [doc, head] of this.#heads) {
+        const file = byDoc.get(doc), now = file && await digest(file.content);
+        if (file && total(head.spans) === file.content.length && (!head.digest || head.digest === now)) authorship.push({ doc, path: file.path, digest: now, spans: head.spans });
+      }
+      return { entries: (await this.entries()).map(({ id, project, ...entry }) => entry), authorship };
+    } catch { return null; }
+  }
+  /** The JSON member of a project ZIP, or null when there is no history or it is too large even without text detail (the authorship stays). */
+  async pack(files) {
+    const data = await this.dump(files); if (!data) return null;
+    data.entries = data.entries.slice(0, MAX_ENTRIES); let text = JSON.stringify(data);
+    if (text.length > MAX_JSON) { for (const entry of data.entries) { entry.changes = []; entry.compacted = true; } text = JSON.stringify(data); }
+    return text.length <= MAX_JSON ? text : null;
+  }
 
   // ---- per-line marks, only while History is open
   shown = false;

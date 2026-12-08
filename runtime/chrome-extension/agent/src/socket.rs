@@ -9,7 +9,7 @@ pub const MAX_REQUEST: usize = 800_000;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const MAX_PATH: usize = 103; // macOS sun_path without its terminator
 
-fn me() -> u32 { unsafe { libc::geteuid() } }
+pub fn me() -> u32 { unsafe { libc::geteuid() } }
 
 /// The directory if it exists and is really ours: not a link, owned by this user, closed to everyone else.
 pub fn directory(create: bool) -> Result<Option<PathBuf>, String> {
@@ -45,21 +45,27 @@ pub fn random() -> Result<String, String> {
 }
 
 /// The other end must run as this user.
-pub fn same_user(stream: &UnixStream) -> bool {
+pub fn same_user(stream: &UnixStream) -> bool { peer_is(stream, me()) }
+
+pub fn peer_is(stream: &UnixStream, expected: u32) -> bool {
     let (mut uid, mut gid) = (0, 0);
-    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == me() }
+    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == expected }
 }
 
 /// Every live tab's connection. Files that are not our own sockets are ignored; sockets nobody listens on are removed.
 pub fn connect_all() -> Result<Vec<UnixStream>, String> {
     let Some(folder) = directory(false)? else { return Ok(vec![]) };
+    connect_in(&folder, me())
+}
+
+fn connect_in(folder: &Path, user: u32) -> Result<Vec<UnixStream>, String> {
     let mut live = vec![];
     for entry in fs::read_dir(folder).map_err(|_| "Agent folder unavailable")?.flatten().take(64) {
         let path = entry.path();
         let ours = entry.file_name().to_str().and_then(|name| name.strip_suffix(".sock")).is_some_and(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !ours || !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_socket() && meta.uid() == me()) { continue; }
+        if !ours || !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_socket() && meta.uid() == user) { continue; }
         match UnixStream::connect(&path) {
-            Ok(stream) if same_user(&stream) => live.push(stream),
+            Ok(stream) if peer_is(&stream, user) => live.push(stream),
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => { let _ = fs::remove_file(&path); }
             Err(_) => (),
@@ -121,6 +127,61 @@ pub fn replace_file(path: &Path, old: &[u8], bytes: &[u8]) -> Result<(), String>
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A short private folder (macOS limits socket paths to 103 bytes), removed with the returned guard.
+    struct Scratch(PathBuf);
+    impl Scratch { fn new(tag: &str) -> Self { let path = PathBuf::from(format!("/tmp/lla-{}-{tag}", std::process::id())); let _ = fs::remove_dir_all(&path); DirBuilder::new().mode(0o700).create(&path).unwrap(); Scratch(path) } }
+    impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    fn sock(folder: &Path) -> PathBuf { folder.join(format!("{}.sock", random().unwrap())) }
+
+    #[test]
+    fn a_stale_socket_is_removed_and_a_live_one_or_a_symlink_is_left_alone() {
+        let (folder, elsewhere) = (Scratch::new("stale"), Scratch::new("stale-out"));
+        let (stale, live) = (sock(&folder.0), sock(&folder.0));
+        drop(UnixListener::bind(&stale).unwrap()); // the helper died: the file stays, nobody listens
+        let _live = UnixListener::bind(&live).unwrap();
+        let outside = sock(&elsewhere.0);
+        drop(UnixListener::bind(&outside).unwrap());
+        let (to_stale, to_live) = (sock(&folder.0), sock(&folder.0));
+        std::os::unix::fs::symlink(&outside, &to_stale).unwrap();
+        std::os::unix::fs::symlink(&live, &to_live).unwrap();
+        assert_eq!(connect_in(&folder.0, me()).unwrap().len(), 1);
+        assert!(fs::symlink_metadata(&stale).is_err(), "the stale socket is replaced");
+        assert!(live.exists());
+        assert!(fs::symlink_metadata(&to_stale).unwrap().file_type().is_symlink() && outside.exists(), "a link is neither followed nor removed");
+        assert!(fs::symlink_metadata(&to_live).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn a_peer_with_the_wrong_user_id_is_refused() {
+        let folder = Scratch::new("user");
+        let live = sock(&folder.0);
+        let _listener = UnixListener::bind(&live).unwrap();
+        assert!(connect_in(&folder.0, me() + 1).unwrap().is_empty());
+        assert!(live.exists(), "a refused live socket is not deleted");
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(same_user(&a) && peer_is(&a, me()) && !peer_is(&a, me() + 1));
+    }
+
+    #[test] // the only test that sets HOME: the environment is shared by the test threads
+    fn a_new_helper_binds_beside_a_stale_socket_and_never_through_a_linked_folder() {
+        let home = Scratch::new("home");
+        std::env::set_var("HOME", &home.0);
+        let first = bind().unwrap();
+        let folder = first.path.parent().unwrap().to_owned();
+        let stale = sock(&folder);
+        drop(UnixListener::bind(&stale).unwrap());
+        let second = bind().unwrap();
+        assert_eq!(connect_all().unwrap().len(), 2, "both live helpers answer");
+        assert!(fs::symlink_metadata(&stale).is_err());
+        assert_eq!(fs::metadata(&second.path).unwrap().permissions().mode() & 0o777, 0o600);
+        drop((first, second));
+        fs::remove_dir_all(&folder).unwrap();
+        let target = Scratch::new("target");
+        std::os::unix::fs::symlink(&target.0, &folder).unwrap();
+        assert!(directory(false).is_err() && bind().is_err(), "a linked agent folder is refused");
+        assert!(fs::read_dir(&target.0).unwrap().next().is_none(), "nothing was created through the link");
+    }
 
     #[test]
     fn a_long_line_from_a_finished_sender_arrives_whole() {
