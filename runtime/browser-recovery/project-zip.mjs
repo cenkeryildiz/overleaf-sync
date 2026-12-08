@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { downloadZip } from './client-zip.mjs';
-export async function projectZip(files) {
+// The history travels as one JSON member (see history.mjs and zip-worker.mjs); an older app imports it as an ordinary text file.
+const HISTORY = '.latex-local/history.json';
+export async function projectZip(files, history) {
   if (!Array.isArray(files) || files.length > 1000) throw Error('Invalid project export');
   const paths = new Set(); let size = 0;
   function* inputs() {
@@ -16,5 +18,6 @@ export async function projectZip(files) {
       yield { name: file.path, input: bytes };
     }
   }
-  return downloadZip(inputs()).blob();
+  const extra = typeof history === 'string' && files.length < 1000 && !files.some(file => file.path === HISTORY) ? [{ name: HISTORY, input: history }] : [];
+  return downloadZip((function* () { yield* inputs(); yield* extra; })()).blob();
 }

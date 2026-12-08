@@ -741,7 +741,7 @@ try {
     input.oncancel = () => input.remove(); input.hidden = true; document.body.append(input); input.click();
   };
   async function exportZip() {
-    try { if (joined) await joined.shared.exportCopy('export'); download(await projectZip(resources()), project.project + '.zip', 'application/zip'); }
+    try { if (joined) await joined.shared.exportCopy('export'); download(await projectZip(resources(), await history?.pack(resources())), project.project + '.zip', 'application/zip'); }
     catch (error) { status(error.message + '. Your source files are retained.', true); }
   }
   if (joined) { // visible state only: every handler above still needs an owner-signed ticket, and the owner re-checks the grant
@@ -765,7 +765,7 @@ try {
   }, true);
   document.querySelector('#local-export').onclick = async () => {
     try { if (joined) await joined.shared.exportCopy('export'); } catch (error) { status(error.message, true); return; }
-    download(JSON.stringify({ schema: 1, project: { ...project, pdf: undefined, synctex: undefined, native: undefined }, files: resources(), history: await history?.dump() ?? undefined }), project.project + '.offline.json', 'application/json');
+    download(JSON.stringify({ schema: 1, project: { ...project, pdf: undefined, synctex: undefined, native: undefined }, files: resources(), history: await history?.dump(resources()) ?? undefined }), project.project + '.offline.json', 'application/json');
   };
   document.querySelector('#local-copies').onclick = async () => {
     try {
@@ -828,7 +828,12 @@ try {
   };
   if (joined) document.querySelector('#local-savecopy').onclick = async () => {
     try {
-      await joined.shared.saveCopy(({ main, resources }) => globalThis.overleafLocalProjects.local(joined.project.native, 'Copy of shared project', resources, main));
+      const live = resources(), kept = await history?.dump(live) ?? undefined; // a copy keeps its history, taken in the same turn as the text
+      await joined.shared.saveCopy(async ({ main, resources }) => {
+        const saved = globalThis.overleafLocalProjects, id = await saved.local(joined.project.native, 'Copy of shared project', resources, main);
+        if (kept) await import('/extension/history.mjs').then(async m => m.restore(id, (await saved.read(id)).files, kept)).catch(() => {}); // the copy exists either way
+        return id;
+      });
       status('A standalone copy was saved in Saved projects.');
     } catch (error) { status(error.message, true); }
   };

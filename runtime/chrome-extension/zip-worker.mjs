@@ -3,6 +3,8 @@ import { ZipReader } from './zipjs/zip-core-reader.js';
 import { BlobReader } from './zipjs/core/io.js';
 const safe = path => typeof path === 'string' && path.length > 0 && path.length <= 1024 &&
   !/[\\\x00-\x1f\x7f:]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..');
+// The history member written by project-zip.mjs: never a project file; anything wrong with it means no history, not a failed import.
+const HISTORY = '.latex-local/history.json', HISTORY_BYTES = 12 * 1024 * 1024;
 function resource(path, bytes) {
   try {
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -14,7 +16,7 @@ function resource(path, bytes) {
 }
 self.onmessage = async ({ data: files }) => {
   try {
-    const resources = [], folders = [], names = new Set(); let total = 0;
+    const resources = [], folders = [], names = new Set(); let total = 0, history;
     const name = path => {
       const directory = path.endsWith('/'), normalized = directory ? path.slice(0, -1) : path;
       if (!safe(normalized) || names.has(normalized) || names.size >= 1000) throw Error('Invalid, duplicate or excessive project paths');
@@ -26,6 +28,16 @@ self.onmessage = async ({ data: files }) => {
       try {
         for await (const file of reader.getEntriesGenerator()) {
           const entry = name(file.filename);
+          if (entry.path === HISTORY && !entry.directory) {
+            if (file.encrypted || !(file.uncompressedSize <= HISTORY_BYTES)) continue;
+            const chunks = []; let size = 0;
+            try {
+              await file.getData(new WritableStream({ write(chunk) { size += chunk.length; if (size > HISTORY_BYTES) throw Error('too large'); chunks.push(chunk); } }), { checkSignature: true, useWebWorkers: false, useCompressionStream: true });
+              history = JSON.parse(await new Blob(chunks).text());
+            } catch { history = undefined; }
+            continue;
+          }
+          if (entry.directory && entry.path === HISTORY.split('/')[0]) continue;
           if (file.encrypted || !Number.isSafeInteger(file.uncompressedSize) || file.uncompressedSize > 64 * 1024 * 1024 - total) throw Error('Encrypted or oversized ZIP entry');
           if (entry.directory) { if (file.uncompressedSize) throw Error('Invalid directory entry'); folders.push(entry.path); continue; }
           const chunks = []; let size = 0;
@@ -46,6 +58,6 @@ self.onmessage = async ({ data: files }) => {
         resources.push(resource(entry.path, new Uint8Array(await file.arrayBuffer())));
       }
     }
-    self.postMessage({ resources, folders });
+    self.postMessage({ resources, folders, history });
   } catch (error) { self.postMessage({ error: error.message }); }
 };

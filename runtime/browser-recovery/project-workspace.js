@@ -180,6 +180,7 @@
           try {
             const id = bundled ? await api.local(bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
               imported ? main.value : 'main.tex', compiler.value, undefined, imported?.folders || []) : await api.blank(template.id, name.value);
+            if (bundled && imported?.history) await import('/extension/history.mjs').then(async m => m.restore(id, (await api.read(id)).files, imported.history)).catch(() => {}); // a project without history is still imported
             location.assign('/recovery/native-workspace.html#' + id);
           }
           catch (error) { report(error.message, true); create.disabled = false; }
