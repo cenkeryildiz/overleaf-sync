@@ -143,3 +143,17 @@ test('an unresolved conflict is named, reviewed without changing anything, then 
   assert.deepEqual(Object.fromEntries(files), { 'main.tex': 'mine\n', 'main (from GitHub).tex': 'theirs\n', 'new.tex': 'n\n' });
   rows = await githubRows(context, host); assert.equal(rows[3].hidden, true, 'resolved: the row is gone'); assert.equal(host.repo.branches.size, 0);
 });
+
+// GH-05 (approved design): People with access.
+test('people with access: the owner invites and removes; a co-owner sees the list and the reason; an invitation is accepted from the row', async () => {
+  const { host, context } = linked(); const repo = host.repo;
+  let rows = await githubRows(context, host), row = rows[5];
+  assert.equal(row.hidden, false); assert.match(text(row), /^ada — owner \(you\)\nCo-owners can save and open/);
+  row.find('input')[0].value = 'grace'; await buttons(row).find(b => b.textContent === 'Invite as co-owner').onclick();
+  assert.match(text(row), /grace — co-owner, invitation not accepted[\s\S]*Invitation sent to grace/); assert.ok(repo.invitations.has('grace'));
+  const theirs = fakeRepoHost(ID, { repo, login: 'grace' }), mine = await githubRows(context, theirs), invited = mine[5];
+  assert.match(text(invited), /Only ada, who owns the repository[\s\S]*ada invited you to ada\/thesis/); assert.equal(invited.find('input').length, 0);
+  await buttons(invited).find(b => b.textContent === 'Accept ada/thesis').onclick(); assert.ok(repo.collaborators.has('grace'));
+  rows = await githubRows(context, host); row = rows[5];
+  await buttons(row).find(b => b.textContent === 'Remove grace').onclick(); assert.match(text(row), /grace no longer has access/); assert.equal(repo.collaborators.has('grace'), false);
+});

@@ -5,6 +5,7 @@ import { settingRow } from './this-computer.mjs';
 import { texHost } from './lan-compile.mjs';
 import { buildSnapshot, pushSnapshot, pullSnapshot } from './github-snapshot.mjs';
 import { listConflicts, reviewConflict, resolve, describe } from './github-merge.mjs';
+import { people as listPeople, invite, remove as removePerson, invitations, accept } from './github-people.mjs';
 
 const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
 const button = (textContent, onclick) => el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent, onclick });
@@ -24,7 +25,10 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   // GH-06 (approved design, 9 December 2026): an unresolved conflict on GitHub is named here, reviewed, and applied only on confirmation.
   const conflict = settingRow({ id: 'github-conflict', title: 'Unresolved conflict on GitHub', control: el('span') });
   const note = conflict.row.querySelector('.ide-setting-description'); if (note?.style) note.style.whiteSpace = 'pre-line'; // one change per line
-  saving.row.hidden = auto.row.hidden = conflict.row.hidden = true;
+  // GH-05 (approved design, 9 December 2026): who has access, invitations by GitHub username, removals that show when one half is incomplete.
+  const access = settingRow({ id: 'github-people', title: 'People with access', control: el('span') });
+  const accessNote = access.row.querySelector('.ide-setting-description'); if (accessNote?.style) accessNote.style.whiteSpace = 'pre-line';
+  saving.row.hidden = auto.row.hidden = conflict.row.hidden = access.row.hidden = true;
   const control = row => row.row.querySelector('.ide-setting-input');
   let polling = 0; // generation: a newer connect or a disconnect stops an older poll loop
 
@@ -44,9 +48,10 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (bound?.state === 'bound') {
       project.describe(`Linked to the private repository ${bound.repository}.`);
       set(project, el('a', { href: `https://github.com/${bound.repository}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }));
-      renderAuto(); await renderSaving(bound); await renderConflict();
+      renderAuto(); await renderSaving(bound); await renderConflict(); await renderPeople();
       return;
     }
+    await renderPeople(); // invitations to this account can be accepted from any project
     project.describe('Creates a private repository in your GitHub account for this project. Saving to it uploads the project’s files, its PDF and its edit history to GitHub, a third-party service; people you add to the repository can read them. Editing and compiling here keep working offline.');
     const name = el('input', { type: 'text', className: 'form-control form-control-sm', ariaLabel: 'Repository name', placeholder: 'repository-name', value: bound?.name ?? '', maxLength: 100, spellcheck: false });
     const create = button(bound ? 'Retry' : 'Create private repository', async () => {
@@ -143,6 +148,32 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     const later = button('Not now', () => { review = null; renderConflict(); });
     set(apply, later);
   };
+  let peopleNote = '';
+  const renderPeople = async () => {
+    const id = context.project(), bound = status.projects?.find(p => p.project === id && p.state === 'bound'), room = context.room?.() ?? null, nodes = [], lines = [];
+    const act = (label, work) => button(label, async () => { peopleNote = 'Working…'; try { peopleNote = (await work()) ?? ''; } catch (error) { peopleNote = error.message; } await renderPeople(); });
+    if (bound && status.connected) {
+      try {
+        const list = await listPeople(host, id, room);
+        for (const row of list.rows) {
+          lines.push(row.label);
+          if (row.action === 'remove') nodes.push(act(`Remove ${row.login}`, async () => (await removePerson(host, id, row.login, room)).done ? `${row.login} no longer has access.` : `Removal of ${row.login} is not complete yet; press Retry.`));
+          if (row.action === 'retry_remove') nodes.push(act(`Retry ${row.login}`, async () => (await removePerson(host, id, row.login, room)).done ? `${row.login} no longer has access.` : `Removal of ${row.login} is still not complete.`));
+          if (row.action === 'retry_invite') nodes.push(act(`Retry ${row.login}`, async () => { await invite(host, id, row.login, { room }); return `Invitation sent to ${row.login}.`; }));
+        }
+        if (list.can_invite) {
+          const name = el('input', { type: 'text', className: 'form-control form-control-sm', ariaLabel: 'GitHub username', placeholder: 'GitHub username', maxLength: 39, spellcheck: false });
+          nodes.push(name, act('Invite as co-owner', async () => { const r = await invite(host, id, name.value, { room }); return r.state === 'collaborator' ? `${name.value.trim()} is a co-owner.` : `Invitation sent to ${name.value.trim()}. They accept it on GitHub or in Settings › GitHub.`; }));
+          lines.push('Co-owners can save and open this project from their own computer. People who only join live sessions need no GitHub access.');
+        } else if (list.why) lines.push(list.why);
+      } catch (error) { lines.push(`The list could not be read: ${error.message}`); }
+    }
+    const mine = status.connected ? await invitations(host).catch(() => []) : [];
+    for (const inv of mine) { lines.push(`${inv.inviter ?? 'Someone'} invited you to ${inv.full_name}`); nodes.push(act(`Accept ${inv.full_name}`, async () => { await accept(host, inv.id); return `You can now open ${inv.full_name} from Projects on GitHub.`; })); }
+    access.row.hidden = !lines.length;
+    if (peopleNote) { lines.push(peopleNote); peopleNote = ''; }
+    access.describe(lines.join('\n')); control(access).replaceChildren(...nodes);
+  };
   const connect = async () => {
     const mine = ++polling;
     let code;
@@ -159,5 +190,5 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (mine === polling) await render();
   };
   await render();
-  return [account.row, project.row, saving.row, conflict.row, auto.row];
+  return [account.row, project.row, saving.row, conflict.row, auto.row, access.row];
 }

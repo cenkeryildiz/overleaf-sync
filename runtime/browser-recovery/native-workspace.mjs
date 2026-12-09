@@ -440,7 +440,11 @@ try {
     if (!joined) Promise.all([import('/extension/github-sync.mjs'), import('/extension/lan-compile.mjs')]).then(async ([m, c]) => {
       const host = c.texHost(), view = () => lan ? lan.publishView ?? { me: 'host', coordinator: 'host', roles: { host: 'copy' }, succession: [] } : null; // a LAN host is always the coordinator
       const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, apply: context.applyIncoming, room: view }).start();
-      Object.assign(context, { host, sync }); gitTouch = () => sync.touch();
+      // GH-05 (github-people.mjs): the internet room this computer owns, for removals that cover both the room and GitHub
+      const room = () => lan?.internetRoom ? { members: lan.internetRoom.members, remove: key => lan.internetRoom.remove(key) } : null;
+      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch();
+      const people = () => import('/extension/github-people.mjs').then(p => p.revokeStale(host, project.id, room())).catch(error => console.warn('[github] access check:', error.message));
+      { const before = lanEvents.onMembers; lanEvents.onMembers = (...a) => { const r = before?.(...a); people(); return r; }; } // a linked member removed or limited to live work loses repository access
       for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed
       addEventListener('pagehide', () => { sync.final().catch(() => {}); }); // best effort only: the queue is already stored
     }).catch(error => console.warn('[github] saving unavailable:', error.message));
