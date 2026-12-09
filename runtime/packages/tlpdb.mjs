@@ -1,70 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // TEX-PKG-01: TeX Live package database (texlive.tlpdb) -> package records, dependency closure and what the in-browser
-// compiler can activate. Pure; the caller verifies the tlpdb's signature first (openpgp.mjs).
-const NONFREE = new Set(['', 'noinfo', 'nosell', 'nocommercial', 'other-nonfree', 'unknown']);
-const NEEDS = [[/^addKanjiMap\b/, 'Kanji font map'], [/^AddFormat\b/, 'format file'], [/^AddHyphen\b/, 'hyphenation patterns']];
+// compiler can activate. The rules live in runtime/core/src/pkg/tlpdb.rs; the caller verifies the tlpdb's signature first (openpgp.mjs).
+// A database stays inside the core instance behind an id (a few at most; `dropTlpdb` frees one). A Map this module did not parse
+// (read back from storage) is sent over once on its first query, and again if the core evicted it.
+// core.mjs sits beside the extension's packages/ folder when packaged and in chrome-extension/ in the repository.
+const { call, run } = await import('../core.mjs').catch(() => import('../chrome-extension/core.mjs'));
+const encoder = new TextEncoder(), decoder = new TextDecoder(), GONE = 'Package list is no longer loaded', ids = new WeakMap();
+const json = bytes => JSON.parse(decoder.decode(bytes));
+
+function query(db, op, args) {
+  for (let again = true; ; again = false) {
+    let id = ids.get(db);
+    if (id === undefined) { id = call('pkg.tlpdb_load', null, encoder.encode(JSON.stringify([...db.values()]))).result.id; ids.set(db, id); }
+    try { return call(op, { ...args, id }); } catch (error) { if (!again || error.message !== GONE) throw error; ids.delete(db); }
+  }
+}
+/** Frees the core's copy of a database; the Map itself stays usable (it is sent over again on its next query). */
+export function dropTlpdb(db) { const id = ids.get(db); if (id !== undefined) { ids.delete(db); run('pkg.tlpdb_drop', { id }); } }
 
 /** Only declared, package-owned maps are activated; no updmap command is executed. */
-export function fontMaps(pkg) {
-  return pkg.executes.filter(e => /^add(?:Mixed)?Map\b/.test(e)).map(e => {
-    const name = e.match(/^add(?:Mixed)?Map\s+([A-Za-z0-9][A-Za-z0-9._+-]*\.map)$/)?.[1];
-    const paths = name ? pkg.runfiles.filter(p => p.startsWith('fonts/map/') && p.endsWith('/' + name)) : [];
-    if (paths.length !== 1) throw Error('font map must name exactly one file in this package');
-    return paths[0];
-  });
-}
+export const fontMaps = pkg => run('pkg.tlpdb_font_maps', { pkg }).maps;
 
-/** One entry per package: {name, revision, category, depends, runfiles (texmf-dist relative), size, sha512, license, shortdesc, executes}. */
+/** One entry per package: {name, revision, category, depends, runfiles (texmf-dist relative), size, sha512, license, shortdesc, executes}. `text`: the catalog as a string or UTF-8 bytes. */
 export function parseTlpdb(text) {
-  const db = new Map(); let cur = null, section = null;
-  for (const line of text.split('\n')) {
-    if (!line) { cur = section = null; continue; }
-    if (line.startsWith('name ')) { cur = { name: line.slice(5), revision: 0, category: '', depends: [], runfiles: [], size: 0, sha512: '', license: '', shortdesc: '', executes: [] }; db.set(cur.name, cur); section = null; continue; }
-    if (!cur) continue;
-    if (line[0] === ' ') { if (section === 'run') cur.runfiles.push(line.trim().split(' ')[0].replace(/^(?:RELOC|texmf-dist)\//, '')); continue; }
-    const space = line.indexOf(' '), key = space < 0 ? line : line.slice(0, space), value = space < 0 ? '' : line.slice(space + 1);
-    section = key === 'runfiles' ? 'run' : null;
-    if (key === 'revision') cur.revision = Number(value);
-    else if (key === 'category') cur.category = value;
-    else if (key === 'depend') cur.depends.push(value);
-    else if (key === 'containersize') cur.size = Number(value);
-    else if (key === 'containerchecksum') cur.sha512 = value;
-    else if (key === 'catalogue-license') cur.license = value;
-    else if (key === 'shortdesc') cur.shortdesc = value;
-    else if (key === 'execute') cur.executes.push(value);
-  }
-  return db;
+  const { result, bytes } = call('pkg.tlpdb_parse', null, typeof text === 'string' ? encoder.encode(text) : text);
+  const db = new Map(json(bytes).map(p => [p.name, p])); ids.set(db, result.id); return db;
 }
 
 /** Why the in-browser compiler cannot use this package, or null when it can. */
-export function unsupported(pkg) {
-  if (!pkg) return 'not in TeX Live';
-  if (pkg.category !== 'Package') return `a TeX Live ${pkg.category || 'entry'}, not a single package`;
-  for (const exec of pkg.executes) for (const [pattern, what] of NEEDS) if (pattern.test(exec)) return `needs a ${what}, which the in-browser compiler cannot add`;
-  try { fontMaps(pkg); } catch (error) { return error.message; }
-  if (!/^[0-9a-f]{128}$/.test(pkg.sha512) || !(pkg.size > 0)) return 'has no checksum in the catalog';
-  const licenses = pkg.license.split(/\s+/).filter(Boolean);
-  if (!licenses.length || licenses.some(l => NONFREE.has(l))) return `licence ${pkg.license || 'not stated'} does not allow redistribution here`;
-  return null;
-}
+export const unsupported = pkg => run('pkg.tlpdb_unsupported', { pkg: pkg ?? null }).reason;
 
 /** Packages to install for `names`: transitive dependencies not already present; cycles are visited once. */
 export function closure(db, names, present) {
-  const install = [], blocked = [], seen = new Set(), queue = [...names];
-  while (queue.length) {
-    const name = queue.shift(); if (seen.has(name) || name.endsWith('.ARCH')) continue; seen.add(name);   // .ARCH: platform binaries, not TeX input
-    if (present(name)) continue;
-    const pkg = db.get(name), why = unsupported(pkg);
-    if (why) { blocked.push({ name, reason: why }); continue; }
-    install.push(pkg); queue.push(...pkg.depends);
-  }
-  return { install, blocked, bytes: install.reduce((sum, p) => sum + p.size, 0) };
+  names = [...names];
+  const consulted = query(db, 'pkg.tlpdb_reach', { names }).result.names;   // `present` is a JS callback: ask it about every name the walk can meet
+  const { install, blocked, bytes } = query(db, 'pkg.tlpdb_closure', { names, present: consulted.filter(name => present(name)) }).result;
+  return { install: install.map(name => db.get(name)), blocked, bytes };
 }
 
-const INPUT = /\.(?:sty|cls|clo|def|cfg|fd|ldf|tex|bst|bbx|cbx|lbx|dbx|tfm|vf|pfb|otf|ttf|enc|map|ist)$/i;
 /** Basename -> package for TeX input files, to resolve "File `x.sty' not found" and \usepackage names. */
-export function fileIndex(db) {
-  const index = new Map();
-  for (const pkg of db.values()) for (const path of pkg.runfiles) if (INPUT.test(path)) { const base = path.slice(path.lastIndexOf('/') + 1); if (!index.has(base)) index.set(base, pkg.name); }
-  return index;
-}
+export const fileIndex = db => new Map(json(query(db, 'pkg.tlpdb_file_index', {}).bytes));
