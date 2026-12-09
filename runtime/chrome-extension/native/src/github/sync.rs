@@ -47,7 +47,7 @@ impl Sha1 {
 pub(super) fn blob_id(bytes: &[u8]) -> String { let mut s = Sha1::new(); s.update(format!("blob {}\0", bytes.len()).as_bytes()); s.update(bytes); s.finish() }
 
 fn is_sha(value: &str) -> bool { value.len() == 40 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) }
-fn branch_ok(value: &str) -> bool { !value.is_empty() && value.len() <= 100 && !value.contains("..") && !value.starts_with(['/', '.', '-']) && !value.ends_with(['/', '.']) && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) }
+pub(super) fn branch_ok(value: &str) -> bool { !value.is_empty() && value.len() <= 100 && !value.contains("..") && !value.starts_with(['/', '.', '-']) && !value.ends_with(['/', '.']) && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) }
 /// A path GitHub will store and the helper will handle: the compile path rules, no `.git` component (Git refuses it) and nothing
 /// under `.github/workflows` (a snapshot commit must never start a GitHub Actions run).
 fn path_ok(path: &str) -> Result<(), String> {
@@ -57,7 +57,7 @@ fn path_ok(path: &str) -> Result<(), String> {
     Ok(())
 }
 /// Split a bound project's repository name into its two validated parts.
-fn parts(full: &str) -> Result<(&str, &str), String> { full.split_once('/').filter(|(o, n)| valid_login(o) && valid_name(n)).ok_or_else(|| "Invalid repository".to_string()) }
+pub(super) fn parts(full: &str) -> Result<(&str, &str), String> { full.split_once('/').filter(|(o, n)| valid_login(o) && valid_name(n)).ok_or_else(|| "Invalid repository".to_string()) }
 
 pub(super) struct File { size: usize, sha256: String, pub(super) bytes: Vec<u8> }
 /// One snapshot being uploaded by the browser in chunks; kept in memory (at most 96 MiB), dropped by commit, a new begin or an error.
@@ -73,18 +73,19 @@ impl Github {
         if entry["state"] != "bound" || !entry["repository_id"].is_u64() { return Err("Create the private repository for this project first".into()); }
         parts(entry["full_name"].as_str().unwrap_or(""))?; Ok(entry)
     }
-    /// The bound repository, confirmed by its immutable id and still private and writable, with its default branch.
-    fn repository(&self, entry: &Value) -> Result<(String, String), String> {
-        let full = entry["full_name"].as_str().unwrap_or("");
-        let (status, repo) = self.api("GET", &format!("/repos/{full}"), None)?;
-        if status != 200 { return Err(self.fail("permission", None, &format!("GitHub cannot find or open {full} ({status}). It may have been renamed or deleted, or your access changed. This project is unchanged"))); }
-        if repo["id"] != entry["repository_id"] { return Err(self.fail("permission", None, &format!("{full} is no longer the repository this project was linked to. Nothing was changed"))); }
-        if repo["private"] != true { return Err(self.fail("permission", None, &format!("{full} is no longer private; nothing was uploaded"))); }
-        if repo["permissions"]["push"] == false { return Err(self.fail("permission", None, &format!("You no longer have write access to {full}"))); }
-        let branch = repo["default_branch"].as_str().filter(|b| branch_ok(b)).ok_or("GitHub did not name the repository's main branch")?;
-        Ok((full.to_string(), branch.to_string()))
+    /// The bound repository, found by its immutable id (so a rename or transfer is followed, never duplicated) and still private and
+    /// writable (readable, for a read-only use), with its default branch. A new name is recorded in the journal; the link stays the id.
+    fn repository(&self, project: &str, entry: &Value, write: bool) -> Result<(String, String), String> {
+        let recorded = entry["full_name"].as_str().unwrap_or("");
+        let (full, branch) = self.reach(entry["repository_id"].as_u64().ok_or("Invalid repository")?, recorded, write)?;
+        if full != recorded {
+            let mut journal = self.read_journal(); let (owner, name) = parts(&full)?;
+            journal[project]["full_name"] = json!(full); journal[project]["owner"] = json!(owner); journal[project]["name"] = json!(name);
+            let _ = self.write_journal(&journal); // best effort: the next use records it again
+        }
+        Ok((full, branch))
     }
-    fn head(&self, full: &str, branch: &str) -> Result<String, String> {
+    pub(super) fn head(&self, full: &str, branch: &str) -> Result<String, String> {
         let (status, r) = self.api("GET", &format!("/repos/{full}/git/ref/heads/{branch}"), None)?;
         r["object"]["sha"].as_str().filter(|s| status == 200 && is_sha(s)).map(String::from).ok_or_else(|| format!("GitHub could not read {full}'s main branch ({status})"))
     }
@@ -112,7 +113,7 @@ impl Github {
         match kind { Some(kind) => self.fail(kind, None, &format!("{what} ({status}); nothing was published")), None => format!("{what} ({status}); nothing was published") }
     }
     pub(super) fn check(&self, project: &str) -> Result<Value, String> {
-        let entry = self.bound(project)?; let (full, branch) = self.repository(&entry)?; let head = self.head(&full, &branch)?;
+        let entry = self.bound(project)?; let (full, branch) = self.repository(project, &entry, true)?; let head = self.head(&full, &branch)?;
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
         Ok(json!({"head": head, "changed": !ours && entry["head"].is_string()}))
     }
@@ -156,7 +157,7 @@ impl Github {
         let mut desired: BTreeMap<&str, (String, &[u8])> = staged.files.iter().map(|(p, f)| (p.as_str(), (blob_id(&f.bytes), f.bytes.as_slice()))).collect();
         desired.insert(MARKER, (blob_id(&marker), &marker));
 
-        let entry = self.bound(project)?; let (full, branch) = self.repository(&entry)?;
+        let entry = self.bound(project)?; let (full, branch) = self.repository(project, &entry, true)?;
         let head = self.head(&full, &branch)?;
         let (_, remote) = self.tree(&full, &head)?;
         let mut journal = self.read_journal();
@@ -208,14 +209,24 @@ impl Github {
         Ok(bytes)
     }
     /// Fetch the latest snapshot into memory, verified against its manifest; the browser then reads it in chunks. Nothing local changes.
-    pub(super) fn pull(&mut self, project: &str) -> Result<Value, String> {
+    /// `{project}` reads the repository bound to that project; `{repository_id}` (GH-04) reads one that is not linked yet, read-only, to open it
+    /// as a new copy or to compare it. Either way the marker must be one this version understands, and nothing local or in the journal changes.
+    pub(super) fn pull(&mut self, value: &Value) -> Result<Value, String> {
         self.pulled = None;
-        let entry = self.bound(project)?; let (full, branch) = self.repository(&entry)?; let head = self.head(&full, &branch)?;
+        let (full, branch, expected) = match (value["project"].as_str(), value["repository_id"].as_u64()) {
+            (Some(project), None) => { let entry = self.bound(project)?; let (full, branch) = self.repository(project, &entry, false)?; (full, branch, Some(project)) }
+            (None, Some(id)) => { let (full, branch) = self.reach(id, "this repository", false)?; (full, branch, None) }
+            _ => return Err("Name a project or a repository".into()),
+        };
+        let head = self.head(&full, &branch)?;
         let (_, remote) = self.tree(&full, &head)?;
         let plain = |p: &str| remote.get(p).filter(|(id, _)| id != "-");
         let (id, size) = plain(MARKER).ok_or("This repository has no LaTeX Local project in it")?;
         let marker: Value = serde_json::from_slice(&self.blob(&full, id, *size)?).map_err(|_| "Invalid project marker")?;
-        if marker["format"] != "latex-local-project" || marker["project"] != project { return Err("This repository belongs to a different project".into()); }
+        let (state, found) = latex_core::binding::marker_state(&marker);
+        if state == "schema" { return Err("This project was made by a version of LaTeX Local this one does not know; nothing was opened".into()); }
+        let project = match expected { Some(project) => if marker["format"] != latex_core::binding::FORMAT || marker["project"] != project { return Err("This repository belongs to a different project".into()); } else { project.to_string() },
+            None => found.map(String::from).ok_or("This repository has no valid LaTeX Local project marker")? };
         let (id, size) = plain(SNAPSHOT).ok_or("Nothing was saved to this repository yet")?;
         if *size > 4 * 1024 * 1024 { return Err("The snapshot manifest is too large".into()); }
         let manifest_bytes = self.blob(&full, id, *size)?;
@@ -244,7 +255,7 @@ impl Github {
         let ignored: Vec<&String> = remote.keys().filter(|p| !files.contains_key(*p) && p.as_str() != MARKER).take(20).collect();
         let listing: Vec<Value> = files.iter().map(|(p, b)| json!({"path": p, "size": b.len()})).collect();
         self.pulled = Some(Pulled { files });
-        Ok(json!({"commit": head, "digest": manifest["digest"], "files": listing, "ignored": ignored}))
+        Ok(json!({"commit": head, "digest": manifest["digest"], "files": listing, "ignored": ignored, "project": project}))
     }
     pub(super) fn pull_read(&self, value: &Value) -> Result<Value, String> {
         let bytes = self.pulled.as_ref().ok_or("Nothing was fetched")?.files.get(field(value, "path")?).ok_or("Unknown snapshot file")?;

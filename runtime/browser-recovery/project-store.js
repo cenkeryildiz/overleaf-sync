@@ -48,7 +48,7 @@
     if (pdf) rc('pdf_check', { pdf: await pdfFacts(pdf), context: 'create' });
     if (native) rc('native_check', { native, size: JSON.stringify(native).length });
     const documents = new Map(payload.documents.map(doc => [doc.path, doc]));
-    const workspace = { id: crypto.randomUUID(), account, project, main: source.main, compiler: source.compiler,
+    const workspace = { id: options.id ?? crypto.randomUUID(), account, project, main: source.main, compiler: source.compiler,
       preparedAt: Date.now(), pdf: pdf || null, digest: source.digest, bytes, ...(native ? { native } : {}),
       ...(options.localOnly ? { localOnly: true, name: options.name } : {}), folders };
     await transaction(['projects', 'files'], 'readwrite', (tx, result) => {
@@ -105,8 +105,8 @@
     if (!source.native) throw Error('Prepare the native editor while connected first');
     return local(source.native, name, [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }], 'main.tex', 'pdflatex', source.account);
   }
-  async function local(native, name, resources, main, compiler = 'pdflatex', account = newId(), folders = []) {
-    await ready();
+  async function local(native, name, resources, main, compiler = 'pdflatex', account = newId(), folders = [], id) {
+    await ready(); if (id !== undefined) rc('workspace_id', { value: id }); // GH-04: a copy of a GitHub project keeps the project's UUID; storing it can only add, never replace
     rc('local_check', { native: { scripts: native?.scripts?.length, meta: native?.meta?.length }, name, folders, main,
       resources: Array.isArray(resources) ? resources.map(file => ({ path: file?.path, text: typeof file?.content === 'string' })) : null });
     const project = newId();
@@ -114,7 +114,7 @@
     snapshot.digest = await sha256(JSON.stringify(snapshot));
     return create({ user: account, project, source: snapshot, documents: resources.filter(file => typeof file.content === 'string')
       .map(file => ({ path: file.path, id: newId(), version: 0 })) },
-      account, project, null, { ...native, projectMeta: {} }, { localOnly: true, name: name.trim(), folders });
+      account, project, null, { ...native, projectMeta: {} }, { localOnly: true, name: name.trim(), folders, ...(id !== undefined ? { id } : {}) });
   }
   async function add(project, kind, name) {
     await ready(); rc('add_check', { kind, name });

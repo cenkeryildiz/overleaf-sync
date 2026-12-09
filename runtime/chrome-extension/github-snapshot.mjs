@@ -77,8 +77,8 @@ function resource(path, bytes) {
   return { path, data: b64(bytes) };
 }
 /** Fetch the latest snapshot, check every file against the manifest and recompute the digest. Nothing local changes. */
-export async function pullSnapshot(host, project) {
-  const head = await host.github('pull', { project });
+export async function pullSnapshot(host, project, repository) { // `repository` (GH-04): read one that is not linked yet, by its numeric id
+  const head = await host.github('pull', repository ? { repository_id: repository } : { project });
   try {
     const manifest = JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT)));
     run('github.check', { manifest, reviewMax: REVIEW_LIMITS.bytes + 16384 }); // shape, limits, safe unreserved unique names, the main file among them
@@ -108,14 +108,14 @@ export async function pullSnapshot(host, project) {
       pdf = new Blob([bytes], { type: 'application/pdf' });
     }
     if (await digestOf(manifest) !== manifest.digest) throw Error('The snapshot digest does not match its contents; nothing was opened');
-    return { commit: head.commit, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
+    return { commit: head.commit, project: head.project, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
       pdfStale: !!manifest.pdf?.stale, omitted, ignored: head.ignored ?? [] };
   } finally { await host.github('pull_end', {}).catch(() => {}); }
 }
 
 /** Open a pulled snapshot as a NEW local project (never the open one). `store` is overleafLocalProjects; `native` the bundled editor data. */
-export async function openCopy(store, native, name, pulled) {
-  const id = await store.local(native, name, pulled.resources, pulled.main, pulled.compiler, undefined, pulled.folders);
+export async function openCopy(store, native, name, pulled, projectId) { // projectId (GH-04): the copy keeps the shared project's UUID
+  const id = await store.local(native, name, pulled.resources, pulled.main, pulled.compiler, undefined, pulled.folders, projectId);
   const done = { id, history: false, pdf: false, review: false };
   if (pulled.history) done.history = await import('./history.mjs').then(async m => m.restore(id, (await store.read(id)).files, pulled.history)).catch(() => false);
   if (pulled.review?.length) done.review = await store.setMeta(id, 'review', pulled.review).then(() => true, () => false); // the seed of the copy's own room

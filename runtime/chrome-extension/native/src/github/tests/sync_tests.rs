@@ -9,7 +9,7 @@ const REVIEW: &str = ".latex-local/review.json";
 fn hash(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 fn digest(n: u32) -> String { format!("{n:064x}") }
 /// A bound project whose repository was just created: README and marker only, as provisioning leaves it.
-fn bound() -> (Github, Rc<Fake>, PathBuf) {
+pub(super) fn bound() -> (Github, Rc<Fake>, PathBuf) {
     let (mut gh, fake, _, dir) = setup(); connect(&mut gh);
     gh.write_journal(&json!({P: {"name": "thesis", "owner": "ada", "state": "bound", "repository_id": 77, "full_name": "ada/thesis"}})).unwrap();
     fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 77, "private": true, "default_branch": "main", "full_name": "ada/thesis"}));
@@ -31,9 +31,9 @@ fn stage(gh: &mut Github, project: &str, files: &[(&str, &[u8])], n: u32) -> Res
     for (path, bytes) in &all { for (i, chunk) in bytes.chunks(7).enumerate() { gh.handle("github_push_chunk", &json!({"path": path, "offset": i * 7, "data": STANDARD.encode(chunk)}))?; } }
     Ok(())
 }
-fn push(gh: &mut Github, files: &[(&str, &[u8])], n: u32) -> Result<Value, String> { stage(gh, P, files, n)?; gh.handle("github_push_commit", &json!({})) }
+pub(super) fn push(gh: &mut Github, files: &[(&str, &[u8])], n: u32) -> Result<Value, String> { stage(gh, P, files, n)?; gh.handle("github_push_commit", &json!({})) }
 fn calls(fake: &Fake, key: &str) -> u32 { fake.git.borrow().calls.get(key).copied().unwrap_or(0) }
-const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), ("figs/a.png", &[0, 1, 2, 255, 254])];
+pub(super) const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), ("figs/a.png", &[0, 1, 2, 255, 254])];
 
 #[test] fn git_blob_ids_match_git() {
     assert_eq!(blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
@@ -126,8 +126,8 @@ const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), (
 }
 #[test] fn a_repository_that_is_not_the_bound_one_is_never_written() {
     let (mut gh, fake, dir) = bound();
-    fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 99, "private": true, "default_branch": "main"})); // deleted and re-created, or renamed over
-    assert!(push(&mut gh, &BASE, 1).unwrap_err().contains("no longer the repository"));
+    fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 99, "private": true, "default_branch": "main"})); // deleted and re-created: another id under the old name
+    assert!(push(&mut gh, &BASE, 1).unwrap_err().contains("cannot find or open"));
     fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 77, "private": false, "default_branch": "main"}));
     assert!(push(&mut gh, &BASE, 1).unwrap_err().contains("no longer private"));
     fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 77, "private": true, "default_branch": "main", "permissions": {"push": false}}));
