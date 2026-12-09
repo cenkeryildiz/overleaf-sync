@@ -19,7 +19,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 **4. What to do, in this order.** Each item's acceptance is its row in this plan.
 1. ~~**GH-06**~~ done 2026-12-09 (`79ee367`; checkpoint at the top of 6A.7). Real-GitHub and two-device runs remain for GH-10.
 2. **GH-05** (co-owners and permissions; decision recorded: personal repositories). Keep changes to native request guards small, because the helper merge below touches them.
-3. **LAN-R02 memory budget**: a 20 MB transfer peaks at about 85–107 MiB against a 20 MB budget (`test/lan-transfer*`). Find the copies first; do not raise the budget.
+3. ~~**LAN-R02 memory budget**~~ resolved before this list was written (`46feaa3`, `32409bb`); measured 2026-12-09, see the checkpoint at the top of 6A.7.
 
 **Do not start these** (being done on the owner's Mac, or needing it):
 - Merging the four native helpers into one `latex-local-host`: stopped by the user; unfinished WIP is only on the owner's Mac (`work/one-helper-20261209`, not pushed).
@@ -44,7 +44,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 **Claims:**
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
 - GH-05 — claimed by Claude on second computer, 2026-12-09 16:05 CET; branch `work/GH-05-20261209`.
-- LAN-R02 — claimed by Claude on second computer (subagent), 2026-12-09 16:05 CET; branch `work/LAN-R02-20261209`.
+- LAN-R02 — done, no code change: already resolved by `46feaa3`/`32409bb` (RC-03); see the 2026-12-09 16:30 checkpoint.
 
 ## 0. Goal and order of work
 
@@ -500,6 +500,8 @@ Common rules: implementation checkout is a new worktree based on the branch hold
 - **Q5 decided (user, 1 December 2026):** Stage 5 is first in order (section 0).
 
 ### 6A.7 Checkpoint — 1 December 2026 (Europe/Madrid)
+
+**Checkpoint — 2026-12-09 16:30 CET, Claude (second computer, subagent measurement) — LAN-R02 closed without a code change.** The 85–107 MiB figure predates `46feaa3` (64 KiB chunks announced in the manifest) and `32409bb` (base64/digest rules in latex-core); the 137 MiB of the 2026-11-28 row came from the older installed modules. Same machine (Node 26.14), same 21.6 MiB / 3-file input, test metric heapUsed+arrayBuffers+external: `4da6d79` (before `46feaa3`) 106–107 MiB (~4.9×), 0.14–0.15 s; `4bef25a` 58–70 MiB over 9 isolated runs (2.7–3.2×), 0.17–0.19 s; 67 MiB inside full `npm test`. The test asserts `peak < 5 * total` (`test/lan-transfer.test.mjs:164`) and passes. Floor: the receiver must hold the assembled files and the metric counts each ArrayBuffer twice (one 21.6 MiB array scores 43.2 MiB), so ~2.0× is inherent; the remaining 10–25 MiB above it is transient digest/chunk garbage. Removing it needs streaming whole-file hashing, deliberately kept on Web Crypto in `0fd21d5` so the page never freezes: not changed. Checks: the nine LAN test files 3× all pass; `npm test` 435/1 skip/0 fail; typecheck, validate. Not run: helper integration/loopback scripts. Branch `work/LAN-R02-20261209` = `4bef25a` (no commits).
 
 **Checkpoint — 2026-12-09 15:50 CET, Claude (second computer) — GH-06 merged `79ee367` into `work/agents-20261201`.** Branch `work/GH-06-20261209` (`e8d5619`, `cd233c5`, `90ae0d3`).
 - Helper (`native/src/github/sync.rs`): a save that meets a newer head is kept as a commit on `latex-local-conflict/<digest16>` (parent: the last common version, else the head met), never on main; a repeat or a lost answer finds the same branch (no second commit); the commit message carries an untrusted record (digest, base, head, login, time). New op `github_conflicts` (prefix listing, ≤20, malformed records listed as invalid). `github_pull` reads at a `commit`, optionally `manifest_only`. A resolution names `expect` (the head it was reviewed against) and `merge` (conflict commits, ≤8): refused when the head moved or a conflict is no longer open; the commit's parents are `[head, …conflicts]`, then the conflict branches are deleted (their commits stay reachable from main). `github_check` counts any content beyond a new repository's README as a change for a computer with no common version (closes GH-03's gap).
