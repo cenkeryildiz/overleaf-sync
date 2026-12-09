@@ -179,6 +179,7 @@ function facade(ctx) {
     /** GH-03: what the GitHub saving rule needs (github.sync_publisher): who coordinates, each member's role and the take-over order of those present. */
     get publishView() { return { me: ctx.identity.key, coordinator: coord ? ctx.identity.key : ctx.claim?.key ?? null, roles: Object.fromEntries((ctx.membership?.members ?? []).map(m => [m.key, m.role])), succession: coord ? coord.succession() : ctx.succession ?? [] }; },
     get ownerKey() { return ctx.membership?.owner; },
+    get backupKey() { return ctx.membership?.backup ?? null; },
     get frozen() { return !!ctx.membership?.frozen; },
     get session() { return session(); },
     /** SU-01: this computer's path to the coordinator ({path, why}), or per peer when it coordinates (p2pHelper.paths). */
