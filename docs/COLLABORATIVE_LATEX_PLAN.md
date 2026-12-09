@@ -44,6 +44,9 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 **Claims:**
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
 - GH-05 — done `6fb7e8e` (merge of `work/GH-05-20261209`), Claude on second computer, 2026-12-09.
+- GH-07 — claimed by Claude on second computer (subagent, reviewed), 2026-12-09 evening CET; branch `work/GH-07-20261209`.
+- GH-08 — claimed by Claude on second computer (subagent, reviewed), 2026-12-09 evening CET; branch `work/GH-08-20261209`.
+- GH-10 real-account checks of GH-01…GH-06 — claimed by Claude on second computer, 2026-12-09 evening CET (user approved real accounts: cenkeryildiz plus a second account; disposable private `latex-local-test-*` repositories, deleted afterwards).
 - LAN-R02 — done, no code change: already resolved by `46feaa3`/`32409bb` (RC-03); see the 2026-12-09 16:30 checkpoint.
 
 ## 0. Goal and order of work
@@ -570,6 +573,12 @@ Plan text only; no code, test, build, install, commit or push. Facts read, not r
 **Request — 8 December 2026:** replace S6-04 with optional private GitHub storage for individual projects and persistent collaboration. Local editing, compilation and recovery stay primary and work offline; P2P remains the real-time transport. GitHub is required only for projects whose participants want independent persistent access when every other participant is offline. No dedicated application server, new paid infrastructure or background external service. No arbitrary existing-repository connection in the first version. Ordinary use asks for account consent and a project name, not Git commands, branches or tokens.
 
 **Verified by reading, not executed here:** `~/overleaf-agent/runtime/browser-recovery/project-zip.mjs` uses the existing ZIP writer and validates paths with 1,000-file/80 MiB export bounds; `.latex-local/history.json` is omitted at the file-count limit or on a name collision. `runtime/chrome-extension/history.mjs` can compact detail or return no packed history when over its bound. `p2p-reconcile.mjs:planMerge` compares file digests against a common base and keeps conflicting versions; it is not itself a durable GitHub conflict store. `this-computer.mjs` extends the existing Settings dialog; `agent.mjs` gates the current project's tools before and after a call. These are reuse points, not proof of complete snapshot serialization, settings migration, safe remote sync or GitHub authentication. Reconcile this active checkout with the authoritative plan before implementation; do not build from the older dirty Kod tree by accident.
+
+**Decision — 9 December 2026 (user, GH-07 UI):** the existing History panel gets a "Saved on GitHub" view next to "This computer": the recent checkpoints (default 20, configurable later in Settings) with date and who saved, each with Compare (changed files, then a file's differences) and Restore… (this file only, or the whole version); restoring always adds a new version after a confirmation stating that nothing is deleted and older versions stay on GitHub; "Show older" pages further back. An agent's restore proposal is an ordinary suggestion (Approve/Reject).
+
+**Decision — 9 December 2026 (user, GH-08 UI):** one "Remove…" dialog from the project's menu on the Projects page with four choices — remove from this computer only; stop saving to GitHub and keep it here; delete on GitHub and keep it here (owner); delete on GitHub and here (owner) — an optional "Download a ZIP copy first" (on by default), typing the project name to confirm any GitHub deletion, and the note that others' copies are not deleted. "Transfer ownership to [co-owner]" in Settings › GitHub (owner only), shown as incomplete with Retry until the new owner has accepted.
+
+**Decision — 9 December 2026 (user):** the commit that put this computer's account name into the public history is left as it is (no rewrite or force-push); that name must never appear again in anything pushed.
 
 **Decision — 9 December 2026 (user, GH-05 UI):** "People with access" is one row in Settings › GitHub: the owner (you), co-owners and open invitations with Remove, an incomplete removal with Retry, a GitHub-username field with "Invite as co-owner", the note that live-session guests need no GitHub access; a co-owner sees the list and "Only <owner> … can add or remove co-owners"; invitations to this account show with Accept.
 
