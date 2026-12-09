@@ -77,7 +77,7 @@ pub struct Pulled { files: BTreeMap<String, Vec<u8>> }
 
 impl Github {
     /// The journal entry of a project that is bound to its repository; anything else is refused before any request.
-    fn bound(&self, project: &str) -> Result<Value, String> {
+    pub(super) fn bound(&self, project: &str) -> Result<Value, String> {
         if !valid_project(project) { return Err("Invalid project".into()); }
         let entry = self.read_journal()[project].clone();
         if entry["state"] != "bound" || !entry["repository_id"].is_u64() { return Err("Create the private repository for this project first".into()); }
@@ -85,7 +85,7 @@ impl Github {
     }
     /// The bound repository, found by its immutable id (so a rename or transfer is followed, never duplicated) and still private and
     /// writable (readable, for a read-only use), with its default branch. A new name is recorded in the journal; the link stays the id.
-    fn repository(&self, project: &str, entry: &Value, write: bool) -> Result<(String, String), String> {
+    pub(super) fn repository(&self, project: &str, entry: &Value, write: bool) -> Result<(String, String), String> {
         let recorded = entry["full_name"].as_str().unwrap_or("");
         let (full, branch) = self.reach(entry["repository_id"].as_u64().ok_or("Invalid repository")?, recorded, write)?;
         if full != recorded {

@@ -9,6 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
 mod bind; // GH-04: discovery of compatible repositories, links by stable ids
+mod people; // GH-05: co-owners as write collaborators, invitations
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
@@ -79,7 +80,7 @@ impl Store for Keychain {
 }
 
 struct Device { code: String, interval: u64 }
-pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled>, failure: Cell<Option<(&'static str, Option<u64>)>> }
+pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled>, offers: Vec<(u64, String)>, failure: Cell<Option<(&'static str, Option<u64>)>> }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 /// The workspace's own id: a UUID or the 24-hex form project-store.js uses.
@@ -90,7 +91,7 @@ fn valid_login(value: &str) -> bool { !value.is_empty() && value.len() <= 39 && 
 
 impl Github {
     pub fn production(journal: PathBuf) -> Self {
-        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }
+        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None, offers: Vec::new(), failure: Cell::new(None) }
     }
     fn read_journal(&self) -> Value { fs::read(&self.journal).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})) }
     fn write_journal(&self, value: &Value) -> Result<(), String> {
@@ -139,6 +140,12 @@ impl Github {
             "github_adopt" => self.adopt(value),
             "github_pull_read" => self.pull_read(value),
             "github_conflicts" => self.conflicts(field(value, "project")?),
+            "github_people" => self.people(field(value, "project")?),
+            "github_invite" => self.invite(value),
+            "github_remove" => self.remove(value),
+            "github_access_mark" => self.access_mark(value),
+            "github_invitations" => self.invitations(),
+            "github_accept" => self.accept(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
             _ => Err("Unknown GitHub operation".into()),
@@ -243,7 +250,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     use super::*;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool>,
-        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool> }
+        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People> }
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
@@ -312,6 +319,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                     (200, json!({"access_token": t, "refresh_token": "R1", "expires_in": 28800}))
                 },
                 _ if !authed => (401, json!({})),
+                (m, Some(path)) if path.starts_with("/api/repos/") && (path.contains("/collaborators") || path.contains("/invitations")) || path.starts_with("/api/user/repository_invitations") => return f.people(m, &path["/api".len()..], &body), // GH-05
                 ("GET", Some("/api/user")) => (200, json!({"login": "ada"})),
                 ("POST", Some("/api/user/repos")) => {
                     let name = body["name"].as_str().unwrap().to_string();
@@ -352,7 +360,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         let dir = std::env::temp_dir().join(format!("latex-local-gh-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let (fake, store) = (Rc::new(Fake::default()), Rc::new(RefCell::new(None)));
         (Github { http: Box::new(H(fake.clone())), store: Box::new(S(store.clone())), journal: dir.join("github.json"), client_id: "Iv1.test".into(),
-            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }, fake, store, dir)
+            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, offers: Vec::new(), failure: Cell::new(None) }, fake, store, dir)
     }
     fn connect(gh: &mut Github) {
         assert_eq!(gh.handle("github_connect", &json!({})).unwrap()["user_code"], "ABCD-1234");
@@ -363,6 +371,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     mod sync_tests; // github/tests/sync_tests.rs
     mod bind_tests; // github/tests/bind_tests.rs
     mod conflict_tests; // github/tests/conflict_tests.rs
+    mod people_tests; // github/tests/people_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();
