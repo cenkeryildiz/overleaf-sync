@@ -3,8 +3,7 @@
 // that edited apart). Compares both against the file digests of their last common point (saveForReopen's `digests`) and proposes
 // a plan; nothing is applied until the user confirms, and no version is ever dropped: when both sides changed a file, or one side
 // deleted what the other changed, both versions are kept. Live text conflicts of open files use lan-guest.mjs `reconcile`.
-import { validPath } from './lan-transfer.mjs';
-const sha256 = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+import { validPath, sha256 } from './lan-transfer.mjs';
 const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const isText = bytes => { try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; } catch { return false; } };
 const put = (path, bytes) => ({ kind: 'put', path, bytes, doc: isText(bytes) }); // the project tree refuses a put onto an existing path

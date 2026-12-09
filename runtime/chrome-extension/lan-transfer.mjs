@@ -4,7 +4,9 @@
 // verifies it and exposes a project only when every byte matches (all-or-nothing). Pure logic: no I/O, no storage.
 import { MAX_MESSAGE } from './lan-room.mjs';
 
-export const CHUNK = 360_000;                 // raw bytes per chunk (base64 + JSON stays far below MAX_MESSAGE)
+export const CHUNK = 360_000;                 // legacy raw bytes per chunk (a manifest without `chunk` uses it; base64 + JSON stays far below MAX_MESSAGE)
+export const PUSH = 65_536;                   // RC-03: current senders' chunk. A sealed frame (~88 KB) stays under V8's large-object size, so its copies die in cheap scavenges: peak memory ~2.9x the project instead of ~5x
+const MIN_CHUNK = 16_384;                     // a manifest may not ask for more messages than this allows (64 MiB / 16 KiB = 4096)
 export const MAX_FILES = 1000, MAX_FILE = 32 * 1024 * 1024, MAX_TOTAL = 64 * 1024 * 1024; // count/total as project-store.js and native MAX; per-file is new
 if (Math.ceil(CHUNK / 3) * 4 + 512 >= MAX_MESSAGE) throw Error('Chunk size exceeds the sealed message limit');
 const subtle = globalThis.crypto.subtle;
@@ -24,17 +26,19 @@ export const decode = text => {
   return native ? Uint8Array.fromBase64(text) : decodeFallback(text);
 };
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
-const sha256 = async bytes => hex(await subtle.digest('SHA-256', bytes));
+export const sha256 = async bytes => hex(await subtle.digest('SHA-256', bytes));
 const randomId = () => hex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
 
 /** Throws unless the manifest is one both sides accept: bounded, unique, non-conflicting, internally consistent. */
 export function checkManifest(m) {
   if (!m || typeof m.xfer !== 'string' || !/^[a-f0-9]{32}$/.test(m.xfer) || !Array.isArray(m.files) || m.files.length < 1 || m.files.length > MAX_FILES) throw Error('Invalid snapshot manifest');
+  const chunk = m.chunk ?? CHUNK;
+  if (!Number.isSafeInteger(chunk) || chunk < MIN_CHUNK || chunk > CHUNK) throw Error('Invalid snapshot manifest');
   const keys = new Set(); let total = 0;
   for (const file of m.files) {
     if (!file || !validPath(file.path)) throw Error('Invalid project path');
     if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE) throw Error('File size outside limits');
-    if (!/^[a-f0-9]{64}$/.test(file.sha256) || file.chunks !== Math.ceil(file.size / CHUNK)) throw Error('Invalid file entry');
+    if (!/^[a-f0-9]{64}$/.test(file.sha256) || file.chunks !== Math.ceil(file.size / chunk)) throw Error('Invalid file entry');
     const key = pathKey(file.path); if (keys.has(key)) throw Error('Duplicate project path');
     keys.add(key); total += file.size;
   }
@@ -56,7 +60,7 @@ export class SnapshotReceiver {
     try {
       if (m?.t === 'snapshot' && Array.isArray(m.files)) {
         this.#discard(); checkManifest(m);
-        this.#x = { id: m.xfer, files: m.files, total: m.total, main: m.main ?? null, bufs: new Array(m.files.length).fill(null), i: 0, seq: 0 };
+        this.#x = { id: m.xfer, chunk: m.chunk ?? CHUNK, files: m.files, total: m.total, main: m.main ?? null, bufs: new Array(m.files.length).fill(null), i: 0, seq: 0 };
         this.#advance(this.#x); return null;
       }
       const x = this.#x;
@@ -68,8 +72,8 @@ export class SnapshotReceiver {
       }
       if (m.t !== 'file' || x.i >= x.files.length || m.i !== x.i || m.seq !== x.seq) throw Error('Out-of-order, repeated or unexpected chunk');
       const file = x.files[x.i], bytes = decode(m.data);
-      if (bytes.length !== Math.min(CHUNK, file.size - x.seq * CHUNK)) throw Error('Chunk length does not match manifest');
-      (x.bufs[x.i] ??= new Uint8Array(file.size)).set(bytes, x.seq * CHUNK);
+      if (bytes.length !== Math.min(x.chunk, file.size - x.seq * x.chunk)) throw Error('Chunk length does not match manifest');
+      (x.bufs[x.i] ??= new Uint8Array(file.size)).set(bytes, x.seq * x.chunk);
       if (++x.seq === file.chunks) {
         const digest = await sha256(x.bufs[x.i]);
         if (this.#x !== x) throw Error('Transfer was cancelled');
@@ -82,27 +86,27 @@ export class SnapshotReceiver {
 }
 
 const sending = new WeakMap();                            // room -> peers with a transfer in flight
-/** Validates the whole project first, then sends manifest, chunks and end marker through `send`. Resolves with the transfer id. */
-export async function streamFiles(send, project) {
+/** Validates the whole project first, then sends manifest, chunks and end marker through `send`. Resolves with the transfer id. `chunk` below CHUNK is announced in the manifest. */
+export async function streamFiles(send, project, chunk = PUSH) {
   const files = project?.files; if (!Array.isArray(files) || files.some(file => !(file?.bytes instanceof Uint8Array))) throw Error('Invalid project');
-  const entries = await Promise.all(files.map(async file => ({ path: file.path, size: file.bytes.length, sha256: await sha256(file.bytes), chunks: Math.ceil(file.bytes.length / CHUNK) })));
-  const manifest = { t: 'snapshot', xfer: randomId(), main: project.main ?? null, total: entries.reduce((n, e) => n + e.size, 0), files: entries };
+  const entries = await Promise.all(files.map(async file => ({ path: file.path, size: file.bytes.length, sha256: await sha256(file.bytes), chunks: Math.ceil(file.bytes.length / chunk) })));
+  const manifest = { t: 'snapshot', xfer: randomId(), ...chunk === CHUNK ? {} : { chunk }, main: project.main ?? null, total: entries.reduce((n, e) => n + e.size, 0), files: entries };
   checkManifest(manifest);
   await send(manifest);
   for (let i = 0; i < files.length; i++) for (let seq = 0; seq < entries[i].chunks; seq++)
-    await send({ t: 'file', xfer: manifest.xfer, i, seq, data: encode(files[i].bytes.subarray(seq * CHUNK, (seq + 1) * CHUNK)) });
+    await send({ t: 'file', xfer: manifest.xfer, i, seq, data: encode(files[i].bytes.subarray(seq * chunk, (seq + 1) * chunk)) });
   await send({ t: 'snapshot', xfer: manifest.xfer, end: true });
   return { xfer: manifest.xfer, files: entries };
 }
 /** Owner side: the whole project to one participant. project: {files:[{path, bytes}], main?} */
-export const sendSnapshot = (room, peer, project) => streamFiles(m => room.sendTo(peer, m), project);
+export const sendSnapshot = (room, peer, project, chunk) => streamFiles(m => room.sendTo(peer, m), project, chunk);
 /** Plug into OwnerRoom onMessage: answers a participant's {t:'snapshot', req:true}; one transfer per peer at a time. Returns the send promise or null. */
 export function handleSnapshotRequest(room, peer, message, getProject) {
   if (message?.t !== 'snapshot' || message.req !== true) return null;
   const busy = sending.get(room) ?? sending.set(room, new Set()).get(room);
   if (busy.has(peer)) return null;
   busy.add(peer);
-  return Promise.resolve().then(() => sendSnapshot(room, peer, getProject())).finally(() => busy.delete(peer));
+  return Promise.resolve().then(() => sendSnapshot(room, peer, getProject(), CHUNK)).finally(() => busy.delete(peer)); // CHUNK: an asker without `parts` predates `chunk` too
 }
 
 // ---- SU-08 join snapshot: content-addressed parts, pulled by the participant (kept apart from edits by a small window) ----
@@ -113,7 +117,7 @@ const isHash = h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h);
 export function checkParts(m) {
   if (m?.t !== 'chunks' || !Array.isArray(m.files)) throw Error('Invalid snapshot manifest');
   for (const file of m.files) if (!Array.isArray(file?.parts) || !Number.isSafeInteger(file.size) || file.size < 0 || file.parts.length !== Math.ceil(file.size / PART) || !file.parts.every(isHash)) throw Error('Invalid file entry');
-  checkManifest({ ...m, files: m.files.map(file => ({ ...file, chunks: Math.ceil(file.size / CHUNK) })) });
+  checkManifest({ ...m, chunk: undefined, files: m.files.map(file => ({ ...file, chunks: Math.ceil(file.size / CHUNK) })) });
 }
 const offers = new WeakMap();                             // room -> Map peer -> { xfer, index: hash -> bytes }
 /** Owner: hashes the project into parts and sends the manifest only; parts follow on request (servePart). */

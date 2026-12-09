@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { joinRoom, MAX_MESSAGE } from '../runtime/chrome-extension/lan-room.mjs';
-import { SnapshotReceiver, sendSnapshot, handleSnapshotRequest, checkManifest, validPath, encode, decode, encodeFallback, decodeFallback, CHUNK, MAX_FILE, MAX_FILES, MAX_TOTAL } from '../runtime/chrome-extension/lan-transfer.mjs';
+import { SnapshotReceiver, sendSnapshot, streamFiles, handleSnapshotRequest, checkManifest, validPath, encode, decode, encodeFallback, decodeFallback, CHUNK, PUSH, MAX_FILE, MAX_FILES, MAX_TOTAL } from '../runtime/chrome-extension/lan-transfer.mjs';
 import { harness, until, settle } from './lan-transfer-harness.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -110,6 +110,18 @@ test('out-of-order, repeated, missing, malformed and tampered chunks fail the tr
   await assert.rejects(receiver.accept(end), /No matching/); assert.equal(project1.main, 'a.tex'); assert.equal(Buffer.from(project1.files.get('a.tex')).toString(), 'hello');
 });
 
+test('RC-03: the current sender announces its chunk size; a legacy manifest without one still verifies; hostile chunk sizes are refused', async () => {
+  const files = [{ path: 'a.bin', bytes: noise(3 * PUSH + 5, 4) }, { path: 'e.txt', bytes: new Uint8Array(0) }], sent = [];
+  await streamFiles(async m => { sent.push(m); }, { files });
+  assert.equal(sent[0].chunk, PUSH); assert.equal(sent[0].files[0].chunks, 4); assert.equal(sent.length, 1 + 4 + 1);
+  const done = await feed(new SnapshotReceiver(), sent); assert.deepEqual(done.files.get('a.bin'), files[0].bytes);
+  const legacy = []; await streamFiles(async m => { legacy.push(m); }, { files }, CHUNK);
+  assert.equal(legacy[0].chunk, undefined); assert.equal(legacy.length, 1 + 1 + 1); assert.deepEqual((await feed(new SnapshotReceiver(), legacy)).files.get('a.bin'), files[0].bytes);
+  for (const chunk of [0, 1, 16_383, CHUNK + 1, 65_536.5, '65536', -PUSH]) assert.throws(() => checkManifest({ ...sent[0], chunk }), /manifest/, String(chunk));
+  assert.throws(() => checkManifest({ ...sent[0], chunk: 32_768 }), /entry/);               // chunk count must follow the announced size
+  await assert.rejects(feed(new SnapshotReceiver(), [sent[0], { ...sent[1], data: encode(files[0].bytes.subarray(0, PUSH + 1)) }]), /length/);
+});
+
 test('a new manifest abandons a half-received transfer, which can neither resume nor be exposed', async () => {
   const receiver = new SnapshotReceiver(), first = messages(small(), { xfer: '1'.repeat(32) }), second = messages([{ path: 'z.tex', bytes: text('second') }], { xfer: '2'.repeat(32) });
   await receiver.accept(first[0]); await receiver.accept(first[1]);
@@ -139,7 +151,8 @@ test('measured: a 20 MB project transfers exactly; time and peak memory are repo
   const files = [{ path: 'data/blob.bin', bytes: noise(12 * 1024 * 1024, 11) }, { path: 'text/big.tex', bytes: text('Ünïcode line of text\n'.repeat(400_000)) }, { path: 'out/paper.pdf', bytes: pdf() }];
   const total = files.reduce((n, f) => n + f.bytes.length, 0), expected = new Map(files.map(f => [f.path, sha(f.bytes)]));
   let received = null, failure = null; const receiver = new SnapshotReceiver();
-  const { room, connect } = harness({ record: false, onMessage: (peer, message) => handleSnapshotRequest(room, peer, message, () => ({ files, main: null })) });
+  // sendSnapshot with the current chunk size, as compile inputs and uploaded files travel; handleSnapshotRequest answers old peers with the legacy chunk (tested above).
+  const { room, connect } = harness({ record: false, onMessage: (peer, message) => message.t === 'snapshot' && message.req === true ? sendSnapshot(room, peer, { files, main: null }) : null });
   const link = connect({ onMessage: message => { receiver.accept(message).then(p => { if (p) received = p; }, e => { failure = e; }); } });
   await link.session.joined; collect(); const base = process.memoryUsage(); let peak = 0; // collected first: garbage left by earlier tests must not shift the baseline
   const sampler = setInterval(() => { const m = process.memoryUsage(); peak = Math.max(peak, m.heapUsed + m.arrayBuffers + m.external - base.heapUsed - base.arrayBuffers - base.external); }, 2);
@@ -148,5 +161,5 @@ test('measured: a 20 MB project transfers exactly; time and peak memory are repo
   assert.equal(failure, null); assert.ok(total >= 20 * 1024 * 1024 - 1);
   for (const [path, digest] of expected) assert.equal(sha(received.files.get(path)), digest, path);
   console.error(`[lan-transfer] ${(total / 1048576).toFixed(1)} MiB, ${files.length} files: ${seconds.toFixed(2)} s (${(total / 1048576 / seconds).toFixed(1)} MiB/s), peak extra heap+buffers ${(peak / 1048576).toFixed(0)} MiB over the already-held source`);
-  assert.ok(seconds < 30); assert.ok(peak < 6 * total);
+  assert.ok(seconds < 30); assert.ok(peak < 5 * total);   // RC-03: 3.2-3.8x measured over 6 runs (was 4.6-7.1x); real heap+external, counting each buffer once, is about 2x
 });

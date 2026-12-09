@@ -9,7 +9,7 @@
 import { OwnerRoom, MAX_MESSAGE, joinLink } from './lan-room.mjs';
 import { GrantAuthority } from './lan-grants.mjs';
 import { OwnerSync } from './lan-sync.mjs';
-import { handleSnapshotRequest, offerSnapshot, servePart, dropOffer, streamFiles, SnapshotReceiver, ProjectTree, within, rekey } from './lan-transfer.mjs';
+import { encode, decode, handleSnapshotRequest, offerSnapshot, servePart, dropOffer, streamFiles, SnapshotReceiver, ProjectTree, within, rekey } from './lan-transfer.mjs';
 import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
@@ -62,8 +62,7 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
     #end() { if (this.#state === 3) return; const open = this.#state === 1; this.#state = 3; this.#helper.call('close').catch(() => {}).finally(() => this.#helper.close()); if (open) this.onclose?.(); }
   };
 }
-const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
-const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const b64 = encode, unb64 = decode;   // RC-03: one base64 implementation (native when the browser has it) for sealed frames and transfers
 const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view', review: 'view', dm: 'view' }; // review: chat and comments for everyone; tracked changes and decisions need 'edit' (see onMessage)
 /** SU-09: how long a participant that lost its connection (and may resume) stays listed as present, so a reconnect does not flicker. */
 export const PRESENCE_GRACE = 15_000;
