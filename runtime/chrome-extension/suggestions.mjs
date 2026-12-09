@@ -3,11 +3,9 @@
 // project only when the person presses Approve here. No agent tool approves anything.
 import { el, action, origin, change as changeBox, openPanel, closePanel, isOpen } from './side-panel.mjs';
 import { version } from './agent.mjs';
-const MAX_WAITING = 500, MAX_CHANGES = 100, MAX_TEXT = 200_000, MAX_STORED = 2_000_000;
+const MAX_WAITING = 500, MAX_CHANGES = 100, MAX_STORED = 2_000_000;
 const refuse = message => { throw Error(message); };
-const only = (args, ...names) => Object.keys(args).every(name => names.includes(name)) || refuse('Unknown argument');
-const text = (value, name, most = MAX_TEXT, least = 0) => typeof value === 'string' && value.length >= least && value.length <= most && value.isWellFormed() && !value.includes('\0') && !value.includes('\r') ? value : refuse(`Invalid ${name}`);
-const filePath = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\\\x00-\x1f\x7f:]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..') ? value : refuse('Invalid path');
+// The tools' arguments (names, types, sizes, paths) were checked by latex-core's policy.agentArgs in agent.mjs before any tool runs.
 
 export function createSuggestions(context, history) {
   const items = new Map(); let effect, field, serial = 0;
@@ -211,22 +209,16 @@ export function createSuggestions(context, history) {
     return { suggestion: full.id, state: 'waiting for approval', note: 'Nothing has changed yet. A person decides in LaTeX Local.' };
   };
   const named = async (args, what) => {
-    await context.refresh(filePath(args.path));
-    const file = context.named(filePath(args.path)), body = file?.doc ? context.text(file.path) : undefined;
+    await context.refresh(args.path);
+    const file = context.named(args.path), body = file?.doc ? context.text(file.path) : undefined;
     if (typeof body !== 'string') refuse('No such text file');
     if (args.version !== await version(body) || context.text(file.path) !== body) refuse(`The file changed since you read it; read it again before ${what}.`);
     return { file, body };
   };
   const tools = {
     async suggest_edit(_, args, signal, from) {
-      only(args, 'path', 'version', 'edits');
-      if (!Array.isArray(args.edits) || !args.edits.length || args.edits.length > MAX_CHANGES) refuse('Invalid edits');
       const { file, body } = await named(args, 'suggesting'); signal.throwIfAborted(); const changes = [];
       for (const edit of args.edits) {
-        if (!edit || typeof edit !== 'object') refuse('Invalid edits');
-        only(edit, 'old_text', 'new_text', 'replace_all'); text(edit.old_text, 'old_text', MAX_TEXT, 1); text(edit.new_text, 'new_text');
-        if (edit.replace_all !== undefined && typeof edit.replace_all !== 'boolean') refuse('Invalid replace_all');
-        if (edit.old_text === edit.new_text) refuse('old_text and new_text are the same');
         const found = []; for (let at = body.indexOf(edit.old_text); at >= 0 && found.length <= MAX_CHANGES; at = body.indexOf(edit.old_text, at + edit.old_text.length)) found.push(at);
         if (!found.length) refuse('old_text is not in the file exactly as given');
         const twice = body.indexOf(edit.old_text, found[0] + 1) >= 0; // overlapping repeats count too
@@ -239,30 +231,28 @@ export function createSuggestions(context, history) {
       return add({ kind: 'edit', path: file.path, doc: file.doc, base: args.version, changes, size: changes.reduce((sum, c) => sum + c.old.length + c.new.length, 0), ...from });
     },
     suggest_create(_, args, signal, from) {
-      only(args, 'path', 'content'); filePath(args.path); text(args.content, 'content');
       const parents = args.path.split('/').map((_part, index, parts) => parts.slice(0, index).join('/')).filter(Boolean);
       if (context.taken(args.path) || parents.some(path => context.named(path))) refuse('That name is already in use');
       if (waiting().some(item => item.kind === 'create' && item.path === args.path)) refuse('A new file with this name is already suggested');
       return add({ kind: 'create', path: args.path, text: args.content, size: args.content.length, ...from });
     },
     async suggest_rename(_, args, signal, from) {
-      only(args, 'path', 'to'); filePath(args.to); const file = context.named(filePath(args.path));
+      const file = context.named(args.path);
       if (!file?.doc) refuse('No such text file');
       if (context.taken(args.to)) refuse('That name is already in use');
       const parent = args.to.split('/').slice(0, -1).join('/'); if (parent && !context.taken(parent)) refuse('The destination folder does not exist');
       return add({ kind: 'rename', path: file.path, doc: file.doc, to: args.to, size: 0, ...from });
     },
     async suggest_delete(_, args, signal, from) {
-      only(args, 'path', 'version'); const { file } = await named(args, 'suggesting its deletion');
+      const { file } = await named(args, 'suggesting its deletion');
       if (file.path === context.info().main) refuse('The main file cannot be deleted');
       return add({ kind: 'delete', path: file.path, doc: file.doc, base: args.version, size: 0, ...from });
     },
     list_suggestions(_, args, signal, { client }) {
-      only(args);
       return { suggestions: [...items.values()].filter(item => item.client === client).sort((a, b) => a.time - b.time).slice(-200).map(item => ({ suggestion: item.id, kind: item.kind, path: item.path, state: item.state, ...(item.changes ? { changes: item.changes.map(change => change.state) } : {}) })) };
     },
     withdraw_suggestion(_, args, signal, { client }) {
-      only(args, 'suggestion'); const item = items.get(args.suggestion);
+      const item = items.get(args.suggestion);
       if (item?.client !== client) refuse('No such suggestion of yours');
       if (item.state !== 'waiting') refuse(`This suggestion is already ${item.state}`);
       if (item.kind === 'edit') for (const change of open(item)) change.state = 'withdrawn'; else item.state = 'withdrawn';

@@ -20,9 +20,7 @@ fn send(value: &Value) -> Result<(), String> {
     out.write_all(&(bytes.len() as u32).to_ne_bytes()).and_then(|_| out.write_all(&bytes)).and_then(|_| out.flush()).map_err(|_| "The tab closed".into())
 }
 
-fn name(value: &Value, limit: usize) -> Option<&str> {
-    value.as_str().filter(|text| !text.is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control))
-}
+fn name(value: &Value, limit: usize) -> Option<&str> { value.as_str().filter(|text| latex_core::policy::agent::plain(text, limit)) }
 
 /// A request's checked parts; the tab checks the arguments themselves.
 fn request(line: &[u8]) -> Result<Value, String> {
@@ -31,6 +29,7 @@ fn request(line: &[u8]) -> Result<Value, String> {
     let agent = name(&value["agent"], 80).ok_or("Invalid request")?;
     let tool = name(&value["tool"], 40).filter(|tool| mcp::known(tool)).ok_or("Unknown tool")?;
     if !value["args"].is_object() { return Err("Invalid request".into()); }
+    latex_core::policy::agent::validate(tool, &value["args"])?; // this process applies the policy itself: the tab is not trusted to have done it
     Ok(json!({"ev": "call", "client": client, "agent": agent, "tool": tool, "args": value["args"]}))
 }
 

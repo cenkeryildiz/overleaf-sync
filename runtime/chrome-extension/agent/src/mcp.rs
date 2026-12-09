@@ -9,14 +9,13 @@ const MAX_LINE: usize = 1_000_000;
 const MAX_CALLS: usize = 8;
 const LIST_WITHIN: Duration = Duration::from_secs(5);
 const CALL_WITHIN: Duration = Duration::from_secs(250);
-const NONE_OPEN: &str = "No project is available. Open a project in LaTeX Local in Chrome and turn on agent access (Settings > This computer).";
 
 /// None: cancelled before it connected. The set of running calls, by JSON-RPC id.
 type Running = Arc<Mutex<HashMap<String, Option<UnixStream>>>>;
 
 fn schema(properties: Value, required: &[&str]) -> Value { json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false}) }
 
-pub fn known(tool: &str) -> bool { matches!(tool, "list_projects" | "list_files" | "read_file" | "search" | "get_cursor" | "suggest_edit" | "suggest_create" | "suggest_rename" | "suggest_delete" | "list_suggestions" | "withdraw_suggestion" | "compile" | "view_pdf" | "locate") }
+pub use latex_core::policy::agent::{known, NONE_OPEN}; // the one tool allow-list, shared with the tab
 
 /// The complete list (AG-02 reading, AG-03 suggesting, AG-04 compiling and the PDF); anything else is refused.
 fn tools() -> Value {
@@ -74,32 +73,28 @@ impl Caller {
         Ok(asked.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect())
     }
 
-    /// A new connection to the one tab that has this project (or to the only tab).
+    /// A new connection to the one tab that has this project (or to the only tab); latex-core's policy picks it.
     fn reach(&self, wanted: Option<&str>) -> Result<UnixStream, String> {
         let request = self.request("list_projects", &json!({}));
-        let mut found = vec![];
+        let (mut addresses, mut ids) = (vec![], vec![]);
         for mut stream in socket::connect_all()? {
             let Ok(address) = stream.peer_addr() else { continue };
             let Ok(project) = ask(&mut stream, &request, LIST_WITHIN) else { continue };
-            if wanted.is_none() || project["id"].as_str() == wanted { found.push(address); }
+            addresses.push(address); ids.push(project["id"].as_str().map(str::to_owned));
         }
-        match (found.len(), wanted) {
-            (1, _) => UnixStream::connect(found[0].as_pathname().ok_or("The tab closed")?).ok().filter(socket::same_user).ok_or_else(|| "The tab closed".into()),
-            (0, None) => Err(NONE_OPEN.into()),
-            (0, Some(_)) => Err(format!("That project is not available. {NONE_OPEN}")),
-            (_, None) => Err("Several projects are available; name one by its id from list_projects.".into()),
-            _ => Err("That project has agent access on in several tabs; turn it off in all but one.".into()),
-        }
+        let at = latex_core::policy::agent::select_project(wanted, &ids.iter().map(|id| id.as_deref()).collect::<Vec<_>>())?;
+        UnixStream::connect(addresses[at].as_pathname().ok_or("The tab closed")?).ok().filter(socket::same_user).ok_or_else(|| "The tab closed".into())
     }
 
     fn call(&self, tool: &str, mut args: Value, key: &str, running: &Running) -> Result<Value, String> {
+        let wanted = match args.as_object_mut().and_then(|args| args.remove("project")) {
+            None => None, Some(Value::String(id)) => Some(id), Some(_) => return Err("Invalid project".into()),
+        };
+        latex_core::policy::agent::validate(tool, &args)?; // the same checks the tab makes; a bad call never reaches a tab
         if tool == "list_projects" {
             let projects = self.projects()?;
             return Ok(if projects.is_empty() { json!({"projects": [], "note": NONE_OPEN}) } else { json!({"projects": projects}) });
         }
-        let wanted = match args.as_object_mut().and_then(|args| args.remove("project")) {
-            None => None, Some(Value::String(id)) => Some(id), Some(_) => return Err("Invalid project".into()),
-        };
         let mut stream = self.reach(wanted.as_deref())?;
         match running.lock().map_err(|_| "Stopped")?.get_mut(key) { // cancelling shuts this connection down, which tells the tab
             Some(slot) => *slot = stream.try_clone().ok(),

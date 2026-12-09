@@ -2,11 +2,11 @@
 // AG-02: the tab's side of agent access, for this tab and this project only. Off until start(); a reload or closing the tab ends it.
 // The native helper (agent/) forwards calls from this computer's AI agents; nothing outside READ, the suggestion tools and the PDF tools is answered.
 // Project text goes only into an answer: never into storage, settings or logs.
+import { run } from './core.mjs';
+// RC-06: the tool allow-list, the argument checks and the agent's name are latex-core policy (runtime/core/src/policy/agent.rs); the native helper applies the same ones.
 const HOST = 'com.cenker.latex_agent', PAGE = 100_000, MAX_LINES = 2000, SEARCH_MS = 2000, MAX_ACTIVE = 8;
 const HINT = 'Run "Install Sharing Helper" in the extension folder once, then quit and reopen Chrome.';
 const refuse = message => { throw Error(message); };
-const only = (args, ...names) => Object.keys(args).every(name => names.includes(name)) || refuse('Unknown argument');
-const line = (value, name) => value === undefined || (Number.isSafeInteger(value) && value >= 1) || refuse(`Invalid ${name}`);
 
 /** The token a later change must name: it stands for exactly this text. */
 export async function version(text) {
@@ -30,10 +30,9 @@ function search(context, args, signal) {
 }
 
 const READ = {
-  list_projects(context, args) { only(args); return context.info(); },
-  list_files(context, args) { only(args); return { files: context.list() }; },
+  list_projects(context) { return context.info(); },
+  list_files(context) { return { files: context.list() }; },
   async read_file(context, args) {
-    only(args, 'path', 'from_line', 'to_line'); line(args.from_line, 'from_line'); line(args.to_line, 'to_line');
     if (typeof args.path === 'string') await context.refresh(args.path);
     const text = typeof args.path === 'string' ? context.text(args.path) : undefined;
     if (typeof text !== 'string') refuse('No such text file');
@@ -45,13 +44,10 @@ const READ = {
     return `${head}${at <= last ? `; continue with from_line ${at}` : ''}\n${out.join('\n')}`;
   },
   async search(context, args, signal) {
-    only(args, 'query', 'regex', 'ignore_case', 'path');
-    if (typeof args.query !== 'string' || !args.query || args.query.length > 1000) refuse('Invalid query');
-    if (![args.regex, args.ignore_case].every(value => value === undefined || typeof value === 'boolean') || (args.path !== undefined && typeof args.path !== 'string')) refuse('Invalid search options');
     await context.refresh(args.path);
     return search(context, args, signal);
   },
-  get_cursor(context, args) { only(args); return context.cursor() ?? refuse('No file is open in the editor'); },
+  get_cursor(context) { return context.cursor() ?? refuse('No file is open in the editor'); },
 };
 
 /** `blocked()` gives the reason agents may not use this project now, or nothing. It is asked before and after every call. */
@@ -66,7 +62,7 @@ export function createAgent(context, { blocked, tools = {}, onState = () => {}, 
     set({ on: false, ...(error ? { error } : {}) });
   };
   async function answer(mine, { id, client, agent: called, tool, args }) {
-    const agent = [...String(called).replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, 40).join('') || 'AI agent'; // it travels in the shared log
+    const agent = run('policy.agentName', { name: String(called) }); // it travels in the shared log
     const reply = body => { if (port === mine && calls.delete(id)) { try { mine.postMessage({ id, ...body }); } catch { finish('The agent connection ended'); } } };
     const control = new AbortController();
     if (calls.size >= MAX_ACTIVE) { calls.set(id, control); return reply({ error: 'Too many requests at once' }); }
@@ -74,7 +70,8 @@ export function createAgent(context, { blocked, tools = {}, onState = () => {}, 
     try {
       const allowed = async () => { const reason = await blocked(); if (reason) refuse(reason); };
       await allowed(); control.signal.throwIfAborted();
-      const known = Object.hasOwn(READ, tool) ? READ[tool] : Object.hasOwn(tools, tool) ? tools[tool] : refuse('Unknown tool');
+      const known = run('policy.agentTool', { tool }) && (Object.hasOwn(READ, tool) ? READ[tool] : Object.hasOwn(tools, tool) ? tools[tool] : null) || refuse('Unknown tool');
+      run('policy.agentArgs', { tool, args }); // refuses unknown or oversized arguments before any tool runs
       const result = await known(context, args, control.signal, { client, agent });
       await allowed(); // access may have ended while the answer was prepared
       reply({ result });

@@ -2,7 +2,6 @@
 // AG-04: compile, look at a page, and move between source and PDF. It reuses the editor's compile, PDF.js and navigation; it
 // compiles approved text only, because waiting suggestions are never in the source.
 const refuse = message => { throw Error(message); };
-const only = (args, ...names) => Object.keys(args).every(name => names.includes(name)) || refuse('Unknown argument');
 const LOG_TAIL = 2000, MAX_ERRORS = 30, WIDTH = 1100, MAX_IMAGE = 4_000_000, MAX_PAGE_TEXT = 20_000;
 
 /** Errors of a TeX log with the project file and line where TeX gives them. A file outside the project is left out. */
@@ -32,14 +31,13 @@ export function lastLog(log) {
 }
 
 async function compile(context, args, signal) {
-  only(args); const { ok, message, log } = await context.compile(signal);
+  const { ok, message, log } = await context.compile(signal);   // the arguments were checked by policy.agentArgs (agent.mjs) before this runs
   const errors = ok ? [] : logErrors(log, context.list().map(file => file.path));
   return { success: ok, ...(ok ? {} : { message: errors.length ? 'LaTeX errors in the source; see errors.' : message, errors, log_tail: lastLog(log).slice(-LOG_TAIL).toWellFormed() }), note: 'Suggestions still waiting for approval are not in this PDF.' };
 }
 
 async function viewPdf(context, args, signal) {
-  only(args, 'page'); const number = args.page ?? 1;
-  if (!Number.isSafeInteger(number) || number < 1) refuse('Invalid page');
+  const number = args.page ?? 1;
   const pdf = await context.pdf(); if (!pdf) refuse('There is no compiled PDF yet. Compile first.');
   const pdfjs = await import('/recovery/pdf.mjs'); pdfjs.GlobalWorkerOptions.workerSrc ||= '/recovery/pdf.worker.mjs';
   const loading = pdfjs.getDocument({ data: new Uint8Array(await pdf.blob.arrayBuffer()), isEvalSupported: false });
@@ -60,11 +58,6 @@ async function viewPdf(context, args, signal) {
 }
 
 async function locate(context, args) {
-  only(args, 'path', 'line', 'page', 'x', 'y');
-  const source = args.path !== undefined || args.line !== undefined, place = args.page !== undefined || args.x !== undefined || args.y !== undefined;
-  if (source === place) refuse('Give path and line, or page, x and y');
-  if (source && (typeof args.path !== 'string' || !Number.isSafeInteger(args.line) || args.line < 1)) refuse('Invalid path or line');
-  if (place && (!Number.isSafeInteger(args.page) || args.page < 1 || !Number.isFinite(args.x) || !Number.isFinite(args.y))) refuse('Invalid page position');
   const found = await context.locate(args); if (!found) refuse('No matching position');
   return found;
 }
