@@ -42,7 +42,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 - Stop and ask the user before any release, install, change to `main`, or change of repository visibility.
 
 **Claims:**
-- GH-06 — claimed by Claude on second computer (MacBook, user pelingursoy), 2026-12-09 14:53 CET; branch `work/GH-06-20261209`.
+- GH-06 — claimed by Claude on second computer, 2026-12-09 14:53 CET; branch `work/GH-06-20261209`.
 
 ## 0. Goal and order of work
 
