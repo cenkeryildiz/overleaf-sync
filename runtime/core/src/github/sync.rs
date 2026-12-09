@@ -29,9 +29,15 @@ pub fn normal(record: &Value, now: u64, reopen: bool) -> Value {
     let blocked = b["kind"].as_str().filter(|k| BLOCKING.contains(k) && !reopen).map(|k| json!({"kind": k, "message": text(&b["message"]), "at": num(&b["at"]).filter(|t| *t <= now + FUTURE).unwrap_or(now)}));
     let saved = s["digest"].as_str().filter(|d| super::is_sha256(d)).map(|d| json!({"digest": d, "at": num(&s["at"]).unwrap_or(0), "commit": text(&s["commit"])}));
     let last = l.is_object().then(|| json!({"ok": l["ok"] == true, "at": num(&l["at"]).unwrap_or(0), "message": text(&l["message"])}));
+    // GH-06: a resolution applied here but not saved yet: the next save builds on `head` and closes these conflict commits
+    let commit = |v: &Value| v.as_str().filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(str::to_owned);
+    let merge = commit(&record["merge"]["head"]).and_then(|head| {
+        let commits: Vec<String> = record["merge"]["commits"].as_array()?.iter().filter_map(commit).take(8).collect();
+        (!commits.is_empty()).then(|| json!({"head": head, "commits": commits}))
+    });
     // a reopened project starts a fresh burst of retries; `next` (a rate limit) still holds
     json!({"v": 1, "mode": if record["mode"] == "manual" { "manual" } else { "auto" }, "minutes": minutes(&record["minutes"]), "since": at("since"),
-        "attempts": if reopen { 0 } else { num(&record["attempts"]).unwrap_or(0).min(MAX_ATTEMPTS) }, "next": at("next").map(|n| n.min(now + DAY)), "blocked": blocked, "saved": saved, "last": last})
+        "attempts": if reopen { 0 } else { num(&record["attempts"]).unwrap_or(0).min(MAX_ATTEMPTS) }, "next": at("next").map(|n| n.min(now + DAY)), "blocked": blocked, "saved": saved, "last": last, "merge": merge})
 }
 
 /// The person's choice: `auto` or `manual`, and one of the offered intervals.
@@ -67,10 +73,11 @@ pub fn result(record: &Value, now: u64, started: u64, touched: u64, jitter: f64,
         let digest = outcome["digest"].as_str().filter(|d| super::is_sha256(d)).map(str::to_owned);
         r["saved"] = digest.map(|d| json!({"digest": d, "at": now, "commit": text(&outcome["commit"])})).unwrap_or(r["saved"].clone());
         r["since"] = if touched > started { json!(touched) } else { Value::Null }; // edits made while it saved stay unsaved
-        r["attempts"] = json!(0); r["next"] = Value::Null; r["blocked"] = Value::Null; r["last"] = json!({"ok": true, "at": now, "message": ""});
+        r["attempts"] = json!(0); r["next"] = Value::Null; r["blocked"] = Value::Null; r["last"] = json!({"ok": true, "at": now, "message": ""}); r["merge"] = Value::Null;
         return json!({"record": r, "retryAt": null});
     }
     let kind = outcome["kind"].as_str().unwrap_or("transient");
+    if kind == "conflict" { r["merge"] = Value::Null; } // GitHub moved again: the resolution must be reviewed against the new head
     r["last"] = json!({"ok": false, "at": now, "message": message});
     let attempts = num(&r["attempts"]).unwrap_or(0);
     let delay = if kind == "cancelled" { interval(&r) }
@@ -196,5 +203,15 @@ mod tests {
         assert_eq!(may_save(&ok)["allowed"], true);
         for (k, v) in [("bound", false), ("connected", false), ("publisher", false)] { let mut a = ok.clone(); a[k] = json!(v); assert_eq!(may_save(&a)["allowed"], false, "{k}"); }
         let mut solo = ok.clone(); solo["shared"] = json!(false); solo["publisher"] = json!(false); assert_eq!(may_save(&solo)["allowed"], true);
+    }
+    #[test]
+    fn a_pending_resolution_survives_reopening_and_ends_with_a_save_or_a_new_conflict() {
+        let (h, c) = ("a".repeat(40), "b".repeat(40));
+        let r = normal(&json!({"merge": {"head": h, "commits": [c, "nope", 5]}, "since": 10}), 1000, true);
+        assert_eq!(r["merge"], json!({"head": h, "commits": [c]}), "only well-formed commits are kept");
+        assert!(normal(&json!({"merge": {"head": "x", "commits": [c]}}), 1000, false)["merge"].is_null() && normal(&json!({"merge": {"head": h, "commits": []}}), 1000, false)["merge"].is_null());
+        assert!(result(&r, 2000, 1999, 0, 0.5, &json!({"ok": true, "digest": D, "commit": "c"}))["record"]["merge"].is_null(), "saved: the conflicts are closed");
+        assert!(fail(&r, 2000, "conflict", Value::Null)["record"]["merge"].is_null(), "GitHub moved again: review again");
+        assert_eq!(fail(&r, 2000, "transient", Value::Null)["record"]["merge"], r["merge"], "a network failure keeps it for the retry");
     }
 }

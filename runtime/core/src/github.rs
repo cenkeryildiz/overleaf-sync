@@ -134,11 +134,24 @@ pub fn check(m: &Value, review_max: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// GH-06: reviewing a conflict, which version is missing here and comes in. `local`: the GitHub commit this computer last had in common
+/// (null if none); `remote`: GitHub's head now; `base`: the conflict's recorded common version (null if none, or if its record is not valid).
+/// This computer has the head: the conflict's version comes in. It is where the conflict came from (it still has the base, or neither has
+/// one): the head comes in. Anything else would merge from a wrong base, so it is refused until this computer is up to date.
+pub fn review_side(a: &Value) -> Result<Value, String> {
+    fn commit(v: &Value) -> Result<Option<&str>, String> { match v { Value::Null => Ok(None), Value::String(s) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => Ok(Some(s)), _ => Err("Invalid commit".into()) } }
+    let (local, remote, base) = (commit(&a["local"])?, commit(&a["remote"])?.ok_or("Invalid commit")?, if a["valid"] == true { commit(&a["base"])? } else { None });
+    if local == Some(remote) { return Ok(json!({"incoming": "conflict"})); }
+    if local == base { return Ok(json!({"incoming": "head"})); }
+    Err("This computer has an older version from GitHub. Save to GitHub first, then review the conflict again".into())
+}
+
 pub fn call(name: &str, args: &Value, _bytes: &[u8]) -> crate::Output {
     let value = match name {
         "digest" => json!({"digest": digest_of(args)?}),
         "review_json" => json!({"text": review_json(&args["entries"])?}),
         "build" => build(args)?,
+        "review_side" => review_side(args)?,
         "check" => { check(&args["manifest"], args["reviewMax"].as_u64().ok_or("Invalid review limit")?)?; json!({}) }
         n if n.starts_with("sync_") => return sync::call(&n[5..], args),
         _ => return Err(format!("Unknown github operation: {name}")),
@@ -200,5 +213,17 @@ mod tests {
         bad(&|m| m["files"][0]["size"] = json!(-1.5)); bad(&|m| m["folders"] = json!(["a\\b"])); bad(&|m| m["review"]["size"] = json!(1 << 30)); bad(&|m| m["files"] = json!([]));
         assert!(safe_path("a/b.tex") && !safe_path("") && !safe_path("a//b") && !safe_path("a:b") && !safe_path(&"x".repeat(1025)) && !safe_path("a\u{7f}"));
         assert_eq!(call("check", &json!({"manifest": good}), &[]).unwrap_err(), "Invalid review limit");
+    }
+    #[test]
+    fn review_side_brings_in_the_missing_version_and_refuses_a_wrong_base() {
+        let (h, b, o) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let side = |local: Value, base: Value, valid: bool| review_side(&json!({"local": local, "remote": h, "base": base, "valid": valid}));
+        assert_eq!(side(json!(h), json!(b), true).unwrap()["incoming"], "conflict", "this computer has GitHub's head");
+        assert_eq!(side(json!(b), json!(b), true).unwrap()["incoming"], "head", "this computer is where the conflict came from");
+        assert_eq!(side(Value::Null, Value::Null, true).unwrap()["incoming"], "head", "no common version on either side");
+        assert_eq!(side(Value::Null, json!(b), false).unwrap()["incoming"], "head", "an invalid record claims no base");
+        assert!(side(json!(o), json!(b), true).unwrap_err().contains("older version"));
+        assert!(side(json!(b), json!(b), false).is_err(), "a base from an invalid record is never trusted");
+        assert!(side(json!("x"), Value::Null, true).is_err() && review_side(&json!({"local": h})).is_err());
     }
 }

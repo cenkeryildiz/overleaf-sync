@@ -389,6 +389,21 @@ try {
           });
           pending = job.catch(() => {}); return job;
         },
+        // GH-06 (github-merge.mjs): changes brought in from GitHub, on the paths an approved agent change takes: an existing text file through its
+        // editor or the save queue (one edit spanning what differs, from latex-core ot.diff; attributed to an unknown author), anything else as a file put or removal.
+        applyIncoming: async ops => {
+          const { diff } = await import('/extension/lan-ot.mjs');
+          for (const op of ops) {
+            if (op.kind !== 'text') { await fsChange(op.kind === 'remove' ? { kind: 'remove', from: op.from } : { kind: 'put', path: op.path, bytes: op.bytes, doc: op.doc }); continue; }
+            const file = files.get(op.path), before = context.text(op.path), after = op.text;
+            if (!file?.doc || typeof before !== 'string' || typeof after !== 'string') throw Error(`${op.path} is no longer a text file here. Nothing more was changed`);
+            if (before === after) continue;
+            const parts = diff(before, after), change = { at: parts[0].p, del: parts.find(c => c.d !== undefined)?.d ?? '', ins: parts.find(c => c.i !== undefined)?.i ?? '' };
+            if (active?.container.doc_id === file.doc) active.facade.cmChange([{ from: at, to: at + change.del.length, insert: change.ins }]);
+            else if (editors.get(file.doc)?.container.doc) throw Error(`Close ${op.path} in the other editor, then try again`);
+            else await context.saveClosed(op.path, before, after, doc => history.explicit(doc, [change], { kind: 'u' }), [change], 'u');
+          }
+        },
         compile: async signal => { // the editor's own Recompile, so the PDF pane follows; joins a compile that is already running
           let run = controller && compileRun;
           if (!run) {
@@ -424,7 +439,7 @@ try {
     // GH-03 (github-sync.mjs): a project linked to GitHub is saved in the background (default every five minutes). It starts quietly and never holds up editing or compiling.
     if (!joined) Promise.all([import('/extension/github-sync.mjs'), import('/extension/lan-compile.mjs')]).then(async ([m, c]) => {
       const host = c.texHost(), view = () => lan ? lan.publishView ?? { me: 'host', coordinator: 'host', roles: { host: 'copy' }, succession: [] } : null; // a LAN host is always the coordinator
-      const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, room: view }).start();
+      const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, apply: context.applyIncoming, room: view }).start();
       Object.assign(context, { host, sync }); gitTouch = () => sync.touch();
       for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed
       addEventListener('pagehide', () => { sync.final().catch(() => {}); }); // best effort only: the queue is already stored
