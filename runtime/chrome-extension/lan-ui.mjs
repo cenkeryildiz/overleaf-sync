@@ -99,7 +99,7 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   const gone = () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); panel.remove(); events.onStopped?.(); };
   try {
     host = await startHost({
-      helper, source, onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onEntry: (...a) => events.onEntry?.(...a), onLost: gone,
+      helper, source, review: source.review?.() ?? [], onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onEntry: (...a) => events.onEntry?.(...a), onLost: gone,
       onPeers: names => { render(names); events.onPeers?.(names); }, onPool: info => events.onPool?.(info),
       permission: info => events.permission?.(info) !== false,
       network: !globalThis.LATEX_LAN_LOOPBACK, // the loopback browser fixture sets this; real use shares on the local network

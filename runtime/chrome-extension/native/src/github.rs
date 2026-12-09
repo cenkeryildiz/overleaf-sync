@@ -3,7 +3,7 @@
 //! private repository per project. The browser never sees a token: it names an operation and a project, this helper builds the
 //! only requests it allows (fixed hosts, repositories it bound itself) and returns results without credentials.
 use serde_json::{json, Value};
-use std::{fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Command, Stdio}, time::{SystemTime, UNIX_EPOCH}};
+use std::{cell::Cell, fs::{self, OpenOptions}, io::Write, path::PathBuf, process::{Command, Stdio}, time::{SystemTime, UNIX_EPOCH}};
 use std::os::unix::fs::OpenOptionsExt;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
@@ -43,7 +43,7 @@ impl Http for Curl {
         let text = body.map(Value::to_string).unwrap_or_default();
         // A large body (a project file) goes through a private file, not one huge config line; the time allowed grows with it.
         let spool = if text.len() > 1 << 20 { Some(Spool::write(&text)?) } else { None };
-        let mut config = format!("url = {}\nrequest = {}\nsilent\nshow-error\nmax-time = {}\nmax-filesize = 134217728\nwrite-out = \"\\n%{{http_code}}\"\n", quote(url)?, quote(method)?, 30 + text.len() / 100_000);
+        let mut config = format!("url = {}\nrequest = {}\nsilent\nshow-error\nmax-time = {}\nmax-filesize = 134217728\nwrite-out = \"\\n%header{{retry-after}}\\n%header{{x-ratelimit-remaining}}\\n%header{{x-ratelimit-reset}}\\n%{{http_code}}\"\n", quote(url)?, quote(method)?, 30 + text.len() / 100_000);
         for header in ["Accept: application/json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: latex-local"] { config += &format!("header = {}\n", quote(header)?); }
         if let Some(token) = token { config += &format!("header = {}\n", quote(&format!("Authorization: Bearer {token}"))?); }
         if body.is_some() { config += &format!("header = \"Content-Type: application/json\"\ndata-binary = {}\n", match &spool { Some(file) => quote(&format!("@{}", file.path.display()))?, None => quote(&text)? }); }
@@ -52,11 +52,21 @@ impl Http for Curl {
         child.stdin.take().ok_or("GitHub request failed")?.write_all(config.as_bytes()).map_err(|_| "GitHub request failed")?;
         let output = child.wait_with_output().map_err(|_| "GitHub request failed")?;
         if !output.status.success() { return Err("GitHub is unreachable from this network".into()); }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let (body, code) = text.rsplit_once('\n').ok_or("Invalid GitHub response")?;
-        let status = code.trim().parse::<u16>().map_err(|_| "Invalid GitHub response")?;
-        Ok((status, if body.trim().is_empty() { Value::Null } else { serde_json::from_str(body).map_err(|_| "Invalid GitHub response")? }))
+        parse_output(&String::from_utf8_lossy(&output.stdout), now())
     }
+}
+/// curl's output: the body, then the Retry-After, rate-limit-remaining and rate-limit-reset headers and the status, one per line.
+/// When GitHub is limiting requests (429, or 403 with a wait), the wait in seconds is added to the answer as `latex_local_retry_after`.
+fn parse_output(text: &str, at: u64) -> Result<(u16, Value), String> {
+    let mut tail = text.rsplitn(5, '\n');
+    let (Some(code), Some(reset), Some(left), Some(retry), Some(body)) = (tail.next(), tail.next(), tail.next(), tail.next(), tail.next()) else { return Err("Invalid GitHub response".into()) };
+    let status = code.trim().parse::<u16>().map_err(|_| "Invalid GitHub response")?;
+    let mut answer = if body.trim().is_empty() { Value::Null } else { serde_json::from_str(body).map_err(|_| "Invalid GitHub response")? };
+    if status == 403 || status == 429 {
+        let wait = retry.trim().parse::<u64>().ok().or_else(|| (left.trim() == "0").then(|| reset.trim().parse::<u64>().ok()).flatten().map(|r| r.saturating_sub(at).max(1)));
+        if let Some(wait) = wait { if answer.is_null() { answer = json!({}); } if let Some(object) = answer.as_object_mut() { object.insert("latex_local_retry_after".into(), json!(wait.min(86_400))); } }
+    }
+    Ok((status, answer))
 }
 
 /// The login Keychain; the item's access list names this helper, so another program reading it gets the system prompt.
@@ -68,7 +78,7 @@ impl Store for Keychain {
 }
 
 struct Device { code: String, interval: u64 }
-pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled> }
+pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled>, failure: Cell<Option<(&'static str, Option<u64>)>> }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 /// The workspace's own id: a UUID or the 24-hex form project-store.js uses.
@@ -79,7 +89,7 @@ fn valid_login(value: &str) -> bool { !value.is_empty() && value.len() <= 39 && 
 
 impl Github {
     pub fn production(journal: PathBuf) -> Self {
-        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None }
+        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }
     }
     fn read_journal(&self) -> Value { fs::read(&self.journal).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})) }
     fn write_journal(&self, value: &Value) -> Result<(), String> {
@@ -91,12 +101,21 @@ impl Github {
     }
     fn credentials(&self) -> Option<Value> { self.store.get().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|c| c["access"].is_string()) }
 
+    /// Why the last failed operation failed, when it is one the browser should treat differently: auth (sign in again), permission
+    /// (access lost), rate (wait, with the seconds GitHub asked for), quota (too large or no storage), transient (network, GitHub
+    /// outage) or conflict (the project changed on GitHub). None for anything else.
+    pub fn failure(&self) -> Option<(&'static str, Option<u64>)> { self.failure.get() }
+    fn fail(&self, kind: &'static str, retry: Option<u64>, message: &str) -> String { self.failure.set(Some((kind, retry))); message.into() }
     pub fn handle(&mut self, op: &str, value: &Value) -> Result<Value, String> {
+        self.failure.set(None);
+        self.run(op, value)
+    }
+    fn run(&mut self, op: &str, value: &Value) -> Result<Value, String> {
         if self.client_id.is_empty() && op != "github_status" { return Err("GitHub storage is not set up in this version yet".into()); }
         match op {
             "github_status" => {
                 let login = if self.client_id.is_empty() { Value::Null } else { self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null) }; // unconfigured: no Keychain access at all
-                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "digest": e["digest"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
+                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
                 Ok(json!({"configured": !self.client_id.is_empty(), "connected": !login.is_null(), "login": login, "projects": projects}))
             },
             "github_connect" => {
@@ -117,6 +136,7 @@ impl Github {
             "github_pull" => self.pull(field(value, "project")?),
             "github_pull_read" => self.pull_read(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
+            "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
             _ => Err("Unknown GitHub operation".into()),
         }
     }
@@ -146,23 +166,32 @@ impl Github {
         Ok(json!({"connected": true, "login": login}))
     }
     fn refresh(&self, creds: &Value) -> Result<Value, String> {
-        let again = || { self.store.delete(); "Sign in to GitHub again".to_string() };
+        let again = || { self.store.delete(); self.fail("auth", None, "Sign in to GitHub again") };
         let refresh = creds["refresh"].as_str().ok_or_else(again)?;
-        let (_, r) = self.http.call("POST", &format!("{}/login/oauth/access_token", self.web), None,
-            Some(&json!({"client_id": self.client_id, "grant_type": "refresh_token", "refresh_token": refresh})))?;
+        let (_, r) = self.net(self.http.call("POST", &format!("{}/login/oauth/access_token", self.web), None,
+            Some(&json!({"client_id": self.client_id, "grant_type": "refresh_token", "refresh_token": refresh}))))?;
         if r["access_token"].as_str().is_none() { return Err(again()); } // bad_refresh_token, revoked app, expired refresh token
         self.save_tokens(&r, creds["login"].as_str())?;
         self.credentials().ok_or_else(again)
     }
-    /// One API call as the signed-in account: refreshed shortly before expiry, and once more on a 401.
+    /// A network failure is transient: the same request may succeed later.
+    fn net<T>(&self, result: Result<T, String>) -> Result<T, String> { result.inspect_err(|_| self.failure.set(Some(("transient", None)))) }
+    /// One API call as the signed-in account: refreshed shortly before expiry, and once more on a 401. Rate limits, outages and a
+    /// refused sign-in become classified failures here (see `failure`); every other status is the caller's to judge.
     fn api(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
-        let mut creds = self.credentials().ok_or("Sign in to GitHub first")?;
+        let mut creds = self.credentials().ok_or_else(|| self.fail("auth", None, "Sign in to GitHub first"))?;
         if creds["expires"].as_u64().is_some_and(|at| at <= now() + 60) { creds = self.refresh(&creds)?; }
         let url = format!("{}{}", self.api, path);
-        let result = self.http.call(method, &url, creds["access"].as_str(), body)?;
-        if result.0 != 401 { return Ok(result); }
-        creds = self.refresh(&creds)?;
-        self.http.call(method, &url, creds["access"].as_str(), body)
+        let mut result = self.net(self.http.call(method, &url, creds["access"].as_str(), body))?;
+        if result.0 == 401 { creds = self.refresh(&creds)?; result = self.net(self.http.call(method, &url, creds["access"].as_str(), body))?; }
+        let wait = result.1["latex_local_retry_after"].as_u64();
+        match result.0 {
+            401 => Err(self.fail("auth", None, "GitHub did not accept the sign-in. Sign in to GitHub again")),
+            429 => Err(self.fail("rate", wait, "GitHub is limiting how fast this app may save. It tries again later")),
+            403 if wait.is_some() || result.1["message"].as_str().is_some_and(|m| m.to_ascii_lowercase().contains("rate limit")) => Err(self.fail("rate", wait, "GitHub is limiting how fast this app may save. It tries again later")),
+            500..=599 => Err(self.fail("transient", None, &format!("GitHub had a problem ({}). It tries again later", result.0))),
+            _ => Ok(result),
+        }
     }
     /// The same project always gets the same repository: the journal entry is written before the create call, and a retry after
     /// an uncertain answer adopts the repository only when its marker names this project.
@@ -210,7 +239,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     use super::*;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool>,
-        git: RefCell<Git>, lose: RefCell<Vec<String>>, race: RefCell<bool>, tamper: RefCell<bool> }
+        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool> }
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
@@ -219,6 +248,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         fn git(&self, method: &str, rest: &str, body: &Value) -> Result<(u16, Value), String> {
             let mut g = self.git.borrow_mut();
             let key = format!("{method} {}", rest.split(['/', '?']).next().unwrap()); *g.calls.entry(key.clone()).or_default() += 1;
+            if let Some(answer) = { let mut f = self.force.borrow_mut(); f.iter().position(|(k, _)| *k == key).map(|i| f.remove(i).1) } { return Ok(answer); } // an injected status; nothing happens
             let lost = { let mut l = self.lose.borrow_mut(); l.iter().position(|k| *k == key).map(|i| l.remove(i)).is_some() }; // the call happens, the answer is lost
             let (path, id) = rest.split_once('/').map(|(a, b)| (a, b.split('?').next().unwrap())).unwrap_or((rest, ""));
             let answer = match (method, path) {
@@ -295,7 +325,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         let dir = std::env::temp_dir().join(format!("latex-local-gh-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let (fake, store) = (Rc::new(Fake::default()), Rc::new(RefCell::new(None)));
         (Github { http: Box::new(H(fake.clone())), store: Box::new(S(store.clone())), journal: dir.join("github.json"), client_id: "Iv1.test".into(),
-            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None }, fake, store, dir)
+            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }, fake, store, dir)
     }
     fn connect(gh: &mut Github) {
         assert_eq!(gh.handle("github_connect", &json!({})).unwrap()["user_code"], "ABCD-1234");
@@ -356,6 +386,16 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         for name in ["", ".", "..", "a/b", "../x", "a b", "a?b", &"x".repeat(101)] { assert!(gh.handle("github_provision", &json!({"project": P, "name": name})).is_err()); }
         assert!(gh.handle("github_provision", &json!({"project": "../../etc", "name": "ok"})).is_err());
         assert_eq!(fake.log.borrow().len(), calls); let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn curl_output_carries_the_status_and_the_wait_github_asked_for() {
+        let ok = parse_output("{\"a\": 1}\n\n\n\n200", 1000).unwrap(); assert_eq!((ok.0, ok.1["a"].as_u64()), (200, Some(1))); assert!(ok.1["latex_local_retry_after"].is_null());
+        assert_eq!(parse_output("{\"message\": \"x\"}\n42\n0\n999\n403", 1000).unwrap().1["latex_local_retry_after"], 42, "Retry-After wins");
+        assert_eq!(parse_output("{}\n\n0\n1030\n403", 1000).unwrap().1["latex_local_retry_after"], 30, "an exhausted limit waits until the reset");
+        assert_eq!(parse_output("\n7\n\n\n429", 1000).unwrap(), (429, json!({"latex_local_retry_after": 7})), "an empty body still says how long");
+        assert!(parse_output("{}\n\n5\n1030\n403", 1000).unwrap().1["latex_local_retry_after"].is_null(), "a plain 403 is not a rate limit");
+        assert!(parse_output("{}\n\n0\n1030\n200", 1000).unwrap().1["latex_local_retry_after"].is_null(), "only 403 and 429 are read");
+        assert_eq!(parse_output("{}\n99999999\n\n\n429", 1000).unwrap().1["latex_local_retry_after"], 86_400, "bounded to a day");
+        assert!(parse_output("not json\n\n\n\n200", 0).is_err() && parse_output("200", 0).is_err());
     }
     #[test] fn curl_config_keeps_the_token_off_the_command_line_and_quotes_safely() {
         assert_eq!(quote("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\""); assert!(quote("a\nurl = evil").is_err());

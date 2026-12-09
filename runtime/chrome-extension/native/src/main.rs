@@ -203,7 +203,11 @@ fn serve() -> Result<(), String> {
         })();
         match result {
             Ok(value) if !value.is_null() => { send(&output, json!({"id": id, "result": value})).map_err(|_| "Output closed")?; },
-            Err(error) => { send(&output, json!({"id": id, "error": error})).map_err(|_| "Output closed")?; }, _ => (),
+            Err(error) => { // a GitHub failure also says which kind it is, and how long GitHub asked to wait (github.rs `failure`)
+                let mut frame = json!({"id": id, "error": error});
+                if let Some((kind, wait)) = github.failure().filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("github_"))) { frame["kind"] = json!(kind); if let Some(wait) = wait { frame["retry_after"] = json!(wait); } }
+                send(&output, frame).map_err(|_| "Output closed")?;
+            }, _ => (),
         }
     }
     drop(running);

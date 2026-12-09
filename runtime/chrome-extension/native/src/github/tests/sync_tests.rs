@@ -5,6 +5,7 @@ use super::sync::blob_id;
 
 const HISTORY: &str = ".latex-local/history.json";
 const PDF: &str = ".latex-local/output.pdf";
+const REVIEW: &str = ".latex-local/review.json";
 fn hash(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 fn digest(n: u32) -> String { format!("{n:064x}") }
 /// A bound project whose repository was just created: README and marker only, as provisioning leaves it.
@@ -22,9 +23,9 @@ fn bound() -> (Github, Rc<Fake>, PathBuf) {
 /// What the browser does: a manifest listing every file, then the bytes in small chunks.
 fn stage(gh: &mut Github, project: &str, files: &[(&str, &[u8])], n: u32) -> Result<(), String> {
     let listed = |f: &(&str, &[u8])| json!({"path": f.0, "size": f.1.len(), "sha256": hash(f.1)});
-    let own: Vec<_> = files.iter().filter(|f| f.0 != HISTORY && f.0 != PDF).map(listed).collect();
+    let own: Vec<_> = files.iter().filter(|f| f.0 != HISTORY && f.0 != PDF && f.0 != REVIEW).map(listed).collect();
     let find = |p: &str| files.iter().find(|f| f.0 == p).map(|f| { let mut v = listed(f); v.as_object_mut().unwrap().remove("path"); v }).unwrap_or(Value::Null);
-    let manifest = json!({"digest": digest(n), "files": own, "history": find(HISTORY), "pdf": find(PDF)}).to_string().into_bytes();
+    let manifest = json!({"digest": digest(n), "files": own, "history": find(HISTORY), "pdf": find(PDF), "review": find(REVIEW)}).to_string().into_bytes();
     let mut all: Vec<(&str, &[u8])> = files.to_vec(); all.push((".latex-local/snapshot.json", &manifest));
     gh.handle("github_push_begin", &json!({"project": project, "files": all.iter().map(listed).collect::<Vec<_>>()}))?;
     for (path, bytes) in &all { for (i, chunk) in bytes.chunks(7).enumerate() { gh.handle("github_push_chunk", &json!({"path": path, "offset": i * 7, "data": STANDARD.encode(chunk)}))?; } }
@@ -178,4 +179,64 @@ const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), (
     let (head, len) = server.join().unwrap(); assert_eq!(status, 201); assert!(head.contains("Authorization: Bearer SECRET-TOKEN") && len == want + 2); // the JSON string adds two quotes
     let after = fs::read_dir(std::env::temp_dir()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("latex-local-gh-")).count();
     assert!(after <= before, "the spool folder is removed");
+}
+
+#[test] fn the_public_review_log_travels_as_one_snapshot_member_and_comes_back_verified() {
+    let (mut gh, _fake, dir) = bound();
+    let files: [(&str, &[u8]); 2] = [("main.tex", b"text\n"), (REVIEW, b"{\"format\":\"latex-local-review\",\"version\":1,\"entries\":[]}")];
+    assert_eq!(push(&mut gh, &files, 1).unwrap()["pushed"], true);
+    let r = gh.handle("github_pull", &json!({"project": P})).unwrap();
+    assert!(r["files"].as_array().unwrap().iter().any(|f| f["path"] == REVIEW), "listed for the browser to read"); assert!(r["ignored"].as_array().unwrap().is_empty());
+    let c = gh.handle("github_pull_read", &json!({"path": REVIEW, "offset": 0})).unwrap(); assert_eq!(STANDARD.decode(c["data"].as_str().unwrap()).unwrap(), files[1].1);
+    let _ = fs::remove_dir_all(dir);
+}
+#[test] fn a_maximal_project_with_history_pdf_and_review_log_fits_the_file_limit() {
+    let (mut gh, _fake, dir) = bound();
+    let mut files: Vec<(String, Vec<u8>)> = (0..1000).map(|i| (format!("f{i}.tex"), b"x".to_vec())).collect();
+    for p in [HISTORY, PDF, REVIEW] { files.push((p.to_string(), b"{}".to_vec())); }
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    stage(&mut gh, P, &refs, 1).unwrap(); let _ = fs::remove_dir_all(dir);
+}
+/// A failure the browser can act on carries its kind (and the wait GitHub asked for); the message is unchanged.
+fn kind(gh: &Github) -> Option<(&'static str, Option<u64>)> { gh.failure() }
+#[test] fn failures_are_classified_so_the_browser_can_wait_stop_or_ask_to_sign_in() {
+    let (mut gh, fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap();
+    let edited: [(&str, &[u8]); 2] = [("main.tex", b"changed\n"), BASE[1]];
+    // rate limits and outages: seen centrally, whatever call hits them
+    fake.force.borrow_mut().push(("POST blobs".into(), (429, json!({"latex_local_retry_after": 90}))));
+    assert!(push(&mut gh, &edited, 2).unwrap_err().contains("limiting")); assert_eq!(kind(&gh), Some(("rate", Some(90))));
+    fake.force.borrow_mut().push(("POST blobs".into(), (403, json!({"message": "You have exceeded a secondary rate limit"}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("rate", None)));
+    fake.force.borrow_mut().push(("POST trees".into(), (503, json!({}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("transient", None)));
+    fake.lose.borrow_mut().push("POST commits".into());
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("transient", None)), "no answer at all");
+    // too large or no storage; lost access
+    fake.force.borrow_mut().push(("POST blobs".into(), (413, json!({}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("quota", None)));
+    fake.force.borrow_mut().push(("POST blobs".into(), (403, json!({"message": "Repository storage quota exceeded"}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("quota", None)));
+    fake.force.borrow_mut().push(("POST blobs".into(), (403, json!({"message": "Resource not accessible by integration"}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("permission", None)));
+    fake.force.borrow_mut().push(("PATCH refs".into(), (403, json!({}))));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("permission", None)));
+    let big = json!({"project": P, "files": [{"path": "big.bin", "size": 101 * 1024 * 1024, "sha256": digest(0)}, {"path": ".latex-local/snapshot.json", "size": 1, "sha256": digest(0)}]});
+    assert!(gh.handle("github_push_begin", &big).is_err()); assert_eq!(kind(&gh), Some(("quota", None)));
+    // the project changed on GitHub: a conflict, never retried by itself
+    *fake.race.borrow_mut() = true; assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("conflict", None)));
+    assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("conflict", None)));
+    // the repository is gone or no longer ours
+    fake.repos.borrow_mut().remove("thesis"); assert!(push(&mut gh, &edited, 2).is_err()); assert_eq!(kind(&gh), Some(("permission", None)));
+    // a later success clears the previous failure; an unclassified error carries no kind
+    assert!(gh.handle("github_nope", &json!({})).is_err()); assert_eq!(kind(&gh), None);
+    let _ = fs::remove_dir_all(dir);
+}
+#[test] fn a_rejected_sign_in_asks_to_sign_in_again_and_a_cancelled_upload_frees_its_memory() {
+    let (mut gh, fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap();
+    fake.tokens.borrow_mut().push("T-other".into()); // our token is no longer the one the server knows, and the refresh token is gone
+    let _ = fake.tokens.borrow(); gh.store.set(&json!({"access": "stale", "login": "ada"}).to_string()).unwrap();
+    assert!(gh.handle("github_check", &json!({"project": P})).unwrap_err().contains("Sign in to GitHub again")); assert_eq!(kind(&gh), Some(("auth", None)));
+    let (mut gh, _fake, dir2) = bound(); stage(&mut gh, P, &BASE, 1).unwrap(); assert!(gh.push.is_some());
+    gh.handle("github_push_abort", &json!({})).unwrap(); assert!(gh.push.is_none()); assert!(gh.handle("github_push_commit", &json!({})).unwrap_err().contains("No staged"));
+    let _ = fs::remove_dir_all(dir); let _ = fs::remove_dir_all(dir2);
 }

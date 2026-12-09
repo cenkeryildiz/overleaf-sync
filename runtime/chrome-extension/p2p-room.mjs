@@ -335,7 +335,7 @@ export async function createInternetRoom({ source, username, identities = identi
   const name = validUsername(username) ?? 'Owner', { roomId, passcode } = newRoomSecrets(), identity = await identities.forRoom(roomId);
   const ctx = { roomId, passcode, retired: [], identity, username: name, membership: await Membership.create(roomId, identity, name), epoch: 1, net: net(options), events };
   const f = facade(ctx);
-  await f.lead(source, {});
+  await f.lead(source, {}, null, { review: source.review?.() ?? [] }); // a project that kept its public review log continues it in a new room
   return f.self;
 }
 

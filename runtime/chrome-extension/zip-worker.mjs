@@ -8,7 +8,7 @@ const safe = path => typeof path === 'string' && path.length > 0 && path.length 
 const HISTORY = '.latex-local/history.json', HISTORY_BYTES = 12 * 1024 * 1024;
 // A GitHub snapshot (github-snapshot.mjs) also carries these; they describe the snapshot and are never project files. GitHub's own
 // "Download ZIP" wraps everything in one folder, which is dropped when it holds the snapshot marker.
-const MARKER = '.latex-local/project.json', SNAPSHOT_ONLY = [MARKER, '.latex-local/snapshot.json', '.latex-local/output.pdf'];
+const MARKER = '.latex-local/project.json', SNAPSHOT_ONLY = [MARKER, '.latex-local/snapshot.json', '.latex-local/output.pdf', '.latex-local/review.json']; // the public review log comes back through Open from GitHub, not a ZIP
 function resource(path, bytes) {
   try {
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
