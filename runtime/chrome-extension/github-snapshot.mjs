@@ -6,22 +6,20 @@
 // The digest covers the canonical content (sorted paths, per-file SHA-256 and size, settings), never ZIP bytes or timestamps.
 // Uploads and downloads go through this computer's helper (native/src/github/sync.rs); this page never sees a token.
 import { sanitize, LIMITS as REVIEW_LIMITS } from './review.mjs';
-const META = '.latex-local/', HISTORY = META + 'history.json', PDF = META + 'output.pdf', REVIEW = META + 'review.json', SNAPSHOT = META + 'snapshot.json', MARKER = META + 'project.json';
-const RESERVED = [HISTORY, PDF, REVIEW, SNAPSHOT, MARKER], MAX_FILES = 1000, MAX_TOTAL = 96 * 1024 * 1024, MAX_HISTORY = 12 * 1024 * 1024, RAW = 270000;
-const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
-const safe = path => typeof path === 'string' && path.length > 0 && path.length <= 1024 && !/[\\\x00-\x1f\x7f:]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..');
+import { run } from './core.mjs';
+// The manifest, digest, review file and manifest checks are the latex-core `github.*` operations (runtime/core/src/github.rs); this file reads and hashes the bytes.
+const META = '.latex-local/', HISTORY = META + 'history.json', PDF = META + 'output.pdf', REVIEW = META + 'review.json', SNAPSHOT = META + 'snapshot.json', RAW = 270000;
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
 export const sha256 = async bytes => hex(await crypto.subtle.digest('SHA-256', bytes));
 const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const encode = text => new TextEncoder().encode(text);
 
 /** The public log as the file it is stored in: fixed field order inside every entry, so every replica of the same log writes the same bytes. */
-export const reviewJson = entries => '{"format":"latex-local-review","version":1,"entries":[\n' + entries.map(e => JSON.stringify(e, Object.keys(e).sort())).join(',\n') + '\n]}\n'; // one entry per line; flat entries, so the key list is complete
+export const reviewJson = entries => run('github.review_json', { entries }).text;
 
 /** The canonical digest of a snapshot description: fixed field order, sorted lists, no timestamps. */
-export const digestOf = ({ main, compiler, folders, files, history, pdf, review }) => sha256(new TextEncoder().encode(JSON.stringify([1, main, compiler, folders,
-  files.map(file => [file.path, file.size, file.sha256]), history?.sha256 ?? null, pdf ? [pdf.sha256, pdf.source ?? null, !!pdf.stale, !!pdf.imported] : null, review?.sha256 ?? null])));
+export const digestOf = async manifest => run('github.digest', manifest).digest;
 
 /**
  * `source` is what the open project provides after flushing its pending edits: { main, compiler, folders, files: [{ path, content | data }],
@@ -29,45 +27,21 @@ export const digestOf = ({ main, compiler, folders, files, history, pdf, review 
  * cannot be stored; never drops something silently (what is left out is named in `omitted`, or is excluded by design in `excluded`).
  */
 export async function buildSnapshot(source) {
-  const { main, compiler, files } = source, omitted = [];
-  if (!Array.isArray(files) || !files.length || files.length > MAX_FILES) throw Error('A GitHub snapshot holds 1 to 1000 project files');
-  if (!safe(main) || !COMPILERS.includes(compiler)) throw Error('The project settings are not valid');
-  const seen = new Set(), entries = [];
-  let total = 0;
-  for (const file of files) {
-    if (!safe(file.path) || seen.has(file.path) || (typeof file.content === 'string') === (typeof file.data === 'string')) throw Error('The project has an invalid or duplicate file name');
-    if (RESERVED.includes(file.path)) throw Error(`${file.path} is a name LaTeX Local keeps for its own GitHub files. Rename it before saving`);
-    seen.add(file.path);
-    const bytes = typeof file.content === 'string' ? new TextEncoder().encode(file.content) : unb64(file.data);
-    total += bytes.length;
-    if (total > MAX_TOTAL) throw Error('The project is larger than the 96 MB that GitHub storage accepts here. Nothing was uploaded');
-    entries.push({ path: file.path, bytes, size: bytes.length, sha256: await sha256(bytes) });
+  const { main, compiler, files } = source, bytesOf = new Map(), facts = [];
+  for (const file of Array.isArray(files) ? files : []) { // sizes and hashes only; the rules (names, limits, order) are the core's
+    const ok = (typeof file.content === 'string') !== (typeof file.data === 'string'), bytes = !ok ? null : typeof file.content === 'string' ? encode(file.content) : unb64(file.data);
+    facts.push(bytes ? { path: file.path, ok, size: bytes.length, sha256: await sha256(bytes) } : { path: file.path, ok });
+    if (bytes && typeof file.path === 'string') bytesOf.set(file.path, bytes);
   }
-  entries.sort((a, b) => order(a.path, b.path));
-  const implied = new Set(); for (const { path } of entries) for (let at = path.indexOf('/'); at > 0; at = path.indexOf('/', at + 1)) implied.add(path.slice(0, at));
-  const folders = [...new Set(source.folders ?? [])].filter(name => safe(name) && !implied.has(name) && !seen.has(name)).sort(order); // only the empty ones: Git cannot hold an empty folder
-  const manifest = { format: 'latex-local-snapshot', version: 1, main, compiler, folders, files: entries.map(({ path, size, sha256 }) => ({ path, size, sha256 })), history: null, pdf: null, review: null };
-  const extra = [];
-  if (typeof source.history === 'string' && source.history.length <= MAX_HISTORY) {
-    const bytes = new TextEncoder().encode(source.history); total += bytes.length;
-    manifest.history = { size: bytes.length, sha256: await sha256(bytes) }; extra.push({ path: HISTORY, bytes, ...manifest.history });
-  } else omitted.push('edit history (unavailable or too large)');
-  const log = sanitize(source.review ?? []);
-  if (log.length) { // a log that is not valid or within the room's limits is cut at its valid prefix, and that is said
-    if (log.length < source.review.length) omitted.push(`part of the review log (${source.review.length - log.length} entries over the limit or not valid)`);
-    const bytes = new TextEncoder().encode(reviewJson(log)); total += bytes.length;
-    manifest.review = { size: bytes.length, sha256: await sha256(bytes), entries: log.length }; extra.push({ path: REVIEW, bytes, size: bytes.length, sha256: manifest.review.sha256 });
-  }
-  if (source.pdf) {
-    const bytes = new Uint8Array(await source.pdf.blob.arrayBuffer()); total += bytes.length;
-    manifest.pdf = { size: bytes.length, sha256: await sha256(bytes), source: source.pdf.source ?? null, stale: !!source.pdf.stale, imported: !!source.pdf.imported }; extra.push({ path: PDF, bytes, size: bytes.length, sha256: manifest.pdf.sha256 });
-  }
-  if (total > MAX_TOTAL) throw Error('The project, its PDF and its history together are larger than the 96 MB that GitHub storage accepts here. Nothing was uploaded');
-  manifest.digest = await digestOf(manifest);
-  manifest.complete = !omitted.length; manifest.omitted = omitted;
-  manifest.excluded = ['SyncTeX and compile log (made again by compiling)', 'saved research-cell outputs', 'installed TeX packages', 'private chat', 'tokens, keys, passcodes, device paths and permissions'];
-  const bytes = new TextEncoder().encode(JSON.stringify(manifest, null, 1) + '\n');
-  return { digest: manifest.digest, complete: manifest.complete, omitted, manifest, total, entries: [...entries, ...extra, { path: SNAPSHOT, bytes, size: bytes.length, sha256: await sha256(bytes) }] };
+  const log = sanitize(source.review ?? []), extra = [];
+  const piece = async (path, bytes, more) => { extra.push({ path, bytes, size: bytes.length, sha256: await sha256(bytes) }); return { size: bytes.length, sha256: extra.at(-1).sha256, ...more }; };
+  const history = typeof source.history === 'string' ? await piece(HISTORY, encode(source.history), { chars: source.history.length }) : null;
+  const review = log.length ? await piece(REVIEW, encode(reviewJson(log)), { entries: log.length, dropped: source.review.length - log.length }) : null;
+  const pdf = source.pdf ? await piece(PDF, new Uint8Array(await source.pdf.blob.arrayBuffer()), { source: source.pdf.source ?? null, stale: !!source.pdf.stale, imported: !!source.pdf.imported }) : null;
+  const built = run('github.build', { main, compiler, folders: source.folders ?? [], files: facts, history, review, pdf }), manifest = JSON.parse(built.text);
+  const entries = manifest.files.map(({ path, size, sha256 }) => ({ path, bytes: bytesOf.get(path), size, sha256 })), kept = new Set([manifest.history && HISTORY, manifest.review && REVIEW, manifest.pdf && PDF]);
+  const bytes = encode(built.text);
+  return { digest: built.digest, complete: built.complete, omitted: built.omitted, manifest, total: built.total, entries: [...entries, ...extra.filter(e => kept.has(e.path)), { path: SNAPSHOT, bytes, size: bytes.length, sha256: await sha256(bytes) }] };
 }
 
 /** Upload to the bound project's repository. Resolves with the helper's answer ({ pushed, unchanged, commit, digest }); rejects with its message. */
@@ -102,23 +76,18 @@ function resource(path, bytes) {
   } catch { /* binary */ }
   return { path, data: b64(bytes) };
 }
-const sane = (value, ok) => { if (!ok(value)) throw Error('The snapshot on GitHub is not valid; nothing was opened'); return value; };
-
 /** Fetch the latest snapshot, check every file against the manifest and recompute the digest. Nothing local changes. */
 export async function pullSnapshot(host, project) {
   const head = await host.github('pull', { project });
   try {
-    const manifest = sane(JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT))), m => m?.format === 'latex-local-snapshot' && m.version === 1 && safe(m.main) && COMPILERS.includes(m.compiler) &&
-      Array.isArray(m.files) && m.files.length >= 1 && m.files.length <= MAX_FILES && Array.isArray(m.folders) && m.folders.length <= MAX_FILES && m.folders.every(safe) && /^[0-9a-f]{64}$/.test(m.digest) &&
-      (m.review == null || (Number.isSafeInteger(m.review.size) && m.review.size <= REVIEW_LIMITS.bytes + 16384 && /^[0-9a-f]{64}$/.test(m.review.sha256) && Number.isSafeInteger(m.review.entries))));
-    const resources = [], paths = new Set();
+    const manifest = JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT)));
+    run('github.check', { manifest, reviewMax: REVIEW_LIMITS.bytes + 16384 }); // shape, limits, safe unreserved unique names, the main file among them
+    const resources = [];
     for (const item of manifest.files) {
-      sane(item, i => safe(i.path) && !RESERVED.includes(i.path) && !paths.has(i.path) && Number.isSafeInteger(i.size) && /^[0-9a-f]{64}$/.test(i.sha256)); paths.add(item.path);
       const bytes = await fetchFile(host, item.path);
       if (bytes.length !== item.size || await sha256(bytes) !== item.sha256) throw Error(`${item.path} does not match the snapshot; nothing was opened`);
       resources.push(resource(item.path, bytes));
     }
-    if (!paths.has(manifest.main)) throw Error('The snapshot on GitHub is not valid; nothing was opened');
     let history = null, pdf = null, review = []; const omitted = [...(Array.isArray(manifest.omitted) ? manifest.omitted.filter(x => typeof x === 'string').slice(0, 10) : [])];
     if (manifest.history) {
       const bytes = await fetchFile(host, HISTORY);

@@ -12,7 +12,7 @@ mod sync; // GH-02: snapshots, push and restore
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
 const SERVICE: &str = "com.cenker.latex_local.github";
-const MARKER: &str = ".latex-local/project.json";
+use latex_core::github::MARKER;
 
 pub trait Http { fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String>; }
 pub trait Store { fn get(&self) -> Option<String>; fn set(&self, value: &str) -> Result<(), String>; fn delete(&self); }

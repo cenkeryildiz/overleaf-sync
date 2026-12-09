@@ -4,13 +4,12 @@
 //! reachable. A push is built on the head this computer last pushed, ends in a non-forced ref update, and is verified by reading the
 //! ref and tree back and comparing every file's Git blob id with the one computed here from the bytes the browser sent.
 use super::*;
+use latex_core::{github::{is_sha256, HISTORY, PDF, REVIEW, SNAPSHOT}, sha256_hex};
 use std::collections::BTreeMap;
 
 const MAX_FILES: usize = 1004; // 1000 project files, history, PDF and review log; the manifest is one more and the marker is added here
 const MAX_FILE: usize = 100 * 1024 * 1024; // GitHub's limit for an ordinary Git file
-const MAX_TOTAL: usize = 96 * 1024 * 1024;
-const SNAPSHOT: &str = ".latex-local/snapshot.json";
-const REVIEW: &str = ".latex-local/review.json";
+const MAX_TOTAL: usize = latex_core::github::MAX_TOTAL as usize;
 const CHANGED: &str = "This project changed on GitHub since this computer last saved it. Nothing was uploaded. Use Open from GitHub to get that version as a copy";
 
 /// Streaming SHA-1, only to name Git objects (never for trust): it lets the push compare its bytes with what GitHub stored.
@@ -48,8 +47,6 @@ impl Sha1 {
 pub(super) fn blob_id(bytes: &[u8]) -> String { let mut s = Sha1::new(); s.update(format!("blob {}\0", bytes.len()).as_bytes()); s.update(bytes); s.finish() }
 
 fn is_sha(value: &str) -> bool { value.len() == 40 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) }
-fn is_sha256(value: &str) -> bool { value.len() == 64 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) }
-fn sha256_hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 fn branch_ok(value: &str) -> bool { !value.is_empty() && value.len() <= 100 && !value.contains("..") && !value.starts_with(['/', '.', '-']) && !value.ends_with(['/', '.']) && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) }
 /// A path GitHub will store and the helper will handle: the compile path rules, no `.git` component (Git refuses it) and nothing
 /// under `.github/workflows` (a snapshot commit must never start a GitHub Actions run).
@@ -231,8 +228,8 @@ impl Github {
             path_ok(path)?; Ok((path.to_string(), size, digest.to_string()))
         };
         for item in listed { wanted.push(named(item, None)?); }
-        if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(".latex-local/history.json"))?); }
-        if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(".latex-local/output.pdf"))?); }
+        if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(HISTORY))?); }
+        if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(PDF))?); }
         if manifest["review"].is_object() { wanted.push(named(&manifest["review"], Some(REVIEW))?); }
         let mut total = manifest_bytes.len(); let mut files = BTreeMap::new();
         for (path, size, digest) in &wanted {
