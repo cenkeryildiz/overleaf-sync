@@ -1,63 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// ShareJS text OT ({p,i} / {p,d} components) with the semantics of the native editor's sharejs-text-ot, so the owner's
-// log and the editor's own client transform agree: in transformX(left, right) the left side stays first on equal-position
-// inserts. The native client decodes joinDoc lines to ordinary JS strings, so positions are UTF-16 code units and a
-// supplementary character is a surrogate pair that editors always insert/delete whole.
-// Comment/track-change components are not supported here and are refused (local mode has neither).
-const isInt = n => Number.isSafeInteger(n) && n >= 0;
+// ShareJS text OT ({p,i} / {p,d} components) with the semantics of the native editor's sharejs-text-ot, so the owner's log and the
+// editor's own client transform agree. The rules live in latex-core (runtime/core/src/ot.rs, RC-09); this module only packs operations for it.
+// Positions are UTF-16 code units, as JavaScript string indices are, so strings cross the boundary as UTF-16LE bytes (a lone surrogate
+// survives) and each component as [p, kind, length]: 0 insert, 1 delete, 2 unusable (refused there: comments/track changes are not supported).
+import { call } from './core.mjs';
 
-function check(op) {
-  if (!Array.isArray(op)) throw Error('Malformed operation');
-  for (const c of op) {
-    if (!c || typeof c !== 'object' || !isInt(c.p) || (typeof c.i === 'string') === (typeof c.d === 'string')) throw Error('Unsupported operation component');
-  }
+const pack = strings => {
+  const units = new Uint16Array(strings.reduce((n, s) => n + s.length, 0)); let at = 0;
+  for (const s of strings) for (let k = 0; k < s.length; k++) units[at++] = s.charCodeAt(k);
+  return new Uint8Array(units.buffer);
+};
+const describe = (op, strings) => Array.isArray(op) ? op.map(c => {
+  const o = c && typeof c === 'object' ? c : {}, insert = typeof o.i === 'string';
+  if (insert === (typeof o.d === 'string')) return [null, 2, 0];
+  const s = insert ? o.i : o.d; strings.push(s); return [o.p, insert ? 0 : 1, s.length];
+}) : null;
+const read = (units, at, n) => { let s = ''; for (let k = 0; k < n; k += 8192) s += String.fromCharCode(...units.subarray(at + k, at + Math.min(n, k + 8192))); return s; };
+const units = bytes => new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length >> 1);
+function build(list, u, cursor) {
+  return list.map(([p, kind, n]) => { const s = read(u, cursor.at, n); cursor.at += n; return kind ? { p, d: s } : { p, i: s }; });
 }
+const ops = (name, args, strings) => { const { result, bytes } = call(name, args, pack(strings)); return [result, units(bytes)]; };
+
 export function apply(text, op) {
-  check(op);
-  for (const c of op) {
-    if (c.p > text.length) throw Error('Position out of range');
-    if (c.i !== undefined) text = text.slice(0, c.p) + c.i + text.slice(c.p);
-    else { if (text.slice(c.p, c.p + c.d.length) !== c.d) throw Error('Delete does not match the text'); text = text.slice(0, c.p) + text.slice(c.p + c.d.length); }
-  }
-  return text;
+  const strings = [text], list = describe(op, strings), { bytes } = call('ot.apply', { t: text.length, ops: list }, pack(strings));
+  return read(units(bytes), 0, bytes.length >> 1);
 }
-// c rewritten to apply after o (o happened first); side 'left' keeps c first on an equal-position insert.
-function component(c, o, side) {
-  if (c.i !== undefined) {
-    if (o.i !== undefined) return [c.p < o.p || (c.p === o.p && side === 'left') ? c : { i: c.i, p: c.p + o.i.length }];
-    if (c.p <= o.p) return [c];
-    return [c.p >= o.p + o.d.length ? { i: c.i, p: c.p - o.d.length } : { i: c.i, p: o.p }];
-  }
-  if (o.i !== undefined) {
-    if (c.p >= o.p) return [{ d: c.d, p: c.p + o.i.length }];
-    if (c.p + c.d.length > o.p) { const k = o.p - c.p; return [{ d: c.d.slice(0, k), p: c.p }, { d: c.d.slice(k), p: c.p + o.i.length }]; }
-    return [c];
-  }
-  if (c.p >= o.p + o.d.length) return [{ d: c.d, p: c.p - o.d.length }];
-  if (c.p + c.d.length <= o.p) return [c];
-  let d = c.p < o.p ? c.d.slice(0, o.p - c.p) : '';
-  if (c.p + c.d.length > o.p + o.d.length) d += c.d.slice(o.p + o.d.length - c.p);
-  return d ? [{ d, p: Math.min(c.p, o.p) }] : [];
+export function transformX(left, right) {
+  const strings = [], l = describe(left, strings), r = describe(right, strings), [result, u] = ops('ot.transform', { l, r }, strings), cursor = { at: 0 };
+  return [build(result.l, u, cursor), build(result.r, u, cursor)];
 }
-function cross(left, right) {
-  if (!left.length || !right.length) return [left, right];
-  if (left.length > 1) { const [a, r1] = cross([left[0]], right), [rest, r2] = cross(left.slice(1), r1); return [[...a, ...rest], r2]; }
-  if (right.length > 1) { const [l1, b] = cross(left, [right[0]]), [l2, rest] = cross(l1, right.slice(1)); return [l2, [...b, ...rest]]; }
-  return [component(left[0], right[0], 'left'), component(right[0], left[0], 'right')];
-}
-export function transformX(left, right) { check(left); check(right); return cross(left, right); }
 /** The op that undoes `op` on the text `op` produced. */
-export function invert(op) { check(op); return [...op].reverse().map(c => c.i !== undefined ? { p: c.p, d: c.i } : { p: c.p, i: c.d }); }
-const high = (text, at) => (text.charCodeAt(at) & 0xfc00) === 0xd800, low = (text, at) => (text.charCodeAt(at) & 0xfc00) === 0xdc00;
+export function invert(op) {
+  const strings = [], [result, u] = ops('ot.invert', { ops: describe(op, strings) }, strings);
+  return build(result.ops, u, { at: 0 });
+}
 /** One delete + insert turning `a` into `b` (common prefix and suffix kept), never splitting a surrogate pair. */
 export function diff(a, b) {
-  const n = Math.min(a.length, b.length); let s = 0, e = 0;
-  while (s < n && a[s] === b[s]) s++;
-  if (s && s < n && high(a, s - 1)) s--;
-  while (e < n - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
-  if (e && low(a, a.length - e)) e--;
-  const d = a.slice(s, a.length - e), i = b.slice(s, b.length - e);
-  return [...(d ? [{ p: s, d }] : []), ...(i ? [{ p: s, i }] : [])];
+  const [result, u] = ops('ot.diff', { a: a.length, b: b.length }, [a, b]);
+  return build(result.ops, u, { at: 0 });
 }
 export const ot = Object.freeze({ apply, transformX });
-
