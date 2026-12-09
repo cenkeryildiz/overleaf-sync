@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Share panel (owner) and join form (participant) for the native workspace. Text only: names and messages are set with
 // textContent, never as HTML; the passcode exists only in this panel and is never written to a URL, storage or log.
-import { HELPER_HINT, helperAvailable, helperSocket, nativeHelper, startHost } from './lan-host.mjs';
+import { HELPER_HINT, helperAvailable, helperSocket, joinFailure, nativeHelper, startHost } from './lan-host.mjs';
 import { joinSession, memoryProjects } from './lan-guest.mjs';
 import { parseJoinLink } from './lan-room.mjs';
 
@@ -134,6 +134,7 @@ export function joinForm(hash, events) {
       // and they change by version. Without it, try the browser's own WebSocket (older browsers, same computer).
       let internet = false; try { internet = !!parseJoinLink(link.value.trim()).p2p; } catch {}
       const viaHelper = !internet && await helperAvailable(); // internet rooms use WebRTC: no helper
+      const began = Date.now();
       try {
         if (internet) {
           const { joinInternet } = await import('./p2p-ui.mjs');
@@ -149,7 +150,8 @@ export function joinForm(hash, events) {
         const template = await (await fetch('/extension/native-template.json')).json();
         const { api, project, docIds } = await memoryProjects(shared, template);
         screen.remove(); resolve({ api, shared, project, docIds });
-      } catch (error) { note.textContent = error.message.includes(HELPER_HINT) || viaHelper || internet ? error.message : `${error.message} ${HELPER_HINT}`; submit.disabled = false; submit.textContent = 'Join'; }
+      } catch (error) { let host = ''; try { host = parseJoinLink(link.value.trim()).host ?? ''; } catch {}
+        note.textContent = error.message.includes(HELPER_HINT) || internet ? error.message : joinFailure(error.message, { viaHelper, fast: Date.now() - began < 4000, loopback: /^(127\.|localhost)/.test(host) }); submit.disabled = false; submit.textContent = 'Join'; }
     };
   });
 }

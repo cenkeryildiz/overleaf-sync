@@ -210,10 +210,19 @@ pub fn parse_target(url: &str) -> Option<(SocketAddr, String)> {
     let ip: Ipv4Addr = host.parse().ok().filter(|ip| private(*ip))?; let port: u16 = port.parse().ok().filter(|port| *port >= 1024)?;
     valid_room(room).then(|| (SocketAddr::from((ip, port)), room.to_string()))
 }
+/// Why the owner was not reached, as words a person can act on. macOS Local Network privacy refuses a program with EHOSTUNREACH
+/// before any packet leaves, which is also what the other computer being isolated or unreachable looks like.
+fn reach_error(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(libc::EHOSTUNREACH | libc::ENETUNREACH | libc::EPERM | libc::EACCES) => "No route to the owner. If macOS asked to let \"latex-local-host\" find devices on your local network, choose Allow; otherwise open System Settings > Privacy & Security > Local Network and switch it on for latex-local-host and your browser. Networks that isolate devices (guest, hotel) cause this too.".into(),
+        Some(libc::ECONNREFUSED) => "The owner's computer refused the connection: sharing is not running there, or this link is old.".into(),
+        _ => "Cannot reach the owner at this link".into(),
+    }
+}
 /// Participant: connect, upgrade with the extension's Origin, check the owner's accept key; then relay the owner's frames.
 fn connect(value: &Value, output: &Output) -> Result<TcpStream, String> {
     let (address, room) = parse_target(text(value, "url")?).ok_or("This is not a valid join link")?;
-    let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).map_err(|_| "Cannot reach the owner at this link")?;
+    let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).map_err(|error| reach_error(&error))?;
     stream.set_read_timeout(Some(IO_TIMEOUT)).and_then(|_| stream.set_write_timeout(Some(IO_TIMEOUT))).map_err(|_| "Connection setup failed")?;
     let key = STANDARD.encode(random::<16>()?);
     write!(stream, "GET /r/{room} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {WS_ORIGIN}\r\n\r\n")
