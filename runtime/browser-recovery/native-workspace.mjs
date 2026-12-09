@@ -428,6 +428,7 @@ try {
       });
       lanEvents.onAccess = () => { for (const listener of shareWatch) void listener(); };
       onSharing.push(lanEvents.onAccess);
+      if (joined) import('/extension/copy-merge.mjs').then(m => m.offer(context, joined)).catch(error => console.warn('[copy] merge-back unavailable:', error.message)); // SU-11: offline changes of a copy of this room
       if (history.available) history.all('suggestions').then(waiting => { if (waiting.length) return context.suggestions(); }).catch(() => {});
     }
     const inFile = pattern => event => event.target instanceof Element && !!event.target.closest('.cm-editor') && pattern.test(current()?.path ?? '');
@@ -869,6 +870,7 @@ try {
       await joined.shared.saveCopy(async ({ main, resources }) => {
         const saved = globalThis.overleafLocalProjects, id = await saved.local(joined.project.native, 'Copy of shared project', resources, main);
         if (kept) await import('/extension/history.mjs').then(async m => m.restore(id, (await saved.read(id)).files, kept)).catch(() => {}); // the copy exists either way
+        await import('/extension/copy-merge.mjs').then(m => m.remember(saved, id, joined.shared.link, resources)).catch(() => {}); // SU-11: the room version it was taken from
         return id;
       });
       status('A standalone copy was saved in Saved projects.');
