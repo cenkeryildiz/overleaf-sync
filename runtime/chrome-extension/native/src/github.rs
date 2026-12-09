@@ -150,6 +150,7 @@ impl Github {
             "github_removal" => self.removal(field(value, "project")?),
             "github_unlink" => self.unlink(field(value, "project")?),
             "github_delete" => self.delete(value),
+            "github_resume" => self.resume(field(value, "project")?),
             "github_transfer" => self.transfer(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged

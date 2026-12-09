@@ -64,6 +64,19 @@ export async function restore(project, files, data) {
     return true;
   } catch { return false; }
 }
+/** GH-08: removes the recorded history of one project (this computer's copy is being removed). Returns false when the history could not be reached. */
+export async function erase(project) {
+  try {
+    const db = await open();
+    try {
+      await new Promise((resolve, reject) => {
+        const stores = ['entries', 'pending', 'heads', 'suggestions'], tx = db.transaction(stores, 'readwrite'); tx.oncomplete = resolve; tx.onabort = tx.onerror = () => reject(tx.error);
+        for (const name of stores) { const store = tx.objectStore(name), keys = store.index('project').getAllKeys(project); keys.onsuccess = () => { for (const key of keys.result) store.delete(key); }; }
+      });
+    } finally { db.close(); }
+    return true;
+  } catch { return false; }
+}
 /** Joins typing that continues the previous change. */
 export function join(changes, next) {
   const last = changes.at(-1);

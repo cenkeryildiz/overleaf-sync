@@ -93,11 +93,23 @@ impl Github {
         match status {
             204 => { self.end_link(project, &mut journal)?; Ok(json!({"deleted": true, "repository": full})) },
             404 => Err(self.fail("permission", None, &format!("GitHub could not confirm the deletion of {full} (404). It may or may not have happened; nothing local was changed. Retry, or disconnect this project"))),
-            _ => { // refused (no admin right, or the app may not delete): the repository is as it was, saving can resume
-                journal[project] = keeping(&journal[project], was); self.write_journal(&journal)?;
+            _ => { // refused (no admin right, or the app may not delete): the repository is as it was, saving can resume (a retry started from "deleting")
+                let mut back = was; back["state"] = json!("bound"); if let Some(map) = back.as_object_mut() { map.remove("deleting"); }
+                journal[project] = keeping(&journal[project], back); self.write_journal(&journal)?;
                 Err(if status == 403 { self.fail("permission", None, &format!("GitHub did not allow deleting {full}: {}. Nothing was deleted", reason(&answer))) } else { format!("GitHub refused to delete {full} ({status}). Nothing was deleted") })
             },
         }
+    }
+
+    /// Take back a deletion that has not happened: only while GitHub shows the repository (found by id) and the account still owns it. Saving resumes.
+    pub(super) fn resume(&mut self, project: &str) -> Result<Value, String> {
+        let me = self.me()?; let entry = self.linked(project)?;
+        if entry["state"] != "deleting" { return Ok(json!({"resumed": false})); }
+        let (full, _) = self.repository(project, &entry, true)?; // 404 or lost access is an error here: it proves nothing
+        if !same(parts(&full)?.0, &me) { return Err(self.fail("permission", None, "This account no longer owns the repository")); }
+        let mut journal = self.read_journal(); journal[project]["state"] = json!("bound");
+        if let Some(map) = journal[project].as_object_mut() { map.remove("deleting"); }
+        self.write_journal(&journal)?; Ok(json!({"resumed": true}))
     }
 
     /// Hand the repository to a co-owner. Owner only; the new owner must be a direct collaborator with write access on GitHub now. The journal
@@ -131,7 +143,7 @@ impl Github {
         match status {
             202 => { record["state"] = json!("pending"); set(self, Some(record))?; Ok(json!({"pending": true, "to": to})) },
             404 => Err(self.fail("permission", None, &format!("GitHub could not confirm the transfer ({status}). It may or may not have started; retry"))),
-            422 if earlier.is_object() => { record["state"] = json!("pending"); set(self, Some(record))?; Ok(json!({"pending": true, "to": to})) }, // already under way: waiting for the answer on GitHub
+            422 if earlier.is_object() && { let r = reason(&answer).to_ascii_lowercase(); r.contains("pending") || r.contains("in progress") } => { record["state"] = json!("pending"); set(self, Some(record))?; Ok(json!({"pending": true, "to": to})) }, // already under way: waiting for the answer on GitHub
             _ => {
                 set(self, earlier.is_object().then_some(earlier))?;
                 Err(if status == 403 { self.fail("permission", None, &format!("GitHub did not allow the transfer: {}", reason(&answer))) } else { format!("GitHub did not accept the transfer ({status}): {}. Nothing was transferred", reason(&answer)) })

@@ -201,7 +201,14 @@
         details.textContent = [project.main, Number.isSafeInteger(project.bytes) ? size(project.bytes) : null, project.pdf ? 'PDF saved' : 'Not compiled yet'].filter(Boolean).join(' · ');
         main.append(link, details, when);
         const tag = document.createElement('span'); tag.className = 'tag'; tag.dataset.kind = project.localOnly ? 'local' : 'shared'; tag.textContent = project.localOnly ? 'Local only' : 'From server';
-        row.append(badge, main, tag); host.append(row);
+        row.append(badge, main, tag);
+        if (bundled) { // GH-08 (github-remove.mjs): one Remove… dialog with the four choices; needs the extension's helper only for projects linked to GitHub
+          const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'ghost'; remove.textContent = 'Remove…'; remove.style.cssText = 'position:relative;z-index:1'; // above the row's full-size link remove.setAttribute('aria-label', 'Remove ' + title);
+          remove.onclick = () => Promise.all([import('/extension/github-remove.mjs'), import('/extension/lan-compile.mjs')]).then(([m, c]) => m.removeDialog({ host: c.texHost(), store: api, project: project.id, title,
+            done: () => { row.remove(); document.querySelector('#project-count').textContent = String(host.children.length); } })).catch(error => report(error.message, true));
+          row.append(remove);
+        }
+        host.append(row);
       }
       if (!saved.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = bundled ? 'Your next project starts here. Create a blank document above, or bring in your LaTeX files.' : 'No saved projects yet. Open a shared project while connected and choose Offline → Work offline.'; host.after(empty); }
       for (const id of ['connect', 'export-project', 'export-file', 'export-pdf', 'undo', 'redo', 'compile', 'to-pdf']) document.querySelector('#' + id).disabled = true;
