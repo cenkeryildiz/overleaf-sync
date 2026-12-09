@@ -43,6 +43,8 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 
 **Claims:**
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
+- GH-05 — claimed by Claude on second computer, 2026-12-09 16:05 CET; branch `work/GH-05-20261209`.
+- LAN-R02 — claimed by Claude on second computer (subagent), 2026-12-09 16:05 CET; branch `work/LAN-R02-20261209`.
 
 ## 0. Goal and order of work
 
