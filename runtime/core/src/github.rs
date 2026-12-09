@@ -6,6 +6,7 @@
 use serde_json::{json, Map, Value};
 
 mod sync; // GH-03: the durable save queue, retry policy and who saves for a shared project
+mod people; // GH-05: who has access to the repository and what this person may do about it
 
 pub const META: &str = ".latex-local/";
 pub const HISTORY: &str = ".latex-local/history.json";
@@ -154,6 +155,7 @@ pub fn call(name: &str, args: &Value, _bytes: &[u8]) -> crate::Output {
         "review_side" => review_side(args)?,
         "check" => { check(&args["manifest"], args["reviewMax"].as_u64().ok_or("Invalid review limit")?)?; json!({}) }
         n if n.starts_with("sync_") => return sync::call(&n[5..], args),
+        n if n.starts_with("people_") => return people::call(&n[7..], args),
         _ => return Err(format!("Unknown github operation: {name}")),
     };
     Ok((value, Vec::new()))

@@ -12,11 +12,15 @@ export const commit = n => ('c' + n).padStart(40, '0');
 const fail = f => Object.assign(Error(f.message ?? f.kind), { kind: f.kind, retryAfter: f.retryAfter });
 const conflict = message => fail({ kind: 'conflict', message });
 const CHANGED = 'This project changed on GitHub since this computer last saved it. Nothing was overwritten';
-export function fakeRepoHost(project, { digest = null, saved = null, repo: shared = null } = {}) {
+// GH-05: `repo.owner` owns the repository; `login` is who this computer is signed in as; collaborators/invitations are the repository's,
+// `access` (on the status entry) is this computer's removal journal. Fault ops 'remove_github' and 'remove_lost' fail or lose a removal.
+export function fakeRepoHost(project, { digest = null, saved = null, repo: shared = null, login = 'ada' } = {}) {
   const repo = shared ?? { files: null, commits: 0, foreign: false, staged: null, frames: [], failCommit: null, calls: [], faults: [] };
-  repo.faults ??= []; repo.versions ??= new Map(); repo.branches ??= new Map(); repo.serial ??= 0;
-  const state = { configured: true, connected: true, login: 'ada', projects: [{ project, name: 'thesis', state: 'bound', repository: 'ada/thesis', repository_id: 77, digest, saved, pending: false }] };
-  const entry = state.projects[0]; let staged = null, pulled = null;
+  repo.faults ??= []; repo.owner ??= 'ada'; repo.collaborators ??= new Set(); repo.invitations ??= new Map(); repo.serial ??= 0; repo.versions ??= new Map(); repo.branches ??= new Map(); repo.serial ??= 0;
+  const state = { configured: true, connected: true, login, projects: [{ project, name: 'thesis', state: 'bound', repository: 'ada/thesis', repository_id: 77, digest, saved, pending: false }] };
+  const entry = state.projects[0]; let staged = null, pulled = null, listed = []; const journal = {};
+  const take = op => { const f = repo.faults.find(x => x.op === op); if (f) repo.faults.splice(repo.faults.indexOf(f), 1); return f; };
+  const ownerOnly = () => { if (state.login !== repo.owner) throw fail({ kind: 'permission', message: `Only ${repo.owner}, who owns the repository, can add co-owners` }); };
   const head = () => commit(repo.commits);
   const equal = (a, b) => !!a && !!b && a.size === b.size && [...b].every(([p, x]) => a.get(p)?.length === x.length && a.get(p).every((y, i) => y === x[i]));
   const digestOf = files => JSON.parse(new TextDecoder().decode(files.get('.latex-local/snapshot.json'))).digest;
@@ -83,6 +87,33 @@ export function fakeRepoHost(project, { digest = null, saved = null, repo: share
         return { data: btoa(text), eof: end === b.length };
       }
       case 'pull_end': pulled = null; return { released: true };
+      case 'people': return { owner: repo.owner, me: state.login, is_owner: state.login === repo.owner, collaborators: [repo.owner, ...repo.collaborators].map(l => ({ login: l, push: true, admin: l === repo.owner })),
+        invitations: state.login === repo.owner ? [...repo.invitations].map(([l, id]) => ({ id, login: l })) : null, access: structuredClone(journal) };
+      case 'invite': {
+        ownerOnly(); if (!/^[A-Za-z0-9-]{1,39}$/.test(args.login) || args.login === repo.owner) throw Error('Invalid login');
+        journal[args.login] = { state: 'inviting', member: args.member ?? null };
+        if (repo.collaborators.has(args.login)) journal[args.login].state = 'collaborator';
+        else { if (!repo.invitations.has(args.login)) repo.invitations.set(args.login, ++repo.serial); journal[args.login].state = 'invited'; }
+        return structuredClone(journal[args.login]);
+      }
+      case 'remove': {
+        ownerOnly(); const before = journal[args.login];
+        const e = journal[args.login] = { state: 'removing', github: 'pending', p2p: before?.member ? (before.p2p === 'done' ? 'done' : 'pending') : 'none', member: before?.member ?? null };
+        if (take('remove_github')) { e.github = 'failed'; throw fail({ kind: 'transient', message: 'GitHub had a problem (502). It tries again later' }); }
+        repo.collaborators.delete(args.login); repo.invitations.delete(args.login); e.github = 'done';
+        if (take('remove_lost')) throw fail({ kind: 'transient', message: 'GitHub is unreachable from this network' }); // removed on GitHub, answer lost
+        if (e.p2p !== 'pending') { delete journal[args.login]; return { removed: true, login: args.login }; }
+        return structuredClone(e);
+      }
+      case 'access_mark': {
+        const e = journal[args.login]; if (e?.state !== 'removing') throw Error('No removal in progress for this person');
+        e.p2p = 'done'; if (e.github === 'done') { delete journal[args.login]; return { removed: true, login: args.login }; } return structuredClone(e);
+      }
+      case 'invitations': listed = repo.invitations.has(state.login) ? [{ id: repo.invitations.get(state.login), full_name: 'ada/thesis', inviter: repo.owner }] : []; return { invitations: structuredClone(listed) };
+      case 'accept': {
+        if (!listed.some(i => i.id === args.id)) throw Error('Unknown invitation; list invitations again');
+        repo.invitations.delete(state.login); repo.collaborators.add(state.login); return { accepted: true, full_name: 'ada/thesis' };
+      }
       case 'conflicts': return { conflicts: [...repo.branches.values()].map(b => structuredClone(b)), truncated: false };
       case 'adopt': {
         if (args.commit && args.commit !== head()) throw conflict('The repository changed while it was being opened. Nothing was linked; open it again');
