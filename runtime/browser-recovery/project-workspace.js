@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 (async () => {
+  await globalThis.overleafCoreReady;   // latex-core decides what the store accepts
   const api = globalThis.overleafLocalProjects, report = (text, error = false) => {
     const status = document.querySelector('#status'); status.textContent = text; status.dataset.error = error;
   };

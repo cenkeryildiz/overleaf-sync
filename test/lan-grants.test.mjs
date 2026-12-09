@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { GrantAuthority, GrantGate, LIMITS, copyResources } from '../runtime/chrome-extension/lan-grants.mjs';
+import * as core from '../runtime/browser-recovery/core.mjs';
 
 const ROOM = 'r'.repeat(22), tick = () => new Promise(resolve => setImmediate(resolve));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -126,7 +127,7 @@ test('a key from a stranger or for another room is not pinned; the first valid k
 
 test('the storage guard lets exactly one verified persist permit through and nothing else', async () => {
   let opens = 0; const s = await setup();
-  const context = vm.createContext({ TextEncoder, Blob, crypto: webcrypto, atob, indexedDB: { open() { opens++; throw Error('storage reached'); } } });
+  const context = vm.createContext({ overleafCore: core, overleafCoreReady: Promise.resolve(), TextEncoder, Blob, crypto: webcrypto, atob, indexedDB: { open() { opens++; throw Error('storage reached'); } } });
   Object.defineProperty(context, 'overleafLanGate', { get: () => globalThis.overleafLanGate });
   vm.runInContext(readFileSync(new URL('../runtime/browser-recovery/project-store.js', import.meta.url), 'utf8'), context);
   const id = 'a'.repeat(24), payload = { user: id, project: id, source: { main: 'main.tex', compiler: 'pdflatex', resources: [{ path: 'main.tex', content: 'x' }] }, documents: [{ path: 'main.tex', id, version: 0 }] };
