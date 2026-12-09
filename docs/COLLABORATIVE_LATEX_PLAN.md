@@ -2,6 +2,47 @@
 
 Revision 25 November 2026 (Europe/Madrid). This plan covers only what is still undone. The user asked for the shortening (25 November 2026). It removes finished-work logs, superseded designs (central CE+ server, VS Code client, accounts) and the old checkpoint history. The full previous plan is preserved in two places: the GitHub branch `work/compact-extension-20261125` @ `eff9f7fbc3cb2e5e2c5541682f179f31220bef5b` (`docs/COLLABORATIVE_LATEX_PLAN.md`), and a local copy at `~/overleaf-plan-backups/COLLABORATIVE_LATEX_PLAN.20261125-pre-shorten.md.bak` (SHA-256 `3b6a4faf…8d37e3e`, including the 25 November SU/SIZE-02/REL-01 additions). Consult them for old evidence. Do not restore it here.
 
+## Resume on another computer (read first; updated 9 December 2026)
+
+For a Claude or Codex agent on a computer other than the owner's Mac. It lets you continue the work and push it back without the original chat.
+
+**1. Get the code.** `git clone https://github.com/cenkeryildiz/overleaf-sync && cd overleaf-sync && git checkout work/agents-20261201`. This branch holds all current work: the latex-core Rust crate in `runtime/core` (parts RC-01…RC-09), the agents work (AG-01…AG-07), GH-01…GH-04, and this plan. `main` is older; do not push to it. The repository is **public**.
+
+**2. Tools.** Node ≥ 22 (`npm ci`). Rust stable with `rustup target add wasm32-unknown-unknown`, because `npm test` builds `core.wasm` first through `scripts/build-core.mjs`. Browser suites also need Playwright plus Chromium (`npx playwright install chromium`), and some need a TeX Live `bin` folder. Use a cargo target folder of your own per checkout (`CARGO_TARGET_DIR`): one target shared by several worktrees mixes `latex-core` copies and fails with "multiple versions of serde_json".
+
+**3. Checks, run once after you implement (not before).** `npm ci && npm run typecheck && npm test && npm run validate`, then `cargo test --manifest-path runtime/core/Cargo.toml`, plus `cargo test` for each helper crate in `runtime/chrome-extension/*/Cargo.toml` you touched. State at `64c1dd6`: `npm test` 428 pass / 1 skip / 0 fail; core cargo 101 pass.
+- Browser suites (`test/browser/*.browser.mjs`; each file's header lists its environment variables) need a built extension in `LATEX_EXTENSION_BASE` / `LATEX_EXTENSION_PATH`. `runtime/chrome-extension/package.mjs <destination> [image]` builds one, but it copies editor assets from a Docker image that exists only on the owner's Mac. Elsewhere, either build that image from `runtime/participant-compile/hosting/Dockerfile` (slow), or ask the user for a copy of the installed `LaTeX_Local_Phase6_20261124` folder.
+- Helpers for the suites: `latex-local-lan` for `LATEX_LAN_HELPER` (not `latex-local-host`), `latex-local-agent` for `LATEX_AGENT_HELPER`, and `latex-local-host` for `LATEX_TEX_HELPER`.
+- Suites that need synthetic Overleaf accounts (`OVERLEAF_TEST_*`: recovery, session-checkpoint, import-preview-copy, live-cursors) are not run; they are not code failures.
+- Browser state at `64c1dd6`: lan-native 27, history-zip 9, p2p-room 8, agents-shared 98, lan-compile 9, native-packages 6, agents 24, plus pdf-word-navigation, native-host-errors, share-panel, offline-store, packages and project-library all pass.
+
+**4. What to do, in this order.** Each item's acceptance is its row in this plan.
+1. **GH-06** (competing-push protection, conflict records, external-change import; section 6B). It also closes GH-03's known gap: a new saving computer that never opened the repository is refused as a conflict until it adopts the remote head.
+2. **GH-05** (co-owners and permissions; decision recorded: personal repositories). Keep changes to native request guards small, because the helper merge below touches them.
+3. **LAN-R02 memory budget**: a 20 MB transfer peaks at about 85–107 MiB against a 20 MB budget (`test/lan-transfer*`). Find the copies first; do not raise the budget.
+
+**Do not start these** (being done on the owner's Mac, or needing it):
+- Merging the four native helpers into one `latex-local-host` (branch `work/one-helper-20261209`, not pushed yet).
+- LAN-DIRECT-01 (section 4.1.2), which builds on that merge.
+- The temp-folder leak in the GitHub tests of `native/src/github.rs`: each test run leaves a `latex-local-gh-*` folder behind; fix it after the merge.
+- Physical two-Mac tests and anything that installs into the user's Chrome.
+- UI changes: the user approves UI designs first (Section 0 rule), so ask before building any.
+
+**5. Working rules.**
+- Follow `AGENTS.md`, plus the user's global rules if you have them.
+- Never commit or print secrets: the repository is public. Before every push, scan the diff and the new history for key patterns (`sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`, private-key headers, JWTs, `user:pass@` URLs). Commit no `.env`, `.pem`, licence files, build output or source maps.
+- No `Co-Authored-By` or "Generated with" lines in commits.
+- Build first, then run the checks once, then fix what they found. Report measured results, and say when something was not run.
+
+**6. Claiming work and pushing it back.**
+- Before starting an item, claim it here: `git pull`, add a line under "Claims" below (item, computer, date and time with timezone), commit, and push to `work/agents-20261201`. If the push is rejected, pull and look again: someone may have claimed it.
+- Work on your own branch, `work/<item>-<yyyymmdd>`, made from `work/agents-20261201`, and push it often.
+- When the checks pass: `git pull` on `work/agents-20261201`, merge your branch (`--no-ff`, resolving conflicts; file lists in `package.json`/`package.mjs` usually need both sides), rerun `npm test`, scan, then push `work/agents-20261201`.
+- Never force-push and never rewrite history. Add a checkpoint entry at the top of the checkpoint list in this plan: what changed, commits, check results, what is left. Then replace your claim line with "done <commit>".
+- Stop and ask the user before any release, install, change to `main`, or change of repository visibility.
+
+**Claims:** none yet.
+
 ## 0. Goal and order of work
 
 ### Offline completion decision — user, 27 November 2026
