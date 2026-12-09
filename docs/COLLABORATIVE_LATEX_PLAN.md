@@ -42,6 +42,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 - Stop and ask the user before any release, install, change to `main`, or change of repository visibility.
 
 **Claims:**
+- GH-07, GH-08, helper merge + SU-03 installer + LAN-DIRECT-01, SU-04 + S4-10 (non-release) — claimed by Claude on the owner's Mac, 2026-12-10, four Sonnet agents (implementation only, no tests, at the user's request); branches `work/GH-07-finish-20261210`, `work/GH-08-finish-20261210`, `work/one-helper-20261209`, `work/su04-s410-20261210` (local until reviewed and merged).
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
 - GH-05 — done `6fb7e8e` (merge of `work/GH-05-20261209`), Claude on second computer, 2026-12-09.
 - GH-07 — released (paused, unfinished): WIP `7a6814f` on `work/GH-07-20261209`, unreviewed; next computer may claim it and continue (see the 2026-12-09 hand-off checkpoint).
