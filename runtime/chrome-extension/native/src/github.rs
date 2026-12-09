@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
 mod bind; // GH-04: discovery of compatible repositories, links by stable ids
 mod people; // GH-05: co-owners as write collaborators, invitations
+mod remove; // GH-08: disconnect, delete on GitHub, transfer of ownership
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
@@ -117,7 +118,7 @@ impl Github {
         match op {
             "github_status" => {
                 let login = if self.client_id.is_empty() { Value::Null } else { self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null) }; // unconfigured: no Keychain access at all
-                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "repository_id": e["repository_id"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
+                let projects = self.read_journal().as_object().map(|o| o.iter().filter(|(_, e)| e["state"].is_string()).map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "repository_id": e["repository_id"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
                 Ok(json!({"configured": !self.client_id.is_empty(), "connected": !login.is_null(), "login": login, "projects": projects}))
             },
             "github_connect" => {
@@ -146,6 +147,11 @@ impl Github {
             "github_access_mark" => self.access_mark(value),
             "github_invitations" => self.invitations(),
             "github_accept" => self.accept(value),
+            "github_removal" => self.removal(field(value, "project")?),
+            "github_unlink" => self.unlink(field(value, "project")?),
+            "github_delete" => self.delete(value),
+            "github_resume" => self.resume(field(value, "project")?),
+            "github_transfer" => self.transfer(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
             _ => Err("Unknown GitHub operation".into()),
@@ -212,8 +218,9 @@ impl Github {
         let login = self.credentials().and_then(|c| c["login"].as_str().map(String::from)).filter(|l| valid_login(l)).ok_or("Sign in to GitHub first")?;
         let mut journal = self.read_journal();
         if journal[project]["state"] == "bound" { return Ok(journal[project].clone()); }
+        if journal[project]["state"] == "deleting" { return Err("This project's repository is being deleted on GitHub. Finish or disconnect that first".into()); }
         if journal[project]["state"].is_string() && journal[project]["name"] != name { return Err(format!("This project is already being created on GitHub as {}; retry with that name", journal[project]["name"].as_str().unwrap_or(""))); }
-        if journal[project]["state"].is_null() { journal[project] = json!({"name": name, "owner": login, "state": "pending"}); self.write_journal(&journal)?; }
+        if journal[project]["state"].is_null() { journal[project] = remove::keeping(&journal[project], json!({"name": name, "owner": login, "state": "pending"})); self.write_journal(&journal)?; }
         let marker = json!({"format": "latex-local-project", "version": 1, "project": project});
         let mut created = false; // this call, or an earlier one cut short after its create request (state 'creating'), made the repository
         for _ in 0..2 {
@@ -229,7 +236,7 @@ impl Github {
                     if put != 201 && put != 200 { return Err(format!("GitHub created {login}/{name} but refused its project marker ({put}); retry")); }
                 }
                 let id = repo["id"].as_u64().ok_or("Invalid GitHub response")?;
-                journal[project] = json!({"name": name, "owner": login, "state": "bound", "repository_id": id, "full_name": format!("{login}/{name}")});
+                journal[project] = remove::keeping(&journal[project], json!({"name": name, "owner": login, "state": "bound", "repository_id": id, "full_name": format!("{login}/{name}")}));
                 self.write_journal(&journal)?;
                 return Ok(journal[project].clone());
             }
@@ -250,7 +257,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     use super::*;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool>,
-        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People> }
+        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People>, removal: RefCell<remove_tests::Removal> }
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
@@ -320,6 +327,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                 },
                 _ if !authed => (401, json!({})),
                 (m, Some(path)) if path.starts_with("/api/repos/") && (path.contains("/collaborators") || path.contains("/invitations")) || path.starts_with("/api/user/repository_invitations") => return f.people(m, &path["/api".len()..], &body), // GH-05
+                (m, Some(path)) if (m == "DELETE" && path.starts_with("/api/repos/") && path.matches('/').count() == 4) || (m == "POST" && path.ends_with("/transfer")) => return f.removal(m, &path["/api".len()..], &body), // GH-08
                 ("GET", Some("/api/user")) => (200, json!({"login": "ada"})),
                 ("POST", Some("/api/user/repos")) => {
                     let name = body["name"].as_str().unwrap().to_string();
@@ -377,6 +385,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     mod bind_tests; // github/tests/bind_tests.rs
     mod conflict_tests; // github/tests/conflict_tests.rs
     mod people_tests; // github/tests/people_tests.rs
+    mod remove_tests; // github/tests/remove_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();

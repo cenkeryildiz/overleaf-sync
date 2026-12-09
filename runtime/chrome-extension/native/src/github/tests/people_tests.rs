@@ -5,8 +5,8 @@ use super::sync_tests::bound;
 
 /// The collaborator and invitation endpoints of the fake, with the faults the tests inject (keys are "METHOD collaborators|invitations|offers").
 #[derive(Default)] pub(super) struct People {
-    collaborators: Vec<(String, bool, bool)>, invitations: Vec<(u64, String)>, offers: Vec<Value>, missing: Vec<String>,
-    force: Vec<(String, (u16, Value))>, lose: Vec<String>, serial: u64, put_bodies: Vec<Value>, accepted: Vec<u64>,
+    pub(super) collaborators: Vec<(String, bool, bool)>, invitations: Vec<(u64, String)>, offers: Vec<Value>, missing: Vec<String>,
+    pub(super) force: Vec<(String, (u16, Value))>, lose: Vec<String>, serial: u64, put_bodies: Vec<Value>, accepted: Vec<u64>,
 }
 impl Fake {
     pub(super) fn people(&self, method: &str, rest: &str, body: &Value) -> Result<(u16, Value), String> {

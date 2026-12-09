@@ -67,7 +67,7 @@ impl Github {
         let (state, found) = marker_state(&marker);
         if state != "compatible" || found != Some(project) { return Err("This repository belongs to a different project, or to a version of LaTeX Local this one does not know. Nothing was linked".into()); }
         let (owner, name) = parts(&full)?;
-        let mut entry = if journal[project]["state"] == "bound" { journal[project].clone() } else { json!({"state": "bound", "repository_id": id}) };
+        let mut entry = if journal[project]["state"] == "bound" { journal[project].clone() } else { super::remove::keeping(&journal[project], json!({"state": "bound", "repository_id": id})) };
         entry["name"] = json!(name); entry["owner"] = json!(owner); entry["full_name"] = json!(full);
         if let Some(commit) = value["commit"].as_str() {
             let digest = value["digest"].as_str().filter(|d| is_sha256(d)).ok_or("Invalid snapshot digest")?;

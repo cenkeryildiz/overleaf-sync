@@ -5,6 +5,7 @@ import { settingRow } from './this-computer.mjs';
 import { texHost } from './lan-compile.mjs';
 import { buildSnapshot, pushSnapshot, pullSnapshot } from './github-snapshot.mjs';
 import { listConflicts, reviewConflict, resolve, describe } from './github-merge.mjs';
+import { transferState, transfer as handOver } from './github-remove.mjs';
 import { people as listPeople, invite, remove as removePerson, invitations, accept } from './github-people.mjs';
 
 const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
@@ -28,7 +29,9 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   // GH-05 (approved design, 9 December 2026): who has access, invitations by GitHub username, removals that show when one half is incomplete.
   const access = settingRow({ id: 'github-people', title: 'People with access', control: el('span') });
   const accessNote = access.row.querySelector('.ide-setting-description'); if (accessNote?.style) accessNote.style.whiteSpace = 'pre-line';
-  saving.row.hidden = auto.row.hidden = conflict.row.hidden = access.row.hidden = true;
+  // GH-08 (approved design, 9 December 2026): the owner hands the repository to a co-owner; it stays incomplete, with Retry, until that person accepts on GitHub.
+  const handover = settingRow({ id: 'github-transfer', title: 'Transfer ownership', control: el('span') });
+  saving.row.hidden = auto.row.hidden = conflict.row.hidden = access.row.hidden = handover.row.hidden = true;
   const control = row => row.row.querySelector('.ide-setting-input');
   let polling = 0; // generation: a newer connect or a disconnect stops an older poll loop
 
@@ -43,12 +46,12 @@ export async function githubRows(context, host = context.host ?? texHost()) {
       set(account, button('Disconnect', async () => { polling++; await call('disconnect').catch(() => {}); await render(); }));
     }
     const id = context.project?.(), bound = status.projects?.find(p => p.project === id);
-    saving.row.hidden = auto.row.hidden = bound?.state !== 'bound' || !context.sync;
+    saving.row.hidden = auto.row.hidden = bound?.state !== 'bound' || !context.sync; handover.row.hidden = true;
     if (bound?.state === 'bound') saving.row.hidden = false;
     if (bound?.state === 'bound') {
       project.describe(`Linked to the private repository ${bound.repository}.`);
       set(project, el('a', { href: `https://github.com/${bound.repository}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }));
-      renderAuto(); await renderSaving(bound); await renderConflict(); await renderPeople();
+      renderAuto(); await renderSaving(bound); await renderConflict(); await renderPeople(); await renderTransfer();
       return;
     }
     await renderPeople(); // invitations to this account can be accepted from any project
@@ -174,6 +177,27 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (peopleNote) { lines.push(peopleNote); peopleNote = ''; }
     access.describe(lines.join('\n')); control(access).replaceChildren(...nodes);
   };
+  let transferNote = '';
+  const renderTransfer = async () => {
+    const id = context.project(), set = (...nodes) => control(handover).replaceChildren(...nodes);
+    let state; try { state = await transferState(host, id); } catch { return; } // GitHub or the helper cannot be asked: the row stays hidden
+    const { rule, done } = state, lines = [];
+    if (done) lines.push(`${done} now owns this project’s repository.`);
+    if (rule.incomplete) lines.push(rule.incomplete.label); else if (rule.can) lines.push('Hands the repository to a co-owner. They accept on GitHub; until then it stays yours and this shows as not finished.');
+    handover.row.hidden = !lines.length || (!rule.can && !rule.incomplete && !done);
+    if (transferNote) { lines.push(transferNote); transferNote = ''; }
+    handover.describe(lines.join('\n'));
+    const act = async to => {
+      if (!window.confirm(`Transfer this project’s repository to ${to}? Once they accept, ${to} owns it and you can no longer delete it or hand it over.`)) return;
+      transferNote = 'Working…';
+      try { const r = await handOver(host, id, to); transferNote = r.pending ? `Waiting for ${to} to accept on GitHub.` : `${to} now owns the repository.`; } catch (error) { transferNote = error.message; }
+      await render();
+    };
+    if (!rule.can) return set();
+    if (rule.incomplete) return set(button(`Retry ${rule.incomplete.to}`, () => act(rule.incomplete.to)));
+    const pick = el('select', { className: 'form-control form-control-sm', ariaLabel: 'Co-owner' }); for (const login of rule.targets) pick.append(el('option', { value: login, textContent: login }));
+    set(pick, button('Transfer ownership', () => act(pick.value)));
+  };
   const connect = async () => {
     const mine = ++polling;
     let code;
@@ -190,5 +214,5 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (mine === polling) await render();
   };
   await render();
-  return [account.row, project.row, saving.row, conflict.row, auto.row, access.row];
+  return [account.row, project.row, saving.row, conflict.row, auto.row, access.row, handover.row];
 }

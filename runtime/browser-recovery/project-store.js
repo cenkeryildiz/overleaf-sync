@@ -230,5 +230,18 @@
       };
     });
   }
-  globalThis.overleafLocalProjects = Object.freeze({ create, read, save, list, output, blank, local, add, change, viewPdf, getMeta, setMeta });
+  /** GH-08: removes this computer's copy of one project (its record and its files, in one transaction; nothing else). Callers have already ended any GitHub link. */
+  async function remove(workspace) {
+    await ready(); rc('workspace_id', { value: workspace });
+    return transaction(['projects', 'files'], 'readwrite', (tx, result, fail) => {
+      const projects = tx.objectStore('projects'), files = tx.objectStore('files'), get = projects.get(workspace);
+      get.onsuccess = () => {
+        if (!get.result) return fail('Local project is missing');
+        projects.delete(workspace);
+        const keys = files.index('workspace').getAllKeys(workspace);
+        keys.onsuccess = () => { for (const key of keys.result) files.delete(key); result(true); };
+      };
+    });
+  }
+  globalThis.overleafLocalProjects = Object.freeze({ create, read, save, list, output, blank, local, add, change, viewPdf, getMeta, setMeta, remove });
 })();

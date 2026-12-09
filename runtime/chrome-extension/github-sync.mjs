@@ -24,13 +24,13 @@ const KEY = 'github', WATCH = 30_000, LONGEST = 2 ** 31 - 1;
  * clock/timers/random are injectable for tests.
  */
 export function githubSync({ host, project, store, snapshot, apply = null, room = () => null, onChange = () => {}, now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, random = Math.random }) {
-  let record = null, bound = null, timer = null, running = null, abort = null, touched = 0, stopped = false, persistError = null, chain = Promise.resolve();
+  let record = null, bound = null, timer = null, running = null, abort = null, touched = 0, stopped = false, ended = false, persistError = null, chain = Promise.resolve();
   const sync = (op, args) => run('github.sync_' + op, { now: now(), record, ...args });
   const view = () => { const r = room(); return r ? { shared: true, ...r } : { shared: false, me: 'this computer' }; };
   const publisher = () => sync('publisher', view()).publisher;
 
-  const persist = () => { const copy = structuredClone(record); chain = chain.then(() => store.setMeta(project, KEY, copy)).then(() => { persistError = null; }, error => { persistError = error.message; }); return chain; };
-  const change = async (next, { write = true } = {}) => { record = next; onChange(state()); if (write) await persist(); arm(); };
+  const persist = () => { if (ended) return chain; const copy = structuredClone(record); chain = chain.then(() => store.setMeta(project, KEY, copy)).then(() => { persistError = null; }, error => { persistError = error.message; }); return chain; };
+  const change = async (next, { write = true } = {}) => { if (ended) return; record = next; onChange(state()); if (write) await persist(); arm(); };
 
   /** What the person should see: one of off, idle, pending, saving, waiting, held, blocked, with the plain reason. */
   function state() {
@@ -81,7 +81,8 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
       } catch (error) { outcome = { ok: false, kind: kindOf(error), retryAfter: error.retryAfter, message: error.message }; }
       finally { timers.clear(cut); abort = null; }
       const done = run('github.sync_result', { now: now(), record, started, touched, jitter: random(), outcome });
-      running = null; await change(done.record);
+      running = null; if (ended) return null; // GH-08: unlinked or deleted meanwhile; the outcome is dropped
+      await change(done.record);
       return { ...outcome, manual };
     })().finally(() => { running = null; });
   }
@@ -89,7 +90,7 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
   return {
     /** Load the record (repairing a damaged one), find out whether the project is linked, and start the clock. A reopened project is unsaved until proven saved. */
     async start() {
-      const stored = await store.getMeta(project, KEY).catch(() => null);
+      ended = false; const stored = await store.getMeta(project, KEY).catch(() => null);
       record = run('github.sync_normal', { now: now(), record: stored ?? {}, reopen: true });
       const status = await host.github('status').catch(() => null);
       bound = status?.projects?.some(p => p.project === project && p.state === 'bound') ?? false;
@@ -123,6 +124,12 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
       if (!record || running || record.since === null || record.blocked || record.mode === 'manual' || record.next > now() || !publisher()) return false; // a rate limit or backoff is honoured even when leaving
       const gone = new Promise(resolve => timers.set(() => resolve(null), ms)); // a hung helper must not hold the page that is closing
       return !!(await Promise.race([attempt({ deadline: ms }), gone]))?.ok;
+    },
+    /** GH-08: the project is no longer linked (disconnected, or deleted on GitHub): the queue stops for good, an attempt in flight is cancelled and its outcome dropped, and the stored queue is removed.
+     * The helper refuses a save staged before the link ended (save generation), so nothing started earlier can still be published. `refresh()` starts a new queue after a new link. */
+    async end() {
+      ended = true; timers.clear(timer); timer = null; const last = running; abort?.abort(); record = null; bound = false; onChange(state());
+      await last?.catch(() => {}); await chain; await store.setMeta(project, KEY, null).catch(() => {}); // the project may already be gone
     },
     stop() { stopped = true; timers.clear(timer); abort?.abort(); },
     state,

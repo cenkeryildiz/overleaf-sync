@@ -22,7 +22,7 @@ fn member_of(value: &Value) -> Result<Option<String>, String> {
 struct Request { project: String, login: String, member: Option<String>, entry: Value, me: String }
 
 impl Github {
-    fn me(&self) -> Result<String, String> {
+    pub(super) fn me(&self) -> Result<String, String> {
         self.credentials().and_then(|c| c["login"].as_str().map(String::from)).filter(|l| valid_login(l)).ok_or_else(|| self.fail("auth", None, "Sign in to GitHub first"))
     }
     fn access(&self, project: &str) -> serde_json::Map<String, Value> { self.read_journal()[project]["access"].as_object().cloned().unwrap_or_default() }
