@@ -120,7 +120,7 @@ export function offerBanner(room, offer) {
 /** Owner: create the internet room for the open project; returns the host the workspace drives, with the panel attached. */
 export async function internetShare({ source, events, name }) {
   const panelEvents = {};
-  const room = await createInternetRoom({ source, username: name, events: { ...events, onMembers: () => panelEvents.render?.(), onPeers: names => { events.onPeers?.(names); panelEvents.render?.(); } } });
+  const room = await createInternetRoom({ source, username: name, events: { ...events, onMembers: (...a) => { events.onMembers?.(...a); panelEvents.render?.(); }, onPeers: names => { events.onPeers?.(names); panelEvents.render?.(); } } });
   const ui = roomPanel(room, { onClose: () => events.onStopped?.() }); panelEvents.render = ui.render;
   return Object.assign(room.host, { panel: ui.panel, internetRoom: room });
 }

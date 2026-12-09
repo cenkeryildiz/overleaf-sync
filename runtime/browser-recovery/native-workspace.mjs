@@ -45,6 +45,7 @@ const sourceKey = (list, packages) => fingerprint(project, packages.manifest.len
 let compileLog = 'Compiled locally.\n';
 // Native CE+ reuses one editor view for every document: read each document's own text, never another file's.
 const textOf = editor => editor?.container.doc?.getSnapshot?.() ?? (editor && editor === active ? editor.facade.getValue() : undefined);
+let gitTouch = () => {}; // GH-03: set when the linked-project saver (github-sync.mjs) starts; called on every change that could differ from GitHub
 async function flush() {
   for (const editor of editors.values()) editor.container.flush();
   let writing;
@@ -202,7 +203,7 @@ try {
     const taken = !joined && history && files.get(path)?.doc ? history.takeLogged(files.get(path).doc) : null; // keep the local copy equal to the shared text (the owner's copy is the real one; a participant's is memory only)
     pending = pending.then(async () => {
       const file = files.get(path); if (!file || failure || (file.content === text && !taken?.parts.length)) return;
-      const next = await (taken ? history.save(file, text, history.fitted(file.doc, taken, file.content, text), () => api.save(file, text)) : api.save(file, text)); files.set(next.path, next); nav = undefined; void suggestions?.saved(file.doc, text);
+      const next = await (taken ? history.save(file, text, history.fitted(file.doc, taken, file.content, text), () => api.save(file, text)) : api.save(file, text)); files.set(next.path, next); nav = undefined; gitTouch(); void suggestions?.saved(file.doc, text);
     }).catch(error => { failure = error; status(error.message + ' Export your work before closing.', true); report('visible'); socket.disconnect(); });
   };
   lanEvents.onRemote = (path, { op, v, by }) => {
@@ -388,6 +389,21 @@ try {
           });
           pending = job.catch(() => {}); return job;
         },
+        // GH-06 (github-merge.mjs): changes brought in from GitHub, on the paths an approved agent change takes: an existing text file through its
+        // editor or the save queue (one edit spanning what differs, from latex-core ot.diff; attributed to an unknown author), anything else as a file put or removal.
+        applyIncoming: async ops => {
+          const { diff } = await import('/extension/lan-ot.mjs');
+          for (const op of ops) {
+            if (op.kind !== 'text') { await fsChange(op.kind === 'remove' ? { kind: 'remove', from: op.from } : { kind: 'put', path: op.path, bytes: op.bytes, doc: op.doc }); continue; }
+            const file = files.get(op.path), before = context.text(op.path), after = op.text;
+            if (!file?.doc || typeof before !== 'string' || typeof after !== 'string') throw Error(`${op.path} is no longer a text file here. Nothing more was changed`);
+            if (before === after) continue;
+            const parts = diff(before, after), change = { at: parts[0].p, del: parts.find(c => c.d !== undefined)?.d ?? '', ins: parts.find(c => c.i !== undefined)?.i ?? '' };
+            if (active?.container.doc_id === file.doc) active.facade.cmChange([{ from: at, to: at + change.del.length, insert: change.ins }]);
+            else if (editors.get(file.doc)?.container.doc) throw Error(`Close ${op.path} in the other editor, then try again`);
+            else await context.saveClosed(op.path, before, after, doc => history.explicit(doc, [change], { kind: 'u' }), [change], 'u');
+          }
+        },
         compile: async signal => { // the editor's own Recompile, so the PDF pane follows; joins a compile that is already running
           let run = controller && compileRun;
           if (!run) {
@@ -420,6 +436,18 @@ try {
     addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && inCode(event)) { event.preventDefault(); event.stopPropagation(); research().then(m => m.runCell(context)); } }, true);
     addEventListener('click', () => requestAnimationFrame(() => { if (document.querySelector('.ide-settings-tab-nav') && !document.getElementById('ide-settings-tabs-tab-this-computer')) import('/extension/this-computer.mjs').then(m => { m.attach(context); m.attach(context, { id: 'packages', label: 'Packages', symbol: 'inventory_2', load: () => import('/extension/packages-ui.mjs').then(p => p.packageRows(context)) }); m.attach(context, { id: 'github', label: 'GitHub', symbol: 'cloud', load: () => import('/extension/github-ui.mjs').then(g => g.githubRows(context)) }); }); }), true);
     lanEvents.onSharing = () => { for (const listener of onSharing) listener(); return research().then(m => m.revoke(project.id)); };
+    // GH-03 (github-sync.mjs): a project linked to GitHub is saved in the background (default every five minutes). It starts quietly and never holds up editing or compiling.
+    if (!joined) Promise.all([import('/extension/github-sync.mjs'), import('/extension/lan-compile.mjs')]).then(async ([m, c]) => {
+      const host = c.texHost(), view = () => lan ? lan.publishView ?? { me: 'host', coordinator: 'host', roles: { host: 'copy' }, succession: [] } : null; // a LAN host is always the coordinator
+      const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, apply: context.applyIncoming, room: view }).start();
+      // GH-05 (github-people.mjs): the internet room this computer owns, for removals that cover both the room and GitHub
+      const room = () => lan?.internetRoom ? { members: lan.internetRoom.members, remove: key => lan.internetRoom.remove(key) } : null;
+      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch();
+      const people = () => import('/extension/github-people.mjs').then(p => p.revokeStale(host, project.id, room())).catch(error => console.warn('[github] access check:', error.message));
+      { const before = lanEvents.onMembers; lanEvents.onMembers = (...a) => { const r = before?.(...a); people(); return r; }; } // a linked member removed or limited to live work loses repository access
+      for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed
+      addEventListener('pagehide', () => { sync.final().catch(() => {}); }); // best effort only: the queue is already stored
+    }).catch(error => console.warn('[github] saving unavailable:', error.message));
     // transport for research-ui.mjs (math check, analyses); the helper is reached only when that UI runs something
     globalThis.overleafResearchRun = (job, options) => research().then(m => m.researchRun(context, job, options));
   }
@@ -461,7 +489,8 @@ try {
   /** One file-tree change by project path ({kind:'folder'|'doc', path} | {kind:'put', path, file|bytes, doc} | {kind:'relocate', from, to} | {kind:'remove', from}):
    * saved through the project API and shown in the native tree. Local edits, the sharing owner (lan-host source.apply) and a
    * participant replaying an owner-accepted change (lan-guest onFs) all come through here. */
-  const fsApply = async op => {
+  const fsApply = async op => { gitTouch(); try { return await fsApplyOp(op); } finally { gitTouch(); } }; // before and after: a save that starts in between must not clear the change
+  const fsApplyOp = async op => {
     const origin = op.source ?? (op.src !== undefined || lan ? sourceOf?.(op.src, op.by === lan?.name ? undefined : op.by) : undefined) ?? { kind: 'd' };
     if (op.kind === 'folder' || op.kind === 'doc') {
       if (!joined) await flush();

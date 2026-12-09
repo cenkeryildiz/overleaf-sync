@@ -4,12 +4,14 @@
 import { settingRow } from './this-computer.mjs';
 import { texHost } from './lan-compile.mjs';
 import { buildSnapshot, pushSnapshot, pullSnapshot } from './github-snapshot.mjs';
+import { listConflicts, reviewConflict, resolve, describe } from './github-merge.mjs';
+import { people as listPeople, invite, remove as removePerson, invitations, accept } from './github-people.mjs';
 
 const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
 const button = (textContent, onclick) => el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent, onclick });
 
 /** Rows for the GitHub tab; `host` is the helper client (tests pass a fake). */
-export async function githubRows(context, host = texHost()) {
+export async function githubRows(context, host = context.host ?? texHost()) {
   const call = (op, args) => host.github(op, args);
   let status;
   try { status = await call('status'); }
@@ -19,7 +21,14 @@ export async function githubRows(context, host = texHost()) {
   const account = settingRow({ id: 'github-account', title: 'GitHub account', control: el('span') });
   const project = settingRow({ id: 'github-project', title: 'Store this project on GitHub', control: el('span') });
   const saving = settingRow({ id: 'github-snapshot', title: 'Save to GitHub', control: el('span') });
-  saving.row.hidden = true;
+  const auto = settingRow({ id: 'github-auto', title: 'Save to GitHub automatically', description: 'Saves this project in the background while you work. Editing and compiling here keep working without a connection; a save that cannot reach GitHub is kept and tried again.', control: el('span') });
+  // GH-06 (approved design, 9 December 2026): an unresolved conflict on GitHub is named here, reviewed, and applied only on confirmation.
+  const conflict = settingRow({ id: 'github-conflict', title: 'Unresolved conflict on GitHub', control: el('span') });
+  const note = conflict.row.querySelector('.ide-setting-description'); if (note?.style) note.style.whiteSpace = 'pre-line'; // one change per line
+  // GH-05 (approved design, 9 December 2026): who has access, invitations by GitHub username, removals that show when one half is incomplete.
+  const access = settingRow({ id: 'github-people', title: 'People with access', control: el('span') });
+  const accessNote = access.row.querySelector('.ide-setting-description'); if (accessNote?.style) accessNote.style.whiteSpace = 'pre-line';
+  saving.row.hidden = auto.row.hidden = conflict.row.hidden = access.row.hidden = true;
   const control = row => row.row.querySelector('.ide-setting-input');
   let polling = 0; // generation: a newer connect or a disconnect stops an older poll loop
 
@@ -34,18 +43,20 @@ export async function githubRows(context, host = texHost()) {
       set(account, button('Disconnect', async () => { polling++; await call('disconnect').catch(() => {}); await render(); }));
     }
     const id = context.project?.(), bound = status.projects?.find(p => p.project === id);
-    saving.row.hidden = bound?.state !== 'bound';
+    saving.row.hidden = auto.row.hidden = bound?.state !== 'bound' || !context.sync;
+    if (bound?.state === 'bound') saving.row.hidden = false;
     if (bound?.state === 'bound') {
       project.describe(`Linked to the private repository ${bound.repository}.`);
       set(project, el('a', { href: `https://github.com/${bound.repository}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }));
-      await renderSaving(bound);
+      renderAuto(); await renderSaving(bound); await renderConflict(); await renderPeople();
       return;
     }
+    await renderPeople(); // invitations to this account can be accepted from any project
     project.describe('Creates a private repository in your GitHub account for this project. Saving to it uploads the project’s files, its PDF and its edit history to GitHub, a third-party service; people you add to the repository can read them. Editing and compiling here keep working offline.');
     const name = el('input', { type: 'text', className: 'form-control form-control-sm', ariaLabel: 'Repository name', placeholder: 'repository-name', value: bound?.name ?? '', maxLength: 100, spellcheck: false });
     const create = button(bound ? 'Retry' : 'Create private repository', async () => {
       create.disabled = true;
-      try { await call('provision', { project: id, name: name.value.trim() }); }
+      try { await call('provision', { project: id, name: name.value.trim() }); await context.sync?.refresh(); }
       catch (error) { project.describe(error.message); create.disabled = false; return; }
       await render();
     });
@@ -54,11 +65,25 @@ export async function githubRows(context, host = texHost()) {
   };
   // GH-02: manual Save and Open from GitHub for a linked project. The status line names one of: not saved yet, synchronized, changed
   // locally, changed on GitHub, or the reason the last attempt failed. Saving never touches the open project.
+  // GH-03: the choice is stored with the project (github-sync.mjs); one list, four plain options.
+  const CHOICES = [['auto:5', 'Every 5 minutes'], ['auto:15', 'Every 15 minutes'], ['auto:60', 'Every hour'], ['manual:5', 'Only when I press Save']];
+  const renderAuto = () => {
+    const queue = context.sync?.queue; if (!queue) return;
+    const select = el('select', { className: 'form-control form-control-sm', ariaLabel: 'Save to GitHub automatically' });
+    for (const [value, label] of CHOICES) select.append(el('option', { value, textContent: label, selected: value === `${queue.mode}:${queue.minutes}` }));
+    select.value = `${queue.mode}:${queue.minutes}`;
+    select.onchange = () => { const [mode, minutes] = select.value.split(':'); context.sync.settings(mode, Number(minutes)).then(render, error => auto.describe(error.message)); };
+    control(auto).replaceChildren(select);
+  };
   let busy = false, last = '', link = null;
   const when = seconds => new Date(seconds * 1000).toLocaleString();
   const renderSaving = async bound => {
     const id = context.project();
     const save = button('Save to GitHub now', () => run(async () => {
+      if (context.sync) { // the background saver owns the queue: one saver, so a manual save and an automatic one never run together
+        const r = await context.sync.saveNow(); if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save');
+        last = (r.unchanged ? 'Nothing changed: GitHub already has this version.' : `Saved to GitHub${r.files ? ` (${r.files} files)` : ''}, and read back to check.`) + (r.omitted?.length ? ` Not a complete copy: left out ${r.omitted.join('; ')}.` : ''); return;
+      }
       const snapshot = await buildSnapshot(await context.snapshot()), r = await pushSnapshot(host, id, snapshot);
       last = (r.unchanged ? 'Nothing changed: GitHub already has this version.' : `Saved to GitHub (${r.files} files), and read back to check.`) +
         (snapshot.complete ? '' : ` Not a complete copy: left out ${snapshot.omitted.join('; ')}.`);
@@ -75,17 +100,79 @@ export async function githubRows(context, host = texHost()) {
       busy = false; await render();
     };
     control(saving).replaceChildren(save, open);
-    if (context.shared?.()) { save.disabled = open.disabled = true; saving.describe('Not available in a shared session. Save from your own copy of the project.'); return; }
+    const mine = context.sync?.state();
+    if (mine?.state === 'held') { save.disabled = true; saving.describe(mine.message); return; }
+    if (!context.sync && context.shared?.()) { save.disabled = open.disabled = true; saving.describe('Not available in a shared session. Save from your own copy of the project.'); return; }
     if (busy) { save.disabled = open.disabled = true; return; }
     if (last) { saving.describe(last); if (link) control(saving).append(link); last = ''; link = null; return; }
     saving.describe('Checking…');
     const [local, remote] = await Promise.all([context.snapshot().then(buildSnapshot).catch(error => ({ error })), call('check', { project: id }).catch(error => ({ error }))]);
-    const tail = (bound.pending ? ' An earlier save was interrupted; save again to finish it.' : '') + (bound.saved ? ` Last saved ${when(bound.saved)}.` : '');
+    const note = mine && ['blocked', 'waiting'].includes(mine.state) ? ` ${mine.message.replace(/\.$/, '')}${mine.state === 'blocked' ? '. Press Save now once that is fixed.' : '.'}` : mine?.mode === 'auto' && mine.since !== null ? ` Saves automatically about every ${mine.minutes} minutes.` : '';
+    const tail = (bound.pending ? ' An earlier save was interrupted; save again to finish it.' : '') + (bound.saved ? ` Last saved ${when(bound.saved)}.` : '') + note;
     saving.describe(remote.error ? `GitHub could not be checked: ${remote.error.message}.${tail}`
       : local.error ? `This project could not be read for saving: ${local.error.message}`
       : !bound.digest ? 'Not saved to GitHub yet.'
-      : remote.changed ? `Changed on GitHub since this computer last saved. Saving is blocked so nothing is overwritten: use Open from GitHub to get that version as a copy.${tail}`
+      : remote.changed ? `Changed on GitHub since this computer last saved. Saving brings that version in when nothing changed here; otherwise both versions are kept on GitHub and nothing is overwritten.${tail}`
       : local.digest === bound.digest ? `Synchronized with GitHub.${tail}` : `Changed here since the last save; not on GitHub yet.${tail}`);
+  };
+  let review = null; // the conflict being reviewed: { plan, head, conflict, incoming }
+  const renderConflict = async () => {
+    const id = context.project(), set = (...nodes) => control(conflict).replaceChildren(...nodes);
+    const list = await listConflicts(host, id).catch(() => null);
+    conflict.row.hidden = !list?.length; if (!list?.length) { review = null; return; }
+    const first = list[0], when = first.at ? new Date(first.at * 1000).toLocaleString() : 'an unknown time';
+    const intro = `Another version was saved on ${when}${first.by ? ` by ${first.by}` : ''} while this one was being edited. Both versions are kept on GitHub.${list.length > 1 ? ` ${list.length - 1} more after this one.` : ''}`;
+    if (review?.conflict.commit !== first.commit) review = null;
+    if (!review) {
+      conflict.describe(intro);
+      const open = button('Review conflict', async () => {
+        open.disabled = true; conflict.describe('Reading both versions…');
+        try { review = await reviewConflict(host, id, first, await context.snapshot()); } catch (error) { conflict.describe(`${intro}\n${error.message}`); open.disabled = false; return; }
+        await renderConflict();
+      });
+      open.disabled = !context.sync || !context.applyIncoming || !!context.shared?.();
+      if (context.shared?.()) conflict.describe(`${intro}\nStop sharing to resolve it here, or resolve it on another computer.`);
+      return set(open);
+    }
+    const lines = describe(review.plan);
+    conflict.describe([intro, ...(lines.length ? lines : ['Both versions have the same files: resolving only records that on GitHub.'])].join('\n'));
+    const apply = button('Apply and save', async () => {
+      apply.disabled = later.disabled = true; conflict.describe('Applying and saving…');
+      try {
+        const r = await resolve(context.sync, review, context.applyIncoming); review = null;
+        if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save');
+        last = 'Conflict resolved and saved to GitHub; both versions stay in its history.';
+      } catch (error) { review = null; last = `The conflict is not resolved yet: ${error.message.replace(/\.$/, '')}. Changes already applied here are kept and saved with the next try.`; }
+      await render();
+    });
+    const later = button('Not now', () => { review = null; renderConflict(); });
+    set(apply, later);
+  };
+  let peopleNote = '';
+  const renderPeople = async () => {
+    const id = context.project(), bound = status.projects?.find(p => p.project === id && p.state === 'bound'), room = context.room?.() ?? null, nodes = [], lines = [];
+    const act = (label, work) => button(label, async () => { peopleNote = 'Working…'; try { peopleNote = (await work()) ?? ''; } catch (error) { peopleNote = error.message; } await renderPeople(); });
+    if (bound && status.connected) {
+      try {
+        const list = await listPeople(host, id, room);
+        for (const row of list.rows) {
+          lines.push(row.label);
+          if (row.action === 'remove') nodes.push(act(`Remove ${row.login}`, async () => (await removePerson(host, id, row.login, room)).done ? `${row.login} no longer has access.` : `Removal of ${row.login} is not complete yet; press Retry.`));
+          if (row.action === 'retry_remove') nodes.push(act(`Retry ${row.login}`, async () => (await removePerson(host, id, row.login, room)).done ? `${row.login} no longer has access.` : `Removal of ${row.login} is still not complete.`));
+          if (row.action === 'retry_invite') nodes.push(act(`Retry ${row.login}`, async () => { await invite(host, id, row.login, { room }); return `Invitation sent to ${row.login}.`; }));
+        }
+        if (list.can_invite) {
+          const name = el('input', { type: 'text', className: 'form-control form-control-sm', ariaLabel: 'GitHub username', placeholder: 'GitHub username', maxLength: 39, spellcheck: false });
+          nodes.push(name, act('Invite as co-owner', async () => { const r = await invite(host, id, name.value, { room }); return r.state === 'collaborator' ? `${name.value.trim()} is a co-owner.` : `Invitation sent to ${name.value.trim()}. They accept it on GitHub or in Settings › GitHub.`; }));
+          lines.push('Co-owners can save and open this project from their own computer. People who only join live sessions need no GitHub access.');
+        } else if (list.why) lines.push(list.why);
+      } catch (error) { lines.push(`The list could not be read: ${error.message}`); }
+    }
+    const mine = status.connected ? await invitations(host).catch(() => []) : [];
+    for (const inv of mine) { lines.push(`${inv.inviter ?? 'Someone'} invited you to ${inv.full_name}`); nodes.push(act(`Accept ${inv.full_name}`, async () => { await accept(host, inv.id); return `You can now open ${inv.full_name} from Projects on GitHub.`; })); }
+    access.row.hidden = !lines.length;
+    if (peopleNote) { lines.push(peopleNote); peopleNote = ''; }
+    access.describe(lines.join('\n')); control(access).replaceChildren(...nodes);
   };
   const connect = async () => {
     const mine = ++polling;
@@ -103,5 +190,5 @@ export async function githubRows(context, host = texHost()) {
     if (mine === polling) await render();
   };
   await render();
-  return [account.row, project.row, saving.row];
+  return [account.row, project.row, saving.row, conflict.row, auto.row, access.row];
 }

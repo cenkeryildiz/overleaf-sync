@@ -3,7 +3,7 @@
 // requester Bea without TeX. Covers what lan-compile.browser.mjs does not: a second contributor joining distribution, four
 // concurrent requesters over two workers, a multi-file project with a BibTeX bibliography and exact SyncTeX mapping both ways,
 // and repeated shared compiles with per-run timing, bytes and native-helper memory. Loopback only; synthetic project.
-//   PLAYWRIGHT_MODULE EXTENSION_CHROME_PATH LATEX_EXTENSION_BASE LATEX_LAN_HELPER LATEX_TEX_HELPER LATEX_TEX_DIR [LAN_RUNS=10]
+//   PLAYWRIGHT_MODULE EXTENSION_CHROME_PATH LATEX_EXTENSION_BASE LATEX_LOCAL_HELPER LATEX_TEX_DIR [LAN_RUNS=10]
 //   node test/browser/lan-compile-share.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

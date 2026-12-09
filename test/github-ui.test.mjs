@@ -78,7 +78,7 @@ test('saving verifies and reports; an unchanged save says so; the status then fo
   await buttons(save)[0].onclick(); assert.match(line(), /Nothing changed/); assert.equal(host.repo.commits, 1);
   ({ save, line } = await shown(context, host)); assert.match(line(), /^Synchronized with GitHub\. Last saved/);
   edit.text = 'two\n'; ({ save, line } = await shown(context, host)); assert.match(line(), /^Changed here since the last save/);
-  host.repo.foreign = true; ({ save, line } = await shown(context, host)); assert.match(line(), /Changed on GitHub.*blocked.*Open from GitHub/);
+  host.repo.foreign = true; ({ save, line } = await shown(context, host)); assert.match(line(), /Changed on GitHub.*both versions are kept on GitHub and nothing is overwritten/);
   await buttons(save)[0].onclick(); assert.match(line(), /^Failed: This project changed on GitHub.*This project here is unchanged\./); assert.equal(host.repo.commits, 1);
 });
 
@@ -102,4 +102,58 @@ test('Open from GitHub makes a new copy and never touches the open project; a sh
   const shared = linked(undefined, { shared: true }); const rows = await shown(shared.context, shared.host);
   assert.match(rows.line(), /Not available in a shared session/); assert.ok(buttons(rows.save).every(b => b.disabled));
   assert.ok(host.repo.calls.every(op => op !== 'connect'), 'no tokens or credentials cross this boundary'); assert.ok(shared.host.repo.calls.every(op => !op.startsWith('push')));
+});
+
+// GH-03: with the background saver present, the choice is one list stored with the project and Save now goes through the saver's queue.
+test('automatic saving: one plain list of choices, Save now uses the saver, and a computer that is not the saving one cannot save', async () => {
+  const { githubSync } = await import('../runtime/chrome-extension/github-sync.mjs');
+  const data = new Map(), store = { getMeta: async (p, k) => data.get(p + k) ?? null, setMeta: async (p, k, v) => { data.set(p + k, structuredClone(v)); return true; } };
+  let room = null; const { host, context } = linked();
+  const sync = await githubSync({ host, project: ID, store, snapshot: context.snapshot, room: () => room, timers: { set: () => 0, clear: () => {} } }).start();
+  Object.assign(context, { sync, host });
+  const rows = await githubRows(context, host), auto = rows[4], select = auto.find('select')[0];
+  assert.equal(auto.hidden, false); assert.deepEqual(select.children.map(o => o.textContent), ['Every 5 minutes', 'Every 15 minutes', 'Every hour', 'Only when I press Save']); assert.equal(select.value, 'auto:5');
+  select.value = 'manual:5'; await select.onchange(); await new Promise(r => setTimeout(r, 5)); assert.deepEqual([sync.queue.mode, sync.queue.minutes], ['manual', 5]); assert.equal(data.get(ID + 'github').mode, 'manual');
+  const { save, line } = await shown(context, host);
+  await buttons(save)[0].onclick(); assert.match(line(), /Saved to GitHub \(\d+ files\), and read back to check\./); assert.equal(host.repo.commits, 1); assert.equal(sync.state().state, 'idle');
+  room = { me: 'b', coordinator: 'a', roles: { a: 'copy', b: 'copy' }, succession: ['b'] }; sync.roomChanged();
+  const held = await shown(context, host); assert.match(held.line(), /Another computer in this session saves/); assert.ok(buttons(held.save).every(b => b.disabled === true || b.textContent !== 'Save to GitHub now'));
+});
+
+// GH-06 (approved design): the conflict row names an unresolved conflict, lists what resolving changes, and applies only on confirmation.
+test('an unresolved conflict is named, reviewed without changing anything, then applied and saved on confirmation', async () => {
+  const { githubSync } = await import('../runtime/chrome-extension/github-sync.mjs');
+  const { buildSnapshot, pushSnapshot } = await import('../runtime/chrome-extension/github-snapshot.mjs');
+  const data = new Map(), store = { getMeta: async (p, k) => data.get(p + k) ?? null, setMeta: async (p, k, v) => { data.set(p + k, structuredClone(v)); return true; } };
+  const files = new Map([['main.tex', 'base\n']]), applied = [];
+  const snapshot = async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [...files].map(([path, content]) => ({ path, content })), history: null, pdf: null });
+  const applyIncoming = async ops => { applied.push(...ops); for (const op of ops) files.set(op.path, op.kind === 'text' ? op.text : new TextDecoder().decode(op.bytes)); };
+  const host = fakeRepoHost(ID), sync = await githubSync({ host, project: ID, store, snapshot, apply: applyIncoming, timers: { set: () => 0, clear: () => {} } }).start();
+  const context = { project: () => ID, shared: () => false, snapshot, sync, host, applyIncoming };
+  await sync.saveNow();
+  const other = fakeRepoHost(ID, { repo: host.repo }); await other.github('adopt', { commit: host.state.projects[0].head, digest: host.state.projects[0].digest });
+  await pushSnapshot(other, ID, await buildSnapshot({ ...(await snapshot()), files: [{ path: 'main.tex', content: 'theirs\n' }, { path: 'new.tex', content: 'n\n' }] }));
+  files.set('main.tex', 'mine\n'); sync.touch(); const kept = await sync.saveNow(); assert.equal(kept.kind, 'conflict');
+  let rows = await githubRows(context, host), row = rows[3];
+  assert.equal(row.hidden, false); assert.match(text(row), /Another version was saved .* by ada while this one was being edited\. Both versions are kept on GitHub\./);
+  await buttons(row).find(b => b.textContent === 'Review conflict').onclick();
+  assert.match(text(row), /From GitHub: new\.tex\nKept as both versions: main\.tex \(the other one as main \(from GitHub\)\.tex\)/); assert.equal(applied.length, 0, 'reviewing applies nothing');
+  assert.deepEqual(buttons(row).map(b => b.textContent), ['Apply and save', 'Not now']);
+  await buttons(row)[0].onclick();
+  assert.deepEqual(Object.fromEntries(files), { 'main.tex': 'mine\n', 'main (from GitHub).tex': 'theirs\n', 'new.tex': 'n\n' });
+  rows = await githubRows(context, host); assert.equal(rows[3].hidden, true, 'resolved: the row is gone'); assert.equal(host.repo.branches.size, 0);
+});
+
+// GH-05 (approved design): People with access.
+test('people with access: the owner invites and removes; a co-owner sees the list and the reason; an invitation is accepted from the row', async () => {
+  const { host, context } = linked(); const repo = host.repo;
+  let rows = await githubRows(context, host), row = rows[5];
+  assert.equal(row.hidden, false); assert.match(text(row), /^ada — owner \(you\)\nCo-owners can save and open/);
+  row.find('input')[0].value = 'grace'; await buttons(row).find(b => b.textContent === 'Invite as co-owner').onclick();
+  assert.match(text(row), /grace — co-owner, invitation not accepted[\s\S]*Invitation sent to grace/); assert.ok(repo.invitations.has('grace'));
+  const theirs = fakeRepoHost(ID, { repo, login: 'grace' }), mine = await githubRows(context, theirs), invited = mine[5];
+  assert.match(text(invited), /Only ada, who owns the repository[\s\S]*ada invited you to ada\/thesis/); assert.equal(invited.find('input').length, 0);
+  await buttons(invited).find(b => b.textContent === 'Accept ada/thesis').onclick(); assert.ok(repo.collaborators.has('grace'));
+  rows = await githubRows(context, host); row = rows[5];
+  await buttons(row).find(b => b.textContent === 'Remove grace').onclick(); assert.match(text(row), /grace no longer has access/); assert.equal(repo.collaborators.has('grace'), false);
 });

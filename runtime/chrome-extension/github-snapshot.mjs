@@ -45,21 +45,22 @@ export async function buildSnapshot(source) {
 }
 
 /** Upload to the bound project's repository. Resolves with the helper's answer ({ pushed, unchanged, commit, digest }); rejects with its message. */
-export async function pushSnapshot(host, project, snapshot, { signal } = {}) {
+/** `expect`/`merge` (GH-06): a resolution built on GitHub's head `expect` that closes the conflict commits `merge`. */
+export async function pushSnapshot(host, project, snapshot, { signal, expect, merge } = {}) {
   const files = snapshot.entries.map(({ path, size, sha256 }) => ({ path, size, sha256 }));
   if (JSON.stringify(files).length > 900000) throw Error('The project has too many or too long file names for one GitHub save');
   // Cancelling before the commit call frees what the helper staged and publishes nothing; once the commit is under way it is not interruptible
   // (a lost answer is recognised on the next save by the helper's journal).
   const stop = () => { if (signal?.aborted) throw Object.assign(Error('Cancelled. Nothing was uploaded'), { name: 'AbortError', kind: 'cancelled' }); };
   try {
-    stop(); await host.github('push_begin', { project, files });
+    stop(); await host.github('push_begin', { project, files, ...(merge?.length ? { expect, merge } : {}) });
     for (const { path, bytes } of snapshot.entries) for (let at = 0; at < bytes.length; at += RAW) { stop(); await host.github('push_chunk', { project, path, offset: at, data: b64(bytes.subarray(at, at + RAW)) }); }
     stop();
   } catch (error) { await host.github('push_abort', {}).catch(() => {}); throw error; }
   return host.github('push_commit', { project });
 }
 
-async function fetchFile(host, path) {
+export async function fetchFile(host, path) {
   const parts = []; let size = 0;
   for (;;) {
     const part = await host.github('pull_read', { path, offset: size }), chunk = unb64(part.data);
@@ -77,8 +78,8 @@ function resource(path, bytes) {
   return { path, data: b64(bytes) };
 }
 /** Fetch the latest snapshot, check every file against the manifest and recompute the digest. Nothing local changes. */
-export async function pullSnapshot(host, project) {
-  const head = await host.github('pull', { project });
+export async function pullSnapshot(host, project, repository, { commit } = {}) { // `repository` (GH-04): read one that is not linked yet, by its numeric id; `commit` (GH-06): an older version
+  const head = await host.github('pull', repository ? { repository_id: repository } : { project, ...(commit ? { commit } : {}) });
   try {
     const manifest = JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT)));
     run('github.check', { manifest, reviewMax: REVIEW_LIMITS.bytes + 16384 }); // shape, limits, safe unreserved unique names, the main file among them
@@ -108,14 +109,14 @@ export async function pullSnapshot(host, project) {
       pdf = new Blob([bytes], { type: 'application/pdf' });
     }
     if (await digestOf(manifest) !== manifest.digest) throw Error('The snapshot digest does not match its contents; nothing was opened');
-    return { commit: head.commit, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
+    return { commit: head.commit, project: head.project, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
       pdfStale: !!manifest.pdf?.stale, omitted, ignored: head.ignored ?? [] };
   } finally { await host.github('pull_end', {}).catch(() => {}); }
 }
 
 /** Open a pulled snapshot as a NEW local project (never the open one). `store` is overleafLocalProjects; `native` the bundled editor data. */
-export async function openCopy(store, native, name, pulled) {
-  const id = await store.local(native, name, pulled.resources, pulled.main, pulled.compiler, undefined, pulled.folders);
+export async function openCopy(store, native, name, pulled, projectId) { // projectId (GH-04): the copy keeps the shared project's UUID
+  const id = await store.local(native, name, pulled.resources, pulled.main, pulled.compiler, undefined, pulled.folders, projectId);
   const done = { id, history: false, pdf: false, review: false };
   if (pulled.history) done.history = await import('./history.mjs').then(async m => m.restore(id, (await store.read(id)).files, pulled.history)).catch(() => false);
   if (pulled.review?.length) done.review = await store.setMeta(id, 'review', pulled.review).then(() => true, () => false); // the seed of the copy's own room

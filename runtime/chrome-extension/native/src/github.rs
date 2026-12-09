@@ -8,6 +8,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
+mod bind; // GH-04: discovery of compatible repositories, links by stable ids
+mod people; // GH-05: co-owners as write collaborators, invitations
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
@@ -78,7 +80,7 @@ impl Store for Keychain {
 }
 
 struct Device { code: String, interval: u64 }
-pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled>, failure: Cell<Option<(&'static str, Option<u64>)>> }
+pub struct Github { http: Box<dyn Http>, store: Box<dyn Store>, journal: PathBuf, client_id: String, web: String, api: String, device: Option<Device>, push: Option<sync::Staged>, pulled: Option<sync::Pulled>, offers: Vec<(u64, String)>, failure: Cell<Option<(&'static str, Option<u64>)>> }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 /// The workspace's own id: a UUID or the 24-hex form project-store.js uses.
@@ -89,7 +91,7 @@ fn valid_login(value: &str) -> bool { !value.is_empty() && value.len() <= 39 && 
 
 impl Github {
     pub fn production(journal: PathBuf) -> Self {
-        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }
+        Github { http: Box::new(Curl), store: Box::new(Keychain), journal, client_id: CLIENT_ID.into(), web: "https://github.com".into(), api: "https://api.github.com".into(), device: None, push: None, pulled: None, offers: Vec::new(), failure: Cell::new(None) }
     }
     fn read_journal(&self) -> Value { fs::read(&self.journal).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})) }
     fn write_journal(&self, value: &Value) -> Result<(), String> {
@@ -115,7 +117,7 @@ impl Github {
         match op {
             "github_status" => {
                 let login = if self.client_id.is_empty() { Value::Null } else { self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null) }; // unconfigured: no Keychain access at all
-                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
+                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "repository_id": e["repository_id"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
                 Ok(json!({"configured": !self.client_id.is_empty(), "connected": !login.is_null(), "login": login, "projects": projects}))
             },
             "github_connect" => {
@@ -133,8 +135,17 @@ impl Github {
             "github_push_begin" => self.push_begin(value),
             "github_push_chunk" => self.push_chunk(value),
             "github_push_commit" => self.push_commit(),
-            "github_pull" => self.pull(field(value, "project")?),
+            "github_pull" => self.pull(value),
+            "github_discover" => self.discover(),
+            "github_adopt" => self.adopt(value),
             "github_pull_read" => self.pull_read(value),
+            "github_conflicts" => self.conflicts(field(value, "project")?),
+            "github_people" => self.people(field(value, "project")?),
+            "github_invite" => self.invite(value),
+            "github_remove" => self.remove(value),
+            "github_access_mark" => self.access_mark(value),
+            "github_invitations" => self.invitations(),
+            "github_accept" => self.accept(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
             _ => Err("Unknown GitHub operation".into()),
@@ -239,11 +250,12 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     use super::*;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool>,
-        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool> }
+        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People> }
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
-    #[derive(Default)] struct Git { blobs: HashMap<String, Vec<u8>>, trees: HashMap<String, Vec<(String, String)>>, commits: HashMap<String, (String, Vec<String>)>, head: String, calls: HashMap<String, u32>, serial: u32 }
+    #[derive(Default)] struct Git { blobs: HashMap<String, Vec<u8>>, trees: HashMap<String, Vec<(String, String)>>, commits: HashMap<String, (String, Vec<String>)>, head: String, calls: HashMap<String, u32>, serial: u32,
+        messages: HashMap<String, String>, refs: std::collections::BTreeMap<String, String> } // GH-06: commit messages and branches other than main
     impl Fake {
         fn git(&self, method: &str, rest: &str, body: &Value) -> Result<(u16, Value), String> {
             let mut g = self.git.borrow_mut();
@@ -252,8 +264,14 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
             let lost = { let mut l = self.lose.borrow_mut(); l.iter().position(|k| *k == key).map(|i| l.remove(i)).is_some() }; // the call happens, the answer is lost
             let (path, id) = rest.split_once('/').map(|(a, b)| (a, b.split('?').next().unwrap())).unwrap_or((rest, ""));
             let answer = match (method, path) {
-                ("GET", "ref") => (200, json!({"object": {"sha": g.head}})),
-                ("GET", "commits") => g.commits.get(id).map(|(t, _)| (200, json!({"tree": {"sha": t}}))).unwrap_or((404, json!({}))),
+                ("GET", "ref") if id == "heads/main" => (200, json!({"object": {"sha": g.head}})),
+                ("GET", "ref") => g.refs.get(id.trim_start_matches("heads/")).map(|c| (200, json!({"object": {"sha": c, "type": "commit"}}))).unwrap_or((404, json!({}))),
+                ("GET", "matching-refs") => { let prefix = rest.trim_start_matches("matching-refs/heads/");
+                    (200, json!(g.refs.iter().filter(|(n, _)| n.starts_with(prefix)).map(|(n, c)| json!({"ref": format!("refs/heads/{n}"), "object": {"sha": c, "type": "commit"}})).collect::<Vec<_>>())) },
+                ("POST", "refs") => { let (name, sha) = (body["ref"].as_str().unwrap().trim_start_matches("refs/heads/").to_string(), body["sha"].as_str().unwrap().to_string());
+                    if g.refs.contains_key(&name) || !g.commits.contains_key(&sha) { (422, json!({"message": "Reference already exists"})) } else { g.refs.insert(name, sha); (201, json!({})) } },
+                ("DELETE", "refs") => if g.refs.remove(rest.trim_start_matches("refs/heads/")).is_some() { (204, Value::Null) } else { (422, json!({})) },
+                ("GET", "commits") => g.commits.get(id).map(|(t, p)| (200, json!({"tree": {"sha": t}, "parents": p.iter().map(|p| json!({"sha": p})).collect::<Vec<_>>(), "message": g.messages.get(id)}))).unwrap_or((404, json!({}))),
                 ("GET", "trees") => g.trees.get(id).map(|rows| (200, json!({"truncated": false, "tree": rows.iter().map(|(p, s)| json!({"path": p, "type": "blob", "mode": "100644", "sha": s, "size": g.blobs[s].len()})).collect::<Vec<_>>()}))).unwrap_or((404, json!({}))),
                 ("GET", "blobs") => g.blobs.get(id).map(|b| { let mut b = b.clone(); if *self.tamper.borrow() { b[0] ^= 1; } (200, json!({"encoding": "base64", "content": STANDARD.encode(b)})) }).unwrap_or((404, json!({}))),
                 ("POST", "blobs") => { let b = STANDARD.decode(body["content"].as_str().unwrap()).unwrap(); let id = sync::blob_id(&b); g.blobs.insert(id.clone(), b); (201, json!({"sha": id})) },
@@ -266,7 +284,9 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                 ("POST", "commits") => {
                     let (tree, parents): (String, Vec<String>) = (body["tree"].as_str().unwrap().into(), body["parents"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().into()).collect());
                     if !g.trees.contains_key(&tree) { return Ok((422, json!({}))); }
-                    g.serial += 1; let id = sync::blob_id(format!("{tree}{parents:?}{}", g.serial).as_bytes()); g.commits.insert(id.clone(), (tree, parents)); (201, json!({"sha": id}))
+                    if parents.iter().any(|p| !g.commits.contains_key(p)) { return Ok((422, json!({}))); }
+                    g.serial += 1; let id = sync::blob_id(format!("{tree}{parents:?}{}", g.serial).as_bytes()); g.commits.insert(id.clone(), (tree, parents));
+                    if let Some(m) = body["message"].as_str() { g.messages.insert(id.clone(), m.into()); } (201, json!({"sha": id}))
                 },
                 ("PATCH", "refs") => {
                     assert_eq!(body["force"], false, "a ref is never moved by force");
@@ -284,6 +304,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
             if lost { Err("GitHub is unreachable from this network".into()) } else { Ok(answer) }
         }
     }
+    fn full_name(key: &str, repo: &Value) -> String { repo["full_name"].as_str().map(String::from).unwrap_or_else(|| if key.contains('/') { key.into() } else { format!("ada/{key}") }) }
     impl Http for H {
         fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> {
             let f = &self.0; f.log.borrow_mut().push(format!("{method} {url}"));
@@ -298,6 +319,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                     (200, json!({"access_token": t, "refresh_token": "R1", "expires_in": 28800}))
                 },
                 _ if !authed => (401, json!({})),
+                (m, Some(path)) if path.starts_with("/api/repos/") && (path.contains("/collaborators") || path.contains("/invitations")) || path.starts_with("/api/user/repository_invitations") => return f.people(m, &path["/api".len()..], &body), // GH-05
                 ("GET", Some("/api/user")) => (200, json!({"login": "ada"})),
                 ("POST", Some("/api/user/repos")) => {
                     let name = body["name"].as_str().unwrap().to_string();
@@ -307,13 +329,26 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                     if std::mem::take(&mut *f.lose_create.borrow_mut()) { return Err("GitHub is unreachable from this network".into()); } // created, answer lost
                     (201, json!({}))
                 },
-                (m, Some(path)) if path.starts_with("/api/repos/ada/thesis/git/") => return f.git(m, &path["/api/repos/ada/thesis/git/".len()..], &body),
+                ("GET", Some(path)) if path.starts_with("/api/user/repos?") => { // GH-04: the repositories this account can see, 100 per page
+                    let page: usize = path.split("&page=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse().ok()).unwrap_or(1);
+                    let mut all: Vec<Value> = f.repos.borrow().iter().map(|(k, r)| { let mut r = r.clone(); r["full_name"] = json!(full_name(k, &r)); r }).collect();
+                    all.sort_by_key(|r| r["id"].as_u64()); (200, json!(all.into_iter().skip((page - 1) * 100).take(100).collect::<Vec<_>>()))
+                },
+                ("GET", Some(path)) if path.starts_with("/api/repositories/") => { // by the immutable id: follows renames, 404 once access is gone
+                    let id: u64 = path["/api/repositories/".len()..].parse().unwrap_or(0);
+                    f.repos.borrow().iter().find(|(_, r)| r["id"] == id).map(|(k, r)| { let mut r = r.clone(); r["full_name"] = json!(full_name(k, &r)); (200, r) }).unwrap_or((404, json!({})))
+                },
+                (m, Some(path)) if path.starts_with("/api/repos/ada/") && path.contains("/git/") => {
+                    let (name, rest) = path["/api/repos/ada/".len()..].split_once("/git/").unwrap();
+                    if !f.repos.borrow().contains_key(name) { return Ok((404, json!({}))); }
+                    return f.git(m, rest, &body);
+                },
                 (m, Some(path)) => {
-                    let rest = path.strip_prefix("/api/repos/ada/").unwrap();
+                    let rest = path.strip_prefix("/api/repos/").unwrap(); let rest = rest.strip_prefix("ada/").unwrap_or(rest); // other owners keep "owner/name" as their key
                     match rest.split_once("/contents/") {
                         None => f.repos.borrow().get(rest).map(|r| (200, r.clone())).unwrap_or((404, json!({}))),
                         Some((repo, file)) if m == "PUT" => { f.files.borrow_mut().insert(format!("{repo}/{file}"), body["content"].as_str().unwrap().into()); (201, json!({})) },
-                        Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c}))).unwrap_or((404, json!({}))),
+                        Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c, "size": c.len()}))).unwrap_or((404, json!({}))),
                     }
                 },
                 _ => (404, json!({})),
@@ -325,7 +360,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         let dir = std::env::temp_dir().join(format!("latex-local-gh-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let (fake, store) = (Rc::new(Fake::default()), Rc::new(RefCell::new(None)));
         (Github { http: Box::new(H(fake.clone())), store: Box::new(S(store.clone())), journal: dir.join("github.json"), client_id: "Iv1.test".into(),
-            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, failure: Cell::new(None) }, fake, store, dir)
+            web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, offers: Vec::new(), failure: Cell::new(None) }, fake, store, dir)
     }
     fn connect(gh: &mut Github) {
         assert_eq!(gh.handle("github_connect", &json!({})).unwrap()["user_code"], "ABCD-1234");
@@ -334,6 +369,9 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     }
     const P: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
     mod sync_tests; // github/tests/sync_tests.rs
+    mod bind_tests; // github/tests/bind_tests.rs
+    mod conflict_tests; // github/tests/conflict_tests.rs
+    mod people_tests; // github/tests/people_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();

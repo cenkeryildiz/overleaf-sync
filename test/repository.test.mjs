@@ -125,3 +125,14 @@ test('release gate table controls assignment without fixed quotas', () => {
   assert.throws(() => parseGateIndex(plan.replace('| 2 | local | `R0-LOCAL` | R0 |', '| 2 | local | `R0-FEASIBILITY` | R0 |')), /duplicate/);
   assert.throws(() => parseGateIndex('<!-- gate-index:start -->\n<!-- gate-index:end -->'), /empty/);
 });
+
+// A packaged extension module that imports one left out of package.mjs fails to load (review.mjs and private-chat.mjs were missing, found in GH-06 checks).
+test('every module the packaged extension imports is packaged too', () => {
+  const list = readFileSync('runtime/chrome-extension/package.mjs', 'utf8').match(/for \(const name of \[('background\.js'[^\]]*)\]/)[1].match(/'[^']+'/g).map(n => n.slice(1, -1));
+  const listed = new Set(list), missing = [];
+  for (const name of list.filter(n => n.endsWith('.mjs') && n !== 'core.mjs')) {
+    const text = readFileSync(`runtime/chrome-extension/${name}`, 'utf8');
+    for (const [, dep] of text.matchAll(/(?:from |import\()\s*'\.\/([\w-]+\.mjs)'/g)) if (!listed.has(dep)) missing.push(`${name} → ${dep}`);
+  }
+  assert.deepEqual(missing, []);
+});

@@ -55,7 +55,7 @@ export function mount({ lan, joined, events }) {
   }
   const ready = () => !!(view.tex?.directory && view.tex.sandbox && view.tex.engines?.length);
   function refresh() {
-    if (!rows?.texChoice.isConnected) return;
+    if (!rows) return; // not isConnected: the first refresh can run before the dialog attaches the rows, and nothing would refresh them again
     const { texChoice, tx, help, h, st, group, g } = rows, p = pool();
     // TeX installation: an explicit choice among the installations found here, or a folder picked by hand
     texChoice.replaceChildren(new Option(view.tex?.directory ? view.tex.directory : 'Not chosen', view.tex?.directory ?? ''),

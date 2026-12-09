@@ -1,5 +1,7 @@
 # Repository instructions
 
+On a new computer, start with the "Resume on another computer" section at the top of `docs/COLLABORATIVE_LATEX_PLAN.md` (branch `work/agents-20261201`): setup, checks, the next tasks, and how to claim work and push it back.
+
 Read and follow the full applicable global, parent-directory and repository instruction chain before acting. Delegated agents must do the same before starting work.
 
 - The authoritative plan is `docs/COLLABORATIVE_LATEX_PLAN.md`; release definitions and gates are in section 9. Section 0 of the plan (working-product order, 14–15 November 2026) sets the order of work and overrides older ordering here and in the plan: working states WS1–WS5, build first and check after. Application implementation is authorized in that order; do not hold planning-only or tooling-only sessions unless the user asks. Starting a container or server for the first time, exposing a port, using real accounts or projects, and modifying or copying upstream source still need the user's explicit go-ahead.

@@ -11,6 +11,7 @@ pub mod store;     // RC-04 persistence and recovery: schema, generation/ownersh
 pub mod collab;    // RC-05 collaboration: message validation, coordinator/owner transitions
 pub mod policy;    // RC-06 permissions and agent authorization
 pub mod github;    // RC-07 GitHub snapshots: manifest, digest, review-log checks
+pub mod binding;   // GH-04 project binding: marker schema, repository links by stable ids, what may be opened or linked
 pub mod pkg;       // RC-08 TeX package installer: tlpdb, tar, OpenPGP packets
 pub mod ot;        // RC-09 live-edit merging (operational transform) and reconnect conflict planning
 #[cfg(target_arch = "wasm32")]
@@ -30,6 +31,7 @@ pub fn dispatch(op: &str, args: &Value, bytes: &[u8]) -> Output {
         "collab" => collab::call(name, args, bytes),
         "policy" => policy::call(name, args, bytes),
         "github" => github::call(name, args, bytes),
+        "binding" => binding::call(name, args, bytes),
         "pkg" => pkg::call(name, args, bytes),
         "ot" => ot::call(name, args, bytes),
         "core" if name == "version" => Ok((serde_json::json!({"version": env!("CARGO_PKG_VERSION")}), Vec::new())),
