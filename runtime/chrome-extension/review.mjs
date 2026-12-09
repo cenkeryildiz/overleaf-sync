@@ -31,7 +31,7 @@ export function clean(item) {
   return { k: item.k, ...SHAPES[item.k](item) };
 }
 const size = v => JSON.stringify(v).length;
-const isEntry = (e, seq) => e && e.seq === seq && typeof e.by === 'string' && Number.isFinite(e.at) && typeof e.id === 'string' && ID.test(e.id);
+const isEntry = (e, seq) => e && e.seq === seq && typeof e.by === 'string' && e.by.length <= 64 && Number.isFinite(e.at) && typeof e.id === 'string' && ID.test(e.id);
 
 /** The shared state of an ordered log: {chat, comments (with replies), changes}. Dangling references are ignored, wherever they sit in the log. */
 export function fold(entries) {
@@ -66,7 +66,7 @@ export function anchorNow({ v, from, to }, log) {
 /** Coordinator side: validates, orders and de-duplicates. `entries` seeds a successor with the log its replica followed. */
 export class ReviewLog {
   entries = []; #ids = new Set(); #authors = new Map(); #bytes = 0;
-  constructor(seed = []) { for (const e of seed) { try { this.#push({ seq: this.entries.length + 1, id: e.id, by: e.by, at: e.at, ...clean(e) }, true); } catch { break; } } } // the first bad entry ends the seed: the rest is resent by its authors
+  constructor(seed = []) { for (const e of seed) { if (this.entries.length >= LIMITS.entries || this.#bytes + size(e) > LIMITS.bytes) break; try { this.#push({ seq: this.entries.length + 1, id: e.id, by: e.by, at: e.at, ...clean(e) }, true); } catch { break; } } } // the first bad entry ends the seed: the rest is resent by its authors
   #push(entry, seeded = false) {
     if (!isEntry(entry, this.entries.length + 1)) bad();
     if (seeded && this.#ids.has(entry.id)) bad();
@@ -126,3 +126,9 @@ export class ReviewReplica {
     try { this.entries.push({ ...clean(e), seq: e.seq, id: e.id, by: e.by, at: e.at }); this.#seen.add(e.id); } catch { /* a malformed entry from the coordinator is ignored; a gap then triggers a new sync */ }
   }
 }
+
+/**
+ * A stored or downloaded copy of the public log, reduced to what a log may hold: the valid, in-order prefix within the same limits as a live
+ * room (a bad or surplus entry ends it). Only the kinds above exist, so a private message can never be part of it.
+ */
+export const sanitize = entries => Array.isArray(entries) ? new ReviewLog(entries).entries : [];

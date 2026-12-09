@@ -6,10 +6,11 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const MAX_FILES: usize = 1002; // 1000 project files, history and PDF; the manifest is one more and the marker is added here
+const MAX_FILES: usize = 1004; // 1000 project files, history, PDF and review log; the manifest is one more and the marker is added here
 const MAX_FILE: usize = 100 * 1024 * 1024; // GitHub's limit for an ordinary Git file
 const MAX_TOTAL: usize = 96 * 1024 * 1024;
 const SNAPSHOT: &str = ".latex-local/snapshot.json";
+const REVIEW: &str = ".latex-local/review.json";
 const CHANGED: &str = "This project changed on GitHub since this computer last saved it. Nothing was uploaded. Use Open from GitHub to get that version as a copy";
 
 /// Streaming SHA-1, only to name Git objects (never for trust): it lets the push compare its bytes with what GitHub stored.
@@ -79,10 +80,10 @@ impl Github {
     fn repository(&self, entry: &Value) -> Result<(String, String), String> {
         let full = entry["full_name"].as_str().unwrap_or("");
         let (status, repo) = self.api("GET", &format!("/repos/{full}"), None)?;
-        if status != 200 { return Err(format!("GitHub cannot find or open {full} ({status}). It may have been renamed or deleted, or your access changed. This project is unchanged")); }
-        if repo["id"] != entry["repository_id"] { return Err(format!("{full} is no longer the repository this project was linked to. Nothing was changed")); }
-        if repo["private"] != true { return Err(format!("{full} is no longer private; nothing was uploaded")); }
-        if repo["permissions"]["push"] == false { return Err(format!("You no longer have write access to {full}")); }
+        if status != 200 { return Err(self.fail("permission", None, &format!("GitHub cannot find or open {full} ({status}). It may have been renamed or deleted, or your access changed. This project is unchanged"))); }
+        if repo["id"] != entry["repository_id"] { return Err(self.fail("permission", None, &format!("{full} is no longer the repository this project was linked to. Nothing was changed"))); }
+        if repo["private"] != true { return Err(self.fail("permission", None, &format!("{full} is no longer private; nothing was uploaded"))); }
+        if repo["permissions"]["push"] == false { return Err(self.fail("permission", None, &format!("You no longer have write access to {full}"))); }
         let branch = repo["default_branch"].as_str().filter(|b| branch_ok(b)).ok_or("GitHub did not name the repository's main branch")?;
         Ok((full.to_string(), branch.to_string()))
     }
@@ -107,6 +108,12 @@ impl Github {
         Ok((tree, files))
     }
 
+    /// A status GitHub answered that this save cannot work around: lost access, or a size/storage refusal.
+    fn refused(&self, status: u16, body: &Value, what: &str) -> String {
+        let said = body["message"].as_str().unwrap_or("").to_ascii_lowercase();
+        let kind = if matches!(status, 413 | 507) || said.contains("quota") || said.contains("storage") || said.contains("too large") || said.contains("size limit") { Some("quota") } else if matches!(status, 403 | 404) { Some("permission") } else { None };
+        match kind { Some(kind) => self.fail(kind, None, &format!("{what} ({status}); nothing was published")), None => format!("{what} ({status}); nothing was published") }
+    }
     pub(super) fn check(&self, project: &str) -> Result<Value, String> {
         let entry = self.bound(project)?; let (full, branch) = self.repository(&entry)?; let head = self.head(&full, &branch)?;
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
@@ -116,15 +123,15 @@ impl Github {
     pub(super) fn push_begin(&mut self, value: &Value) -> Result<Value, String> {
         self.push = None;
         let project = field(value, "project")?; self.bound(project)?;
-        let entries = value["files"].as_array().filter(|f| !f.is_empty() && f.len() <= MAX_FILES).ok_or("A snapshot holds at most 1000 project files")?;
+        let entries = value["files"].as_array().filter(|f| !f.is_empty() && f.len() <= MAX_FILES).ok_or_else(|| self.fail("quota", None, "A snapshot holds at most 1000 project files"))?;
         let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0 };
         for entry in entries {
             let path = field(entry, "path")?; path_ok(path)?;
             let size = entry["size"].as_u64().and_then(|s| usize::try_from(s).ok()).ok_or("Invalid file size")?;
             let digest = field(entry, "sha256")?;
             if path == MARKER || !is_sha256(digest) || staged.files.contains_key(path) { return Err(format!("{path}: invalid or duplicate snapshot file")); }
-            if size > MAX_FILE { return Err(format!("{path} is larger than GitHub's 100 MiB file limit; nothing was uploaded")); }
-            staged.total = staged.total.checked_add(size).filter(|t| *t <= MAX_TOTAL).ok_or("The snapshot is larger than 96 MiB; nothing was uploaded")?;
+            if size > MAX_FILE { return Err(self.fail("quota", None, &format!("{path} is larger than GitHub's 100 MiB file limit; nothing was uploaded"))); }
+            staged.total = staged.total.checked_add(size).filter(|t| *t <= MAX_TOTAL).ok_or_else(|| self.fail("quota", None, "The snapshot is larger than 96 MiB; nothing was uploaded"))?;
             staged.files.insert(path.to_string(), File { size, sha256: digest.to_string(), bytes: Vec::new() });
         }
         if !staged.files.contains_key(SNAPSHOT) { return Err("The snapshot has no manifest".into()); }
@@ -166,29 +173,29 @@ impl Github {
         }
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
         let fresh = entry["head"].is_null() && remote.keys().all(|p| p == "README.md" || p == MARKER); // the repository exactly as creating it left it
-        if !ours && !fresh { return Err(CHANGED.into()); }
+        if !ours && !fresh { return Err(self.fail("conflict", None, CHANGED)); }
 
         for (path, (id, bytes)) in &desired {
             if remote.get(*path).is_some_and(|(r, _)| r == id) { continue; }
             let (status, r) = self.api("POST", &format!("/repos/{full}/git/blobs"), Some(&json!({"content": STANDARD.encode(bytes), "encoding": "base64"})))?;
-            if status != 201 || r["sha"] != json!(id) { return Err(format!("GitHub did not store {path} as sent ({status}); nothing was published")); }
+            if status != 201 || r["sha"] != json!(id) { return Err(self.refused(status, &r, &format!("GitHub did not store {path} as sent"))); }
         }
         let rows: Vec<Value> = desired.iter().map(|(p, (id, _))| json!({"path": p, "mode": "100644", "type": "blob", "sha": id})).collect();
         let (status, t) = self.api("POST", &format!("/repos/{full}/git/trees"), Some(&json!({"tree": rows})))?;
-        let tree = t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| format!("GitHub refused the file list ({status}); nothing was published"))?.to_string();
+        let tree = t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &t, "GitHub refused the file list"))?.to_string();
         let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": format!("LaTeX Local snapshot {}", &digest[..12]), "tree": tree, "parents": [head]})))?;
-        let commit = c["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| format!("GitHub refused the commit ({status}); nothing was published"))?.to_string();
+        let commit = c["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &c, "GitHub refused the commit"))?.to_string();
 
         journal[project]["pending"] = json!({"commit": commit, "parent": head}); self.write_journal(&journal)?; // a lost answer below is recognised on retry
         let moved = self.api("PATCH", &format!("/repos/{full}/git/refs/heads/{branch}"), Some(&json!({"sha": commit, "force": false})))
             .map_err(|e| format!("{e}. The upload may or may not have finished; save again to check"))?;
         match moved.0 {
             200 => {},
-            422 => { journal[project].as_object_mut().unwrap().remove("pending"); self.write_journal(&journal)?; return Err(CHANGED.into()); }, // not a fast-forward: someone else pushed first
-            403 | 404 => return Err("GitHub did not allow updating the repository (a protected branch or lost access); nothing was published".into()),
+            422 => { journal[project].as_object_mut().unwrap().remove("pending"); self.write_journal(&journal)?; return Err(self.fail("conflict", None, CHANGED)); }, // not a fast-forward: someone else pushed first
+            403 | 404 => return Err(self.fail("permission", None, "GitHub did not allow updating the repository (a protected branch or lost access); nothing was published")),
             s => return Err(format!("GitHub refused the update ({s}); nothing was published")),
         }
-        let unverified = || "GitHub's copy could not be verified, so this is not marked as saved. Save again to check".to_string();
+        let unverified = || self.fail("transient", None, "GitHub's copy could not be verified, so this is not marked as saved. Save again to check");
         if self.head(&full, &branch)? != commit { return Err(unverified()); }
         let (read_tree, back) = self.tree(&full, &commit)?;
         if read_tree != tree || back.len() != desired.len() || !desired.iter().all(|(p, (id, _))| back.get(*p).is_some_and(|(r, _)| r == id)) { return Err(unverified()); }
@@ -226,6 +233,7 @@ impl Github {
         for item in listed { wanted.push(named(item, None)?); }
         if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(".latex-local/history.json"))?); }
         if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(".latex-local/output.pdf"))?); }
+        if manifest["review"].is_object() { wanted.push(named(&manifest["review"], Some(REVIEW))?); }
         let mut total = manifest_bytes.len(); let mut files = BTreeMap::new();
         for (path, size, digest) in &wanted {
             let (id, listed_size) = plain(path).ok_or_else(|| format!("{path} is missing from the repository"))?;

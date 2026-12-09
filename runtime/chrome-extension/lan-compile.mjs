@@ -300,7 +300,7 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
       const p = pending.get(m?.id); if (!p) return;
       if (m.part) { (p.parts[m.part] ??= []).push(Uint8Array.from(atob(m.data), c => c.charCodeAt(0))); return; }
       pending.delete(m.id);
-      if (m.error) p.reject(Object.assign(Error(m.error), { log: m.log }));
+      if (m.error) p.reject(Object.assign(Error(m.error), { log: m.log, kind: m.kind, retryAfter: m.retry_after })); // kind/retryAfter: GitHub failures (github-sync.mjs)
       else p.resolve(m.done ? { parts: p.parts, log: m.log } : m.result);
     });
     // Chrome reports a missing optional host here; reading lastError acknowledges it.

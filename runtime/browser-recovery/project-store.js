@@ -271,5 +271,26 @@
       };
     });
   }
-  globalThis.overleafLocalProjects = Object.freeze({ create, read, save, list, output, blank, local, add, change, viewPdf });
+  // GH-03: small bounded records kept on the project itself: the owner's last public review log and the GitHub sync state (queue, settings).
+  // Never the private chat, which is not stored anywhere (private-chat.mjs). The caller validates the shape; this only bounds the size.
+  const META = { review: 2.5 * 1024 * 1024, github: 64 * 1024 };
+  const metaKey = (workspace, key) => { if (typeof workspace !== 'string' || !/^[a-f0-9-]{36}$|^[a-f0-9]{24}$/.test(workspace) || !Object.hasOwn(META, key)) throw Error('Invalid local project record'); };
+  async function getMeta(workspace, key) {
+    metaKey(workspace, key);
+    return transaction(['projects'], 'readonly', (tx, result) => { const request = tx.objectStore('projects').get(workspace); request.onsuccess = () => result(request.result?.[key] ?? null); });
+  }
+  /** Replaces one record of the project (null removes it) in one transaction; the rest of the project is untouched. */
+  async function setMeta(workspace, key, value) {
+    metaKey(workspace, key);
+    if (value !== null && (typeof value !== 'object' || JSON.stringify(value).length > META[key])) throw Error('The record is too large to keep with the project');
+    return transaction(['projects'], 'readwrite', (tx, result, fail) => {
+      const store = tx.objectStore('projects'), request = store.get(workspace);
+      request.onsuccess = () => {
+        const current = request.result; if (!current) return fail('Local project is missing');
+        const next = { ...current }; if (value === null) delete next[key]; else next[key] = value;
+        store.put(next); result(true);
+      };
+    });
+  }
+  globalThis.overleafLocalProjects = Object.freeze({ create, read, save, list, output, blank, local, add, change, viewPdf, getMeta, setMeta });
 })();
