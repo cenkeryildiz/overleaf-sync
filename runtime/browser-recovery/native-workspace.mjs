@@ -6,7 +6,7 @@ import { LocalCompiler, fingerprint, navigation, forward, backward } from './pro
 const lanEvents = {}, joined = globalThis.overleafStandalone && /^#(join|room)=/.test(location.hash) ? await (await import('/extension/lan-ui.mjs')).joinForm(location.hash.slice(1), lanEvents) : null;
 await globalThis.overleafCoreReady;   // latex-core decides what the local store and recovery copies accept
 const api = joined?.api ?? globalThis.overleafLocalProjects;
-let lan = joined?.shared ?? null;
+let lan = joined?.shared ?? null, savedCopyAt = null, removedShown = false; // savedCopyAt: when this tab last saved a permitted copy (shown if the owner removes the guest)
 const report = state => dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } }));
 const status = (text, error = false) => { const node = document.querySelector('#local-status'); node.textContent = text; node.title = text; node.dataset.error = error; };
 {
@@ -260,8 +260,15 @@ try {
       }
     }
   };
-  lanEvents.onEnd = reason => {
+  lanEvents.onEnd = async reason => {
     unlock(); lan = null; lanEvents.onAccess?.(); history?.forget(); socket.disconnect(); status(reason, true);
+    const ui = await import('/extension/lan-ui.mjs');
+    if (removedShown) return;
+    if (ui.REMOVED.test(reason)) { // the guest was removed (LAN or internet room): a full-page notice replaces the editor
+      removedShown = true; document.querySelectorAll('.lan-join[role=alert]').forEach(card => card.remove());
+      const room = joined?.room, owner = room?.members.find(member => member.key === room.ownerKey)?.name ?? 'the owner';
+      return void ui.removedNotice({ project: project.name || document.querySelector('meta[name="ol-projectName"]')?.content || project.main, owner, copyAt: savedCopyAt, onBack: () => location.assign('/recovery/project-workspace.html') });
+    }
     const done = document.createElement('div'); done.setAttribute('role', 'alert'); done.className = 'lan-join';
     const box = document.createElement('p'); box.textContent = reason + '. Editing is locked; any edits not yet acknowledged were not delivered to the owner.';
     done.append(box); document.body.append(done);
@@ -873,9 +880,20 @@ try {
         await import('/extension/copy-merge.mjs').then(m => m.remember(saved, id, joined.shared.link, resources)).catch(() => {}); // SU-11: the room version it was taken from
         return id;
       });
-      status('A standalone copy was saved in Saved projects.');
+      savedCopyAt = new Date(); status('A standalone copy was saved in Saved projects.');
     } catch (error) { status(error.message, true); }
   };
+  // S4-07: an internet room with nobody else online shows only in the Share pill; the person edits this copy and it syncs at the next meeting.
+  const sharePill = () => {
+    const room = joined?.room ?? lan?.internetRoom, label = document.querySelector('#local-share .olx-button-label'), button = label?.closest('button'); if (!label) return;
+    const alone = !!room && !!lan && room.role !== 'none' && [...room.online].every(name => name === room.members.find(member => member.key === room.me)?.name);
+    label.textContent = alone ? 'Offline · syncs when someone joins' : 'Share';
+    button.title = alone ? 'Nobody else is online. You are editing your own copy; it syncs at the next meeting, when someone joins this room.' : '';
+  };
+  if (document.querySelector('#local-share')) {
+    for (const name of ['onPeers', 'onRole', 'onMembers', 'onSharing', 'onLost', 'onResumed', 'onStopped', 'onEnd']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sharePill(); return r; }; }
+    sharePill();
+  }
   document.querySelector('#local-projects').onclick = () => location.assign('/recovery/project-workspace.html');
   addEventListener('beforeunload', event => { if ([...editors.values()].some(editor => editor.container.doc?.hasBufferedOps())) { event.preventDefault(); event.returnValue = ''; } });
   addEventListener('pagehide', () => compiler?.stop());
