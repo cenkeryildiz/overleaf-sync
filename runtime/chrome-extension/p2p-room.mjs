@@ -8,6 +8,8 @@
 // with the room finder becomes coordinator of the next epoch, seeded from its replica, and everyone else rejoins it with their
 // unchanged session (same client id, so a resubmitted edit is acknowledged, never applied twice). Members holding confirmed
 // entries the successor lacks send them first (catch-up); a refused or diverged catch-up goes through the explicit conflict path.
+// SU-04: members in the succession list keep a warm finder connection and a replica of every shared text file, so the successor
+// starts from its replica text (also in the project it offers) and rejoining members re-download only the parts that differ.
 // Coordinators prove their epoch with a member signature; peers refuse a lower epoch (a stale coordinator). Ownership is separate
 // from coordination: only the signed member list grants roles, so coordinating never makes anyone owner.
 //
@@ -41,8 +43,7 @@ const within = (path, root) => path === root || path.startsWith(root + '/');
 const net = o => ({ signaling: o.signaling ?? selectSignaling(), RTC: o.RTC ?? globalThis.RTCPeerConnection, iceServers: o.iceServers ?? [...ICE_SERVERS] });
 
 /** In-memory project for a peer that coordinates without the owner's editor project (a successor, or a reopened copy). */
-function memorySource({ files, docs, folders, main }, events) {
-  const texts = new Map();
+function memorySource({ files, docs, folders, main }, events, texts = new Map()) { // texts: live text per document that is newer than its bytes (a successor's replica)
   return {
     tree: () => ({ main, folders: [...folders], docs: [...docs], files: [...files].map(([path, bytes]) => ({ path, bytes: texts.has(path) ? encoder.encode(texts.get(path)) : bytes })) }),
     text: path => docs.has(path) && files.has(path) ? { text: texts.get(path) ?? decoder.decode(files.get(path)), version: 0 } : null,
@@ -246,6 +247,7 @@ function facade(ctx) {
   const participate = async ({ link, passcode }) => {
     replica = new Replica({ name: ctx.username });
     const epochs = new Map(); // session -> verified claim
+    const claimed = new Map(); // session -> wakes beforeAdopt when that session's coordinator has proved its epoch
     let heard = Date.now(), watched = null;
     presenceNames = [];
     const tap = (m, session) => {
@@ -271,10 +273,11 @@ function facade(ctx) {
     }));
     const claim = (m, session) => (tail = tail.then(async () => {
       if (!run('collab.p2p_claim', { room: m.room, roomId: ctx.roomId, epoch: m.epoch, isMember: !!ctx.membership?.member(m.key) }) || !await verify(m.key, m.sig, epochBytes(ctx.roomId, m.epoch, m.key))) return;
-      epochs.set(session, m);
+      epochs.set(session, m); claimed.get(session)?.();
     }));
     const beforeAdopt = async (session, { docs }) => {
-      for (let i = 0; i < 50 && !epochs.has(session); i++) { await sleep(100); await tail; }
+      if (!epochs.has(session)) await new Promise(resolve => { const clock = setTimeout(resolve, 5000); claimed.set(session, () => { clearTimeout(clock); resolve(); }); }); // woken by the claim, no polling
+      claimed.delete(session);
       const c = epochs.get(session), adopt = run('collab.p2p_adopt', { hasClaim: !!c, epoch: c?.epoch, ctxEpoch: ctx.epoch, key: c?.key, me: ctx.identity.key, replicaDocs: replica.docs.size }); // throws when the coordinator proved nothing
       if (adopt.refuse) { await session.send({ t: 'member', epoch: ctx.claim }).catch(() => {}); throw Error(adopt.refuse); }
       if (adopt.catchUp) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged); }
@@ -294,7 +297,7 @@ function facade(ctx) {
       if (leaving || ctl.state === 'ended') return clearInterval(watch);
       if (ctl.state !== 'live' || ctl.session !== watched) { watched = ctl.state === 'live' ? ctl.session : null; heard = Date.now(); return; }
       if (remote && Date.now() - heard > LOSS) remote.close();
-    }, HEARTBEAT / 2); watch.unref?.();
+    }, HEARTBEAT / 5); watch.unref?.();
     events.onRole?.(coord ? 'coordinator' : 'participant');
   };
   /** Coordinator gone: rejoin whoever takes over; members in the succession list take over in turn. */
@@ -315,10 +318,12 @@ function facade(ctx) {
   const takeover = async () => {
     const store = ctl.store, docs = new Set(ctl.docs);
     const project = { files: new Map(store.paths().map(p => [p, store.read(p)])), docs, folders: ctl.folders, main: ctl.main };
+    // The snapshot a rejoining member compares against carries the replica's current text, not the bytes received when this member joined.
+    const live = new Map([...replica.docs].filter(([path]) => docs.has(path) && project.files.has(path)).map(([path, d]) => [path, d.text]));
     const before = ctx.epoch, ready = await standby; standby = null; ctx.epoch = before + 1;
     // SU-09: the review log this member followed continues; members that were present stay listed (not flickering) until they rejoin or the grace ends
     const extra = { review: ctl.review.entries(), expect: presenceNames.slice(1).filter(n => n !== ctx.username) };
-    try { await lead(memorySource(project, events), replica.seed(), ready?.alive ? ready : null, extra); return true; }
+    try { await lead(memorySource(project, events, live), replica.seed(), ready?.alive ? ready : null, extra); return true; }
     catch (error) { ctx.epoch = before; if (/already open/.test(error.message)) return false; throw error; }
     finally { ready?.close(); } // not taken (refused, or no longer listening): the next succession message opens a new one
   };
