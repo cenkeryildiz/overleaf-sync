@@ -18,7 +18,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 
 **4. What to do, in this order.** Each item's acceptance is its row in this plan.
 1. ~~**GH-06**~~ done 2026-12-09 (`79ee367`; checkpoint at the top of 6A.7). Real-GitHub and two-device runs remain for GH-10.
-2. **GH-05** (co-owners and permissions; decision recorded: personal repositories). Keep changes to native request guards small, because the helper merge below touches them.
+2. ~~**GH-05**~~ done 2026-12-09 (`6fb7e8e`; checkpoint at the top of 6A.7). Real-GitHub runs remain for GH-10.
 3. ~~**LAN-R02 memory budget**~~ resolved before this list was written (`46feaa3`, `32409bb`); measured 2026-12-09, see the checkpoint at the top of 6A.7.
 
 **Do not start these** (being done on the owner's Mac, or needing it):
@@ -43,7 +43,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 
 **Claims:**
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
-- GH-05 — claimed by Claude on second computer, 2026-12-09 16:05 CET; branch `work/GH-05-20261209`.
+- GH-05 — done `6fb7e8e` (merge of `work/GH-05-20261209`), Claude on second computer, 2026-12-09.
 - LAN-R02 — done, no code change: already resolved by `46feaa3`/`32409bb` (RC-03); see the 2026-12-09 16:30 checkpoint.
 
 ## 0. Goal and order of work
@@ -501,6 +501,14 @@ Common rules: implementation checkout is a new worktree based on the branch hold
 
 ### 6A.7 Checkpoint — 1 December 2026 (Europe/Madrid)
 
+**Checkpoint — 2026-12-09 evening CET, Claude (second computer; helper half by a subagent, reviewed) — GH-05 merged `6fb7e8e`.** Branches `work/GH-05-20261209` (`e739544`) and `work/GH-05-native-20261209` (`39cdd29`, merged `59111c1`).
+- Helper `native/src/github/people.rs`: `github_people` (owner, me, is_owner, direct collaborators, open invitations — null when GitHub hides a list — and the access journal), `github_invite` (owner only, checked against GitHub's current owner by repository id; journal "inviting" before the PUT; 201 invited / 204 collaborator / 404·422 unknown account), `github_remove` (owner only; journal "removing" with github and p2p halves before any request; cancels the invitation, deletes the collaborator; a failed half stays and Retry finishes it), `github_access_mark` (the live-room half done; no network), `github_invitations` / `github_accept` (only an id from the latest listing, private repositories only). `bound`/`repository` in sync.rs became `pub(super)` (the only guard change).
+- Core `github.people_plan` / `people_invite_check`: rows and actions only from GitHub's answers, the journal and the room's signed member list (no snapshot/manifest input); only the signed-in owner may change access; copy-restricted guests can never be invited; linked members removed from the room or limited to live work are revoked.
+- Browser `github-people.mjs` (invite, two-half removal, revokeStale, invitations/accept); workspace room adapter for the owned internet room and a revocation check on member changes; `p2p-ui.mjs` now forwards `onMembers` to the workspace (the GH-03 saver also missed it); approved "People with access" row.
+- Checks: `npm test` 440 pass / 1 skip / 0 fail on `59111c1` and again on `6fb7e8e`; typecheck, validate; core cargo 107/0; helper cargo 52/0 (10 new); clippy no new warnings in the new helper files. Browser (assembled as for GH-06): p2p-room 8, share-panel, agents 24, offline-store, native-host-errors, project-library, p2p-identity pass; agents-shared 79 + the 2 known failures and p2p-native "share" stage timeout, both identical on `85fe5f5` (environmental in the assembled build).
+- Limits: nothing run against real GitHub; whether the app's user token may call the collaborator/invitation endpoints is unverified (Administration permission). The approved row cannot link a room member to a GitHub login, so automatic revocation on room changes only applies to links made through the API (no UI yet; would need a design). A person removed from GitHub keeps copies already downloaded.
+- Next: GH-07 (history/agents) after the plan's dependencies; GH-10 needs the user's go-ahead for real accounts.
+
 **Checkpoint — 2026-12-09 16:30 CET, Claude (second computer, subagent measurement) — LAN-R02 closed without a code change.** The 85–107 MiB figure predates `46feaa3` (64 KiB chunks announced in the manifest) and `32409bb` (base64/digest rules in latex-core); the 137 MiB of the 2026-11-28 row came from the older installed modules. Same machine (Node 26.14), same 21.6 MiB / 3-file input, test metric heapUsed+arrayBuffers+external: `4da6d79` (before `46feaa3`) 106–107 MiB (~4.9×), 0.14–0.15 s; `4bef25a` 58–70 MiB over 9 isolated runs (2.7–3.2×), 0.17–0.19 s; 67 MiB inside full `npm test`. The test asserts `peak < 5 * total` (`test/lan-transfer.test.mjs:164`) and passes. Floor: the receiver must hold the assembled files and the metric counts each ArrayBuffer twice (one 21.6 MiB array scores 43.2 MiB), so ~2.0× is inherent; the remaining 10–25 MiB above it is transient digest/chunk garbage. Removing it needs streaming whole-file hashing, deliberately kept on Web Crypto in `0fd21d5` so the page never freezes: not changed. Checks: the nine LAN test files 3× all pass; `npm test` 435/1 skip/0 fail; typecheck, validate. Not run: helper integration/loopback scripts. Branch `work/LAN-R02-20261209` = `4bef25a` (no commits).
 
 **Checkpoint — 2026-12-09 15:50 CET, Claude (second computer) — GH-06 merged `79ee367` into `work/agents-20261201`.** Branch `work/GH-06-20261209` (`e8d5619`, `cd233c5`, `90ae0d3`).
@@ -562,6 +570,8 @@ Plan text only; no code, test, build, install, commit or push. Facts read, not r
 **Request — 8 December 2026:** replace S6-04 with optional private GitHub storage for individual projects and persistent collaboration. Local editing, compilation and recovery stay primary and work offline; P2P remains the real-time transport. GitHub is required only for projects whose participants want independent persistent access when every other participant is offline. No dedicated application server, new paid infrastructure or background external service. No arbitrary existing-repository connection in the first version. Ordinary use asks for account consent and a project name, not Git commands, branches or tokens.
 
 **Verified by reading, not executed here:** `~/overleaf-agent/runtime/browser-recovery/project-zip.mjs` uses the existing ZIP writer and validates paths with 1,000-file/80 MiB export bounds; `.latex-local/history.json` is omitted at the file-count limit or on a name collision. `runtime/chrome-extension/history.mjs` can compact detail or return no packed history when over its bound. `p2p-reconcile.mjs:planMerge` compares file digests against a common base and keeps conflicting versions; it is not itself a durable GitHub conflict store. `this-computer.mjs` extends the existing Settings dialog; `agent.mjs` gates the current project's tools before and after a call. These are reuse points, not proof of complete snapshot serialization, settings migration, safe remote sync or GitHub authentication. Reconcile this active checkout with the authoritative plan before implementation; do not build from the older dirty Kod tree by accident.
+
+**Decision — 9 December 2026 (user, GH-05 UI):** "People with access" is one row in Settings › GitHub: the owner (you), co-owners and open invitations with Remove, an incomplete removal with Retry, a GitHub-username field with "Invite as co-owner", the note that live-session guests need no GitHub access; a co-owner sees the list and "Only <owner> … can add or remove co-owners"; invitations to this account show with Accept.
 
 **Decision — 9 December 2026 (user, GH-06 UI):** conflict resolution is one row in the existing Settings › GitHub tab, no new screens or dialogs: the row names the unresolved conflict (when, by whom; both versions kept on GitHub), "Review conflict" lists what resolving changes (from GitHub / kept as both versions / removed / settings not changed) without applying anything, "Apply and save" applies and saves, "Not now" closes the review.
 
