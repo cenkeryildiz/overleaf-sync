@@ -54,7 +54,7 @@ fn plan_import(args: &Value) -> Result<Value, String> {
         let path = if directory { &relative[..relative.len() - 1] } else { relative };
         let k = key(path);
         if !safe(path) || ill(entry) || keys.contains(&k) || count >= MAX_ENTRIES { return Err(PATHS.into()) }
-        count += 1; keys.insert(k);
+        count += 1; keys.insert(k.clone());
         if !archive { items.push(json!({"i": i, "kind": "file", "path": path})); continue }
         if snapshot && SNAPSHOT_ONLY.contains(&path) { continue }
         let size = size_of(&entry["size"]);
@@ -63,7 +63,7 @@ fn plan_import(args: &Value) -> Result<Value, String> {
             if entry["encrypted"].as_bool().unwrap_or(false) || !size.is_some_and(|s| s <= HISTORY_BYTES) { continue }
             items.push(json!({"i": i, "kind": "history", "path": path})); continue;
         }
-        if directory && path == HISTORY.split('/').next().unwrap() { continue }
+        if directory && path == HISTORY.split('/').next().unwrap() { keys.remove(&k); continue } // our own folder: not a project folder, and its members are no conflict (GitHub's "Download ZIP" lists it)
         // Only regular files and folders: a symbolic link, device or other unix entry is no project file.
         let unix = entry["mode"].as_u64().unwrap_or(0) & 0xF000;
         if entry["symlink"].as_bool().unwrap_or(false) || (unix != 0 && unix != if directory { 0x4000 } else { 0x8000 }) { return Err("Unsupported ZIP entry type".into()) }
@@ -145,6 +145,7 @@ mod tests {
         assert_eq!(plan(true, vec![entry("a"), entry("a/b")]).unwrap_err(), "Conflicting project paths");
         assert_eq!(plan(false, vec![json!({"name": "B"}), json!({"name": "b/c"})]).unwrap_err(), "Conflicting project paths");
         assert!(plan(true, vec![json!({"name": "a/", "size": 0}), entry("a/b")]).is_ok(), "an explicit folder entry may parent a file");
+        assert!(plan(true, vec![json!({"name": ".latex-local/", "size": 0}), entry(".latex-local/history.json"), entry("main.tex")]).is_ok(), "an explicit .latex-local/ folder entry is no conflict");
     }
     #[test]
     fn refuses_entry_types_and_sizes() {
