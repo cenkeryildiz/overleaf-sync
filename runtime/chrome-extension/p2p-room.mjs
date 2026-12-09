@@ -15,6 +15,7 @@
 // copy tickets it should not (application permissions, as in stage 2), but it cannot forge membership, ownership or another
 // member's identity. Unsent text in a coordinator that steps down after a split is rejected back to its editor (rare: split brain).
 import { startHost } from './lan-host.mjs';
+import { sha256 } from './lan-transfer.mjs';
 import { joinSession } from './lan-guest.mjs';
 import { newRoomSecrets, parseJoinLink, roomLink, joinBinding, normalizePasscode, validUsername } from './lan-room.mjs';
 import { p2pHelper, p2pSocket } from './p2p-transport.mjs';
@@ -31,7 +32,6 @@ export const STEP = 1500, FILL_WINDOW = 10_000, GIVE_UP = 30_000, HEARTBEAT = 50
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const randomHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
-const sha256 = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
 const epochBytes = (room, epoch, key) => encoder.encode(JSON.stringify(['latex-p2p-epoch-v1', room, epoch, key]));
 const within = (path, root) => path === root || path.startsWith(root + '/');
 const net = o => ({ signaling: o.signaling ?? selectSignaling(), RTC: o.RTC ?? globalThis.RTCPeerConnection, iceServers: o.iceServers ?? [...ICE_SERVERS] });

@@ -13,6 +13,7 @@
 // SU-02 diagnosis: the participant's own attempt is the probe. Its local ICE candidates show whether STUN answered (a 'srflx'
 // candidate), the owner's candidates whether the owner's network did; nothing extra is sent. Each cause has its own message.
 import { MAX_MESSAGE, roomLink } from './lan-room.mjs';
+import { encode, decode } from './lan-transfer.mjs';
 import { selectSignaling } from './p2p-signal.mjs';
 
 export const PIECE = 64 * 1024 - 1;           // payload per data-channel message: 64 KiB is the size every WebRTC stack accepts
@@ -38,8 +39,7 @@ export function pathText(path, why) {
 }
 const srflx = c => / typ srflx( |$)/.test(String(c?.candidate ?? ''));
 const HIGH = 1024 * 1024, MORE = 0, LAST = 1;
-const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
-const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const b64 = encode, unb64 = decode;   // RC-03: shared with lan-transfer.mjs
 
 /**
  * One reliable ordered channel, framed: every room frame is split into pieces with a 1-byte more/last header and joined again,
