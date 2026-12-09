@@ -3,7 +3,7 @@
 // that edited apart). Compares both against the file digests of their last common point (saveForReopen's `digests`) and proposes
 // a plan; nothing is applied until the user confirms, and no version is ever dropped: when both sides changed a file, or one side
 // deleted what the other changed, both versions are kept. Live text conflicts of open files use lan-guest.mjs `reconcile`.
-import { validPath, sha256 } from './lan-transfer.mjs';
+import { validPath, pathKey, sha256 } from './lan-transfer.mjs';
 const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const isText = bytes => { try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; } catch { return false; } };
 const put = (path, bytes) => ({ kind: 'put', path, bytes, doc: isText(bytes) }); // the project tree refuses a put onto an existing path
@@ -12,7 +12,7 @@ const put = (path, bytes) => ({ kind: 'put', path, bytes, doc: isText(bytes) });
 export function keepName(path, taken, label = 'my version') {
   const slash = path.lastIndexOf('/') + 1, dot = path.lastIndexOf('.');
   const [stem, ext] = dot > slash ? [path.slice(0, dot), path.slice(dot)] : [path, ''];
-  for (let i = 1; ; i++) { const name = `${stem} (${label}${i > 1 ? ' ' + i : ''})${ext}`; if (!taken.has(name.normalize('NFC').toLowerCase())) return name; }
+  for (let i = 1; ; i++) { const name = `${stem} (${label}${i > 1 ? ' ' + i : ''})${ext}`; if (!taken.has(pathKey(name))) return name; }
 }
 
 /**
@@ -24,7 +24,7 @@ export async function planMerge(base, mine, theirs) {
   const digest = async map => new Map(await Promise.all([...map].map(async ([p, b]) => [p, await sha256(b)])));
   const [dm, dt] = await Promise.all([digest(mine), digest(theirs)]);
   const plan = { unchanged: [], take: [], remove: [], conflicts: [], ops: [] };
-  const taken = new Set([...mine.keys(), ...theirs.keys()].map(p => p.normalize('NFC').toLowerCase()));
+  const taken = new Set([...mine.keys(), ...theirs.keys()].map(pathKey));
   for (const path of [...new Set([...Object.keys(base), ...mine.keys(), ...theirs.keys()])].sort()) {
     if (!validPath(path)) throw Error('Invalid project path');
     const b = base[path] ?? null, m = dm.get(path) ?? null, t = dt.get(path) ?? null;
@@ -40,7 +40,7 @@ export async function planMerge(base, mine, theirs) {
     if (m === null) { plan.conflicts.push({ path, kind: 'changed-deleted', keep: ['theirs'] }); continue; }
     if (t === null) { plan.conflicts.push({ path, kind: 'changed-deleted', keep: ['mine'] }); plan.ops.push(put(path, mine.get(path))); continue; }
     if (equal(mine.get(path), theirs.get(path))) { plan.unchanged.push(path); continue; }
-    const other = keepName(path, taken); taken.add(other.normalize('NFC').toLowerCase());
+    const other = keepName(path, taken); taken.add(pathKey(other));
     plan.conflicts.push({ path, kind: 'both-changed', keep: ['theirs', 'mine'], mine: other });
     plan.ops.push(put(other, mine.get(path)));
   }

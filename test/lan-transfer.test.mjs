@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { joinRoom, MAX_MESSAGE } from '../runtime/chrome-extension/lan-room.mjs';
-import { SnapshotReceiver, sendSnapshot, streamFiles, handleSnapshotRequest, checkManifest, validPath, encode, decode, encodeFallback, decodeFallback, CHUNK, PUSH, MAX_FILE, MAX_FILES, MAX_TOTAL } from '../runtime/chrome-extension/lan-transfer.mjs';
+import { SnapshotReceiver, sendSnapshot, streamFiles, handleSnapshotRequest, checkManifest, validPath, encode, decode, CHUNK, PUSH, MAX_FILE, MAX_FILES, MAX_TOTAL } from '../runtime/chrome-extension/lan-transfer.mjs';
 import { harness, until, settle } from './lan-transfer-harness.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -139,9 +139,9 @@ test('the owner refuses to send an invalid project and sends nothing', async () 
   assert.deepEqual(sent, []);
 });
 
-test('base64: native and fallback agree, and malformed input is refused', () => {
+test('base64: round-trips, matches the platform encoder, and malformed input is refused', () => {
   const bytes = noise(100_003, 7);
-  assert.equal(encode(bytes), encodeFallback(bytes)); assert.deepEqual(decode(encode(bytes)), bytes); assert.deepEqual(decodeFallback(encodeFallback(bytes)), bytes);
+  assert.equal(encode(bytes), Buffer.from(bytes).toString('base64')); assert.deepEqual(decode(encode(bytes)), bytes); assert.deepEqual(decode(Buffer.from(bytes).toString('base64')), bytes);
   for (const bad of ['abc', 'ab=c', 'a b=', '', 'é===', 42, null]) assert.throws(() => decode(bad), /encoding/, String(bad));
 });
 

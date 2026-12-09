@@ -8,13 +8,12 @@
 //   owner -> participant  {t:'work', k:'joined'|'job'|'in'|'stop'|'accepted'|'refused'}  {t:'compiled', req, k:'queued'|'started'|
 //                         'blob'|'done'|'failed'}  {t:'pool', workers, engines}
 // Inputs and results are verified transfers (lan-transfer.mjs): every file's SHA-256 is checked before anything is used.
-import { streamFiles, SnapshotReceiver, MAX_TOTAL } from './lan-transfer.mjs';
+import { streamFiles, SnapshotReceiver, MAX_TOTAL, sha256, encode } from './lan-transfer.mjs';
 
 export const LEASE = 30000, BEAT = 8000, DEADLINE = 180000, ATTEMPTS = 2, ENGINES = Object.freeze(['pdflatex', 'xelatex', 'lualatex']);
 export const LOCAL = 'owner';
 const MAX_PDF = 16 * 1024 * 1024, MAX_SYNCTEX = 8 * 1024 * 1024, ID = /^[a-f0-9]{24}$/, DIGEST = /^[a-f0-9]{64}$/;
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
-const sha256 = async bytes => hex(await crypto.subtle.digest('SHA-256', bytes));
 const randomId = () => hex(crypto.getRandomValues(new Uint8Array(12)));
 const clip = (value, n = 300) => String(value ?? '').slice(-n);
 const isPdf = b => b.length > 5 && String.fromCharCode(...b.subarray(0, 5)) === '%PDF-';
@@ -312,7 +311,6 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
     try { open().postMessage({ id, op, ...args }); } catch (error) { pending.delete(id); reject(error); }
   });
   const join = list => { const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0)); let at = 0; for (const b of list) { out.set(b, at); at += b.length; } return out; };
-  const b64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
   return {
     status: () => call('status'), select: path => call('select', { path }), choose: () => call('choose'), cancel: () => call('cancel'),
     github: (op, args) => call('github_' + op, args), // GH-01 (native/src/github.rs); results never carry credentials
@@ -322,7 +320,7 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
         try { await call('begin', { files: manifest }); break; }
         catch (error) { if (error.message !== 'Compilation already running' || attempt >= 10) throw error; await new Promise(r => setTimeout(r, 100)); }
       }
-      for (const f of files) for (let at = 0; at < f.bytes.length; at += RAW) await call('chunk', { path: f.path, offset: at, data: b64(f.bytes.subarray(at, at + RAW)) });
+      for (const f of files) for (let at = 0; at < f.bytes.length; at += RAW) await call('chunk', { path: f.path, offset: at, data: encode(f.bytes.subarray(at, at + RAW)) });
       const { parts, log } = await call('compile', { main, compiler });
       return { pdf: join(parts.pdf ?? []), synctex: join(parts.synctex ?? []), log };
     },
