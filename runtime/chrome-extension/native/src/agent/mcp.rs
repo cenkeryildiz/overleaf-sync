@@ -24,6 +24,7 @@ fn tools() -> Value {
     let tool = |name: &str, description: &str, input: Value| json!({"name": name, "description": description, "inputSchema": input, "annotations": {"readOnlyHint": true, "openWorldHint": false}});
     let suggest = |name: &str, description: &str, input: Value, destructive: bool| json!({"name": name, "description": description, "inputSchema": input, "annotations": {"readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": false, "openWorldHint": false}});
     let version = json!({"type": "string", "description": "Version token from read_file. A file that changed since is refused."});
+    let checkpoint = json!({"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Checkpoint id: the commit id that list_checkpoints gave"});
     json!([
         tool("list_projects", "LaTeX projects open in Chrome with agent access on: id, name, main file, compiler, shared or not.", schema(json!({}), &[])),
         tool("list_files", "The project's files: path, kind, size and revision.", schema(json!({"project": project}), &[])),
@@ -41,6 +42,14 @@ fn tools() -> Value {
         suggest("withdraw_suggestion", "Takes back one of your own waiting suggestions.", schema(json!({"project": project, "suggestion": {"type": "string"}}), &["suggestion"]), false),
         suggest("compile", "Compiles the approved text (waiting suggestions are not in it), or joins the compile that is running. Returns success, or errors with file and line, and the end of the log.", schema(json!({"project": project}), &[]), false),
         tool("view_pdf", "One page of the last compiled PDF as an image, with its text. Says when the PDF is older than the source.", schema(json!({"project": project, "page": {"type": "integer", "minimum": 1}}), &[])),
+        tool("list_checkpoints", "This project's saved versions on GitHub, newest first, with date and who saved: commit id, date, by, message. At most 50 per page; more is true when older ones exist. Only this project's own history.",
+            schema(json!({"project": project, "page": {"type": "integer", "minimum": 1, "maximum": 1000}, "per_page": {"type": "integer", "minimum": 1, "maximum": 50}}), &[])),
+        tool("read_checkpoint_file", "A text file as it was in one saved version (commit id from list_checkpoints), with line numbers. Files over 2 MiB and binary files are refused. Long files come in parts; the answer names the next line.",
+            schema(json!({"project": project, "checkpoint": checkpoint, "path": path, "from_line": {"type": "integer", "minimum": 1}, "to_line": {"type": "integer", "minimum": 1}}), &["checkpoint", "path"])),
+        tool("compare_checkpoint", "What differs between a saved version and the project now. Without a path: the changed files (changed, added = only in the saved version, removed = only in the project now). With a path: that text file's difference.",
+            schema(json!({"project": project, "checkpoint": checkpoint, "path": path}), &["checkpoint"])),
+        suggest("suggest_restore", "Suggests restoring one file (path) or the whole project to a saved version. It changes nothing: it becomes ordinary suggestions that a person approves or rejects in LaTeX Local, and nothing is deleted from GitHub. Text files only, at most 50 changed files.",
+            schema(json!({"project": project, "checkpoint": checkpoint, "path": path}), &["checkpoint"]), false),
         tool("locate", "From a source line (path, line) to its place in the PDF, or from a PDF place (page, x, y in points from the top left) to its source line.",
             schema(json!({"project": project, "path": path, "line": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}, "x": {"type": "number"}, "y": {"type": "number"}}), &[])),
     ])
@@ -184,4 +193,42 @@ pub fn serve() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_list_is_the_policy_allow_list_and_nothing_pushes_or_administers() {
+        let list = tools(); let names: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let mut sorted = names.clone(); sorted.sort(); let mut allowed = latex_core::policy::agent::TOOLS.to_vec(); allowed.sort();
+        assert_eq!(sorted, allowed, "what is offered is exactly what the tab and this helper accept");
+        for name in ["list_checkpoints", "read_checkpoint_file", "compare_checkpoint", "suggest_restore"] { assert!(names.contains(&name), "{name}"); }
+        for tool in list.as_array().unwrap() {
+            let (name, input) = (tool["name"].as_str().unwrap(), &tool["inputSchema"]);
+            assert_eq!(input["additionalProperties"], false, "{name}");
+            assert!(!["push", "restore_", "delete_check", "token", "admin", "permission", "transfer", "github"].iter().any(|bad| name.starts_with(bad) || name.contains("token")), "{name}");
+            let read_only = tool["annotations"]["readOnlyHint"] == true;
+            assert_eq!(read_only, !matches!(name, "suggest_edit" | "suggest_create" | "suggest_rename" | "suggest_delete" | "withdraw_suggestion" | "compile" | "suggest_restore"), "{name}");
+        }
+        let restore = list.as_array().unwrap().iter().find(|t| t["name"] == "suggest_restore").unwrap();
+        assert_eq!((restore["annotations"]["destructiveHint"].clone(), restore["inputSchema"]["required"].clone()), (json!(false), json!(["checkpoint"])));
+        assert!(restore["description"].as_str().unwrap().contains("a person approves or rejects"));
+    }
+
+    #[test]
+    fn history_calls_are_checked_here_before_any_tab_is_asked() {
+        let caller = Caller { client: "c".into(), agent: "A".into() }; let running = Running::default(); running.lock().unwrap().insert("k".into(), None);
+        let sha = "a".repeat(40);
+        let refused = |tool: &str, args: Value| caller.call(tool, args, "k", &running).unwrap_err();
+        assert_eq!(refused("read_checkpoint_file", json!({"checkpoint": "main", "path": "a.tex"})), "Invalid checkpoint");
+        assert_eq!(refused("read_checkpoint_file", json!({"checkpoint": sha, "path": "../../etc/passwd"})), "Invalid path");
+        assert_eq!(refused("compare_checkpoint", json!({"checkpoint": sha, "repo": "other/project"})), "Unknown argument");
+        assert_eq!(refused("suggest_restore", json!({"checkpoint": sha, "path": "a.tex", "apply": true})), "Unknown argument");
+        assert_eq!(refused("list_checkpoints", json!({"per_page": 500})), "Invalid per_page");
+        assert_eq!(refused("list_checkpoints", json!({"project": 7})), "Invalid project");
+        assert_eq!(refused("push", json!({})), "Unknown tool");
+        for tool in ["push", "restore", "github_push", "set_permissions", "delete_checkpoint", "transfer_ownership"] { assert!(!known(tool), "{tool}"); }
+    }
 }

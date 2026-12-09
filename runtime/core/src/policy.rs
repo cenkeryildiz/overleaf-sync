@@ -93,6 +93,28 @@ mod tests {
     }
 
     #[test]
+    fn history_tools_name_one_checkpoint_and_one_path_and_nothing_else() {
+        let (c, bad) = ("a".repeat(40), |tool: &str, args: Value| agent::validate(tool, &args).unwrap_err());
+        assert!(agent::validate("list_checkpoints", &json!({})).is_ok() && agent::validate("list_checkpoints", &json!({"page": 2, "per_page": 50})).is_ok());
+        assert_eq!(bad("list_checkpoints", json!({"per_page": 51})), "Invalid per_page");
+        assert_eq!(bad("list_checkpoints", json!({"page": 0})), "Invalid page");
+        assert_eq!(bad("list_checkpoints", json!({"project": "other"})), "Unknown argument", "an agent cannot name another project's history");
+        assert_eq!(bad("list_checkpoints", json!({"sha": c, "repo": "x/y"})), "Unknown argument");
+        assert!(agent::validate("read_checkpoint_file", &json!({"checkpoint": c, "path": "a/b.tex", "from_line": 3})).is_ok());
+        for tool in ["read_checkpoint_file", "compare_checkpoint", "suggest_restore"] {
+            for sha in [json!("main"), json!("HEAD"), json!("A".repeat(40)), json!("a".repeat(39)), json!(7), Value::Null] { assert_eq!(bad(tool, json!({"checkpoint": sha, "path": "a.tex"})), "Invalid checkpoint", "{tool}"); }
+            assert_eq!(bad(tool, json!({"path": "a.tex"})), "Invalid checkpoint");
+            assert_eq!(bad(tool, json!({"checkpoint": c, "path": "../a.tex"})), "Invalid path");
+            assert_eq!(bad(tool, json!({"checkpoint": c, "path": "a.tex", "repository": "x/y"})), "Unknown argument");
+        }
+        assert_eq!(bad("read_checkpoint_file", json!({"checkpoint": c})), "Invalid path");
+        assert_eq!(bad("read_checkpoint_file", json!({"checkpoint": c, "path": "a", "to_line": 0})), "Invalid to_line");
+        for tool in ["compare_checkpoint", "suggest_restore"] { assert!(agent::validate(tool, &json!({"checkpoint": c})).is_ok(), "{tool}: no path means the whole version"); }
+        // nothing that pushes, restores by itself or administers is a tool
+        for tool in ["restore", "restore_checkpoint", "push", "push_checkpoint", "github_push", "delete_checkpoint", "set_permissions", "transfer", "token", "github"] { assert!(!agent::known(tool), "{tool}"); }
+    }
+
+    #[test]
     fn a_project_is_never_guessed_or_shared_between_tabs() {
         let tabs = [Some("p1"), Some("p2")];
         assert_eq!(agent::select_project(Some("p2"), &tabs), Ok(1));

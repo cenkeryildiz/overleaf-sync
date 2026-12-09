@@ -248,6 +248,29 @@ export function createSuggestions(context, history) {
       if (file.path === context.info().main) refuse('The main file cannot be deleted');
       return add({ kind: 'delete', path: file.path, doc: file.doc, base: args.version, size: 0, ...from });
     },
+    /** GH-07: restoring a saved version (or one file of it) is a set of ordinary suggestions, one per file; nothing changes until a person approves each, and nothing is deleted from GitHub. */
+    async suggest_restore(_, args, signal, from) {
+      const { turn } = await import('./agent-history.mjs'); turn(); const { proposal } = await import('./github-history.mjs'), { diff } = await import('./lan-ot.mjs'), found = await proposal(context, args.checkpoint, args.path); signal.throwIfAborted();
+      const made = [];
+      try {
+        for (const item of found.edits) {
+          const file = context.named(item.path), body = context.text(item.path);
+          if (!file?.doc || body !== item.body) { found.skipped.push(`${item.path} (changed while it was read)`); continue; }
+          const parts = diff(body, item.text), old = parts.find(c => c.d !== undefined)?.d ?? '', now = parts.find(c => c.i !== undefined)?.i ?? '', at = parts[0].p;
+          made.push(add({ kind: 'edit', path: file.path, doc: file.doc, base: await version(body), changes: [{ from: at, to: at + old.length, old, new: now, state: 'waiting' }], size: old.length + now.length, ...from }).suggestion);
+        }
+        for (const item of found.creates) {
+          if (context.taken(item.path) || waiting().some(other => other.kind === 'create' && other.path === item.path)) { found.skipped.push(`${item.path} (the name is in use)`); continue; }
+          made.push(add({ kind: 'create', path: item.path, text: item.text, size: item.text.length, ...from }).suggestion);
+        }
+        for (const item of found.deletes) {
+          const file = context.named(item.path);
+          if (!file?.doc || context.text(item.path) !== item.body) { found.skipped.push(`${item.path} (changed while it was read)`); continue; }
+          made.push(add({ kind: 'delete', path: file.path, doc: file.doc, base: await version(item.body), size: 0, ...from }).suggestion);
+        }
+      } catch (error) { throw Error(`${error.message}${made.length ? ` (${made.length} suggestions were already made; the person can reject them)` : ''}`); }
+      return { suggestions: made, skipped: found.skipped, note: made.length ? 'Nothing has changed yet. A person approves or rejects each suggestion in LaTeX Local; nothing is deleted from GitHub.' : 'Nothing to suggest: the project already matches that version for the text files.' };
+    },
     list_suggestions(_, args, signal, { client }) {
       return { suggestions: [...items.values()].filter(item => item.client === client).sort((a, b) => a.time - b.time).slice(-200).map(item => ({ suggestion: item.id, kind: item.kind, path: item.path, state: item.state, ...(item.changes ? { changes: item.changes.map(change => change.state) } : {}) })) };
     },

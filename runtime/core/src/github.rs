@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 mod sync; // GH-03: the durable save queue, retry policy and who saves for a shared project
 mod remove; // GH-08: which removals and handovers this account may use
 mod people; // GH-05: who has access to the repository and what this person may do about it
+pub mod history; // GH-07: checkpoint pages, what a restore changes, read limits (shared with the helper and the agent policy)
 
 pub const META: &str = ".latex-local/";
 pub const HISTORY: &str = ".latex-local/history.json";
@@ -158,6 +159,7 @@ pub fn call(name: &str, args: &Value, _bytes: &[u8]) -> crate::Output {
         n if n.starts_with("sync_") => return sync::call(&n[5..], args),
         n if n.starts_with("people_") => return people::call(&n[7..], args),
         n if n.starts_with("remove_") => return remove::call(&n[7..], args),
+        n if n.starts_with("history_") => return history::call(&n[8..], args),
         _ => return Err(format!("Unknown github operation: {name}")),
     };
     Ok((value, Vec::new()))

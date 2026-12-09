@@ -60,6 +60,10 @@ export async function pushSnapshot(host, project, snapshot, { signal, expect, me
   return host.github('push_commit', { project });
 }
 
+/** The helper holds one fetched snapshot at a time: reads of GitHub versions (opening, conflicts, History) take turns, so one never replaces another's. */
+let turn = Promise.resolve();
+export const alone = work => { const job = turn.then(work); turn = job.catch(() => {}); return job; };
+
 export async function fetchFile(host, path) {
   const parts = []; let size = 0;
   for (;;) {
@@ -70,7 +74,7 @@ export async function fetchFile(host, path) {
   return out;
 }
 /** The same split the ZIP importer makes: text that is valid UTF-8 stays text, anything else is kept byte for byte. */
-function resource(path, bytes) {
+export function resource(path, bytes) {
   try {
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     if (!content.includes('\0') && content.isWellFormed() && content.length <= 2000000) return { path, content };
@@ -78,7 +82,8 @@ function resource(path, bytes) {
   return { path, data: b64(bytes) };
 }
 /** Fetch the latest snapshot, check every file against the manifest and recompute the digest. Nothing local changes. */
-export async function pullSnapshot(host, project, repository, { commit } = {}) { // `repository` (GH-04): read one that is not linked yet, by its numeric id; `commit` (GH-06): an older version
+export const pullSnapshot = (host, project, repository, options) => alone(() => pulled(host, project, repository, options));
+async function pulled(host, project, repository, { commit } = {}) { // `repository` (GH-04): read one that is not linked yet, by its numeric id; `commit` (GH-06): an older version
   const head = await host.github('pull', repository ? { repository_id: repository } : { project, ...(commit ? { commit } : {}) });
   try {
     const manifest = JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT)));

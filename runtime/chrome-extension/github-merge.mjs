@@ -7,17 +7,16 @@
 //   and a file changed on both sides keeps both versions. The result is saved as a commit whose second parent is the conflict, so both versions
 //   stay in GitHub's history. Nothing is applied before the person confirms, and a failure after applying leaves the resolution queued to save.
 import { planMerge } from './p2p-reconcile.mjs';
-import { pullSnapshot, fetchFile, sha256 } from './github-snapshot.mjs';
+import { pullSnapshot, fetchFile, sha256, alone } from './github-snapshot.mjs';
 import { run } from './core.mjs';
 
 const SNAPSHOT = '.latex-local/snapshot.json', LABEL = 'from GitHub';
 const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-const bytesOf = file => typeof file.content === 'string' ? new TextEncoder().encode(file.content) : decode(file.data);
+export const bytesOf = file => typeof file.content === 'string' ? new TextEncoder().encode(file.content) : decode(file.data);
 const filesOf = list => new Map(list.map(file => [file.path, bytesOf(file)]));
 
 /** The file digests {path: sha256} of the snapshot at `commit`, from its manifest only; {} when there is no common version or it holds no snapshot. */
-export async function baseOf(host, project, commit) {
-  if (!commit) return {};
+export const baseOf = (host, project, commit) => !commit ? {} : alone(async () => {
   try { await host.github('pull', { project, commit, manifest_only: true }); }
   catch (error) { if (/Nothing was saved/.test(error.message)) return {}; throw error; } // the base is the new repository itself
   try {
@@ -25,7 +24,7 @@ export async function baseOf(host, project, commit) {
     run('github.check', { manifest, reviewMax: 1 << 24 }); // shape, limits and safe names; the base only lends its digests
     return Object.fromEntries(manifest.files.map(f => [f.path, f.sha256]));
   } finally { await host.github('pull_end', {}).catch(() => {}); }
-}
+});
 
 /**
  * What applying `incoming` (a pulled snapshot) to the open project means, from their common `base`. `local` is what the open project's
@@ -41,7 +40,7 @@ export async function planIncoming(base, incoming, local) {
 }
 
 /** The digests of the open project's files: the base when this computer has changed nothing since GitHub last had its version. */
-const digestsOf = async local => Object.fromEntries(await Promise.all(local.files.map(async f => [f.path, await sha256(bytesOf(f))])));
+export const digestsOf = async local => Object.fromEntries(await Promise.all(local.files.map(async f => [f.path, await sha256(bytesOf(f))])));
 
 /**
  * GitHub's head changed and this computer has not: bring the new version in. `apply(ops)` is the workspace's (context.applyIncoming).
