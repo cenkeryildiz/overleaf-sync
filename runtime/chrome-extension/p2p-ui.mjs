@@ -16,7 +16,7 @@ const extra = el('style', { textContent: `
 .lan-menu{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 8px 38px}.lan-offer{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:6100;width:min(420px,calc(100vw - 28px))}
 .lan-remove:disabled{opacity:.45;cursor:default}.lan-role{flex:none;color:var(--lan-muted);font-size:12px}.lan-panel .lan-actions{display:flex;gap:8px;margin-top:14px}.lan-panel .lan-actions>*{flex:1}` });
 // The owner-signed grants, as people read them (the rights menu of the People list).
-const RIGHTS = [['online', 'Edit'], ['copy', 'Edit + keep a copy']];
+const RIGHTS = [['view', 'View'], ['online', 'Edit'], ['copy', 'Edit + keep a copy']];
 const mount = () => { document.head.append(style, extra); };
 
 /** Owner's first click on Share: on this network (stage 2) or over the internet. Resolves 'lan', {mode:'internet', name} or null. */
@@ -59,7 +59,7 @@ export function roomPanel(room, { onClose = () => {} } = {}) {
       el('div', { className: 'lan-row' }, link, copyButton('Copy link', () => room.link)))),
     passStep, state,
     el('div', { className: 'lan-section' }, el('h3', {}, 'People', count), people, readOnly,
-      el('p', { className: 'lan-hint', textContent: 'Edit: nothing is kept on their computer. Edit + keep a copy: they may save a copy and continue the room when nobody else is online. A removed person keeps any copy already saved.' })),
+      el('p', { className: 'lan-hint', textContent: 'View: they see the project and PDF live and cannot change anything. Edit: nothing is kept on their computer. Edit + keep a copy: they may save a copy and continue the room when nobody else is online. A removed person keeps any copy already saved.' })),
     note, el('div', { className: 'lan-actions' }, save, leave), end);
   const say = text => { note.textContent = text; };
   // SU-01: the real path, from the transport: this computer's own, or which members reach the coordinator through the broker.
@@ -85,7 +85,7 @@ export function roomPanel(room, { onClose = () => {} } = {}) {
       if (!owner) { row.append(el('span', { className: 'lan-role', textContent: RIGHTS.find(([value]) => value === m.role)?.[1] ?? '' })); return row; } // read-only for everyone but the owner
       if (you) return row;
       const choice = el('select', { ariaLabel: `Permission for ${m.name}` }, ...RIGHTS.map(([value, label]) => el('option', { value, textContent: label })));
-      choice.value = m.role; choice.onchange = () => act(() => room.setRole(m.key, choice.value), `${m.name}: ${choice.value === 'copy' ? 'may keep a copy' : 'edits without keeping a copy'}.`);
+      choice.value = m.role; choice.onchange = () => act(() => room.setRole(m.key, choice.value), `${m.name}: ${{ copy: 'may keep a copy', view: 'can only view' }[choice.value] ?? 'edits without keeping a copy'}.`);
       const more = el('button', { type: 'button', className: 'lan-more', textContent: '⋯', ariaLabel: `More for ${m.name}`, ariaExpanded: 'false' });
       const transfer = confirmButton('Transfer ownership…', `Confirm: make ${m.name} the owner`, () => act(() => room.offerTransfer(m.key), `Ownership offered to ${m.name}; it moves when they accept.`));
       transfer.disabled = away; transfer.title = away ? `${m.name} must be online to accept` : '';

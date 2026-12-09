@@ -39,6 +39,7 @@ const quiet = (op, args) => { try { return run(op, args); } catch { return null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const randomHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
 const epochBytes = (room, epoch, key) => encoder.encode(JSON.stringify(['latex-p2p-epoch-v1', room, epoch, key]));
+const coordinates = member => member?.role === 'online' || member?.role === 'copy'; // a viewer never coordinates: the coordinator orders (and could write) every edit
 const within = (path, root) => path === root || path.startsWith(root + '/');
 const net = o => ({ signaling: o.signaling ?? selectSignaling(), RTC: o.RTC ?? globalThis.RTCPeerConnection, iceServers: o.iceServers ?? [...ICE_SERVERS] });
 
@@ -112,7 +113,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
       else if (m.to === ctx.identity.key && from.id === ctx.membership.owner) events.onTransferOffer?.(m.offer);
     } else if (m.epoch && typeof m.epoch === 'object') { // a member reports a newer coordinator: verify it, then step down
       const c = m.epoch;
-      if (run('collab.p2p_supersedes', { epoch: c.epoch, key: c.key, ctxEpoch: ctx.epoch, me: ctx.identity.key, isMember: !!ctx.membership.member(c.key) }) &&
+      if (run('collab.p2p_supersedes', { epoch: c.epoch, key: c.key, ctxEpoch: ctx.epoch, me: ctx.identity.key, isMember: coordinates(ctx.membership.member(c.key)) }) &&
         await verify(c.key, c.sig, epochBytes(ctx.roomId, c.epoch, c.key))) ctx.stepDown?.(c);
     }
   })().catch(() => {});
@@ -275,7 +276,7 @@ function facade(ctx) {
       if (!ctx.membership.member(ctx.identity.key)) events.onRemoved?.();
     }));
     const claim = (m, session) => (tail = tail.then(async () => {
-      if (!run('collab.p2p_claim', { room: m.room, roomId: ctx.roomId, epoch: m.epoch, isMember: !!ctx.membership?.member(m.key) }) || !await verify(m.key, m.sig, epochBytes(ctx.roomId, m.epoch, m.key))) return;
+      if (!run('collab.p2p_claim', { room: m.room, roomId: ctx.roomId, epoch: m.epoch, isMember: coordinates(ctx.membership?.member(m.key)) }) || !await verify(m.key, m.sig, epochBytes(ctx.roomId, m.epoch, m.key))) return;
       epochs.set(session, m); claimed.get(session)?.();
     }));
     const beforeAdopt = async (session, { docs }) => {

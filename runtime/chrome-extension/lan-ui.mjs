@@ -5,7 +5,7 @@ import { HELPER_HINT, helperAvailable, helperSocket, joinFailure, nativeHelper, 
 import { joinSession, memoryProjects } from './lan-guest.mjs';
 import { parseJoinLink } from './lan-room.mjs';
 
-export const GRANT_LABELS = [['online', 'Edit while I’m online'], ['copy', 'Can keep a copy']];
+export const GRANT_LABELS = [['view', 'View only'], ['online', 'Edit while I’m online'], ['copy', 'Can keep a copy']];
 export const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
 export const hueOf = name => [...new TextEncoder().encode(name)].reduce((h, b) => (h * 31 + b) % 360, 7);
 export const style = el('style', { textContent: `
@@ -89,7 +89,7 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
     el('div', { className: 'lan-step' }, el('span', { className: 'lan-num', textContent: '2' }), el('div', {}, el('p', { textContent: 'Tell them this code separately' }),
       el('div', { className: 'lan-row' }, pass, copyButton('Copy code', () => pass.textContent)), el('p', { className: 'lan-hint', textContent: 'Not in the same message as the link. Anyone with both can edit while sharing is on.' }))),
     el('div', { className: 'lan-section' }, el('h3', {}, 'In this session', count), people,
-      el('p', { className: 'lan-hint', textContent: 'Edit while I’m online: nothing is saved on their device. Can keep a copy: they may save and export their own copy; switching back stops new copies, not earlier ones.' })),
+      el('p', { className: 'lan-hint', textContent: 'View only: they see the project and PDF live and cannot change anything. Edit while I’m online: nothing is saved on their device. Can keep a copy: they may save and export their own copy; switching back stops new copies, not earlier ones.' })),
     note, stopButton);
   document.head.append(style); document.body.append(panel);
   let host;
@@ -105,7 +105,7 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
       choice.value = grant;
       choice.onchange = async () => {
         choice.disabled = true;
-        try { await (away ? host.setAwayGrant(name, choice.value) : host.setGrant(peer, choice.value)); note.textContent = choice.value === 'copy' ? `${name} may now save, export and download a copy.` : `${name} can no longer make copies. Copies already made are not recalled.`; }
+        try { await (away ? host.setAwayGrant(name, choice.value) : host.setGrant(peer, choice.value)); note.textContent = choice.value === 'copy' ? `${name} may now save, export and download a copy.` : choice.value === 'view' ? `${name} can now only view. Copies already made are not recalled.` : `${name} can no longer make copies. Copies already made are not recalled.`; }
         catch { choice.value = (away ? host.away().find(p => p.name === name) : host.participants().find(p => p.peer === peer))?.grant ?? 'online'; note.textContent = `${name} is no longer in the session.`; }
         finally { choice.disabled = false; }
       };

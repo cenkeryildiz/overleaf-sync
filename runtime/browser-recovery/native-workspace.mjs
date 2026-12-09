@@ -792,7 +792,19 @@ try {
   if (joined) { // visible state only: every handler above still needs an owner-signed ticket, and the owner re-checks the grant
     const copyControls = ['#local-export', '#local-savecopy'].map(id => document.querySelector(id));
     const allowCopies = grant => { for (const node of copyControls) { node.disabled = grant !== 'copy'; node.title = grant === 'copy' ? '' : 'The project owner has not allowed copies of this project'; } };
-    lanEvents.onGrant = grant => { allowCopies(grant); lanEvents.onAccess?.(); }; allowCopies(joined.shared.store.grant);
+    // SU-06: a viewer's editor is read-only. Visible state only: the owner (lan-room.mjs authorize) and lan-guest.mjs refuse every edit, upload, rename and delete.
+    const note = document.querySelector('.olx-menu-head small'), shown = note?.textContent ?? '', VIEW = 'You can view this project. The owner can let you edit.';
+    let viewing = false;
+    const lockEditors = () => { for (const node of document.querySelectorAll('.cm-content')) if (node.getAttribute('contenteditable') !== 'false') node.setAttribute('contenteditable', 'false'); };
+    new MutationObserver(() => viewing && lockEditors()).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
+    const view = grant => {
+      if (viewing === (grant === 'view')) return;
+      viewing = grant === 'view';
+      if (viewing) lockEditors(); else for (const node of document.querySelectorAll('.cm-content')) node.setAttribute('contenteditable', 'true');
+      if (note) note.textContent = viewing ? VIEW : shown;
+      status(viewing ? VIEW : 'The owner lets you edit now.');
+    };
+    lanEvents.onGrant = grant => { allowCopies(grant); view(grant); lanEvents.onAccess?.(); }; allowCopies(joined.shared.store.grant); view(joined.shared.grant);
   }
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href]'); if (!link) return;

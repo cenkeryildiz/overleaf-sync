@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 pub const EXTENSION_ID: &str = "oekjjadnainlmdbgbdjokegaikafafke";
 pub const MAX_MESSAGE: u64 = 512 * 1024;
-pub const PROTOCOL: u64 = 2; // every edit carries who wrote it (authorship.mjs)
+pub const PROTOCOL: u64 = 3; // 3: the `view` right (2: every edit carries who wrote it, authorship.mjs); an older peer reads an unknown grant wrongly, so it is refused
 pub const HANDSHAKE: u64 = 15_000;
 pub const MAX_UNJOINED: u64 = 16;
 pub const MAX_PEERS: u64 = 64;
@@ -15,7 +15,7 @@ pub const FLOOD_MESSAGES: f64 = 4000.0;
 pub const FLOOD_BYTES: f64 = 256.0 * 1024.0 * 1024.0;
 pub const FLOOD_QUEUED: f64 = 128.0 * 1024.0 * 1024.0;
 const ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const OLD: &str = "Update the extension on both computers to share this project";
+const OLD: &str = "Update LaTeX Local on both computers to share this project";
 
 /// The 16 symbols of a passcode, however the person typed them (case, spaces, dashes), or null.
 pub(super) fn passcode(value: &str) -> Option<String> {
@@ -153,9 +153,9 @@ mod tests {
         assert_eq!(t("room_connect", json!({"stopped": false, "known": false, "unjoined": 15, "peers": 63})).unwrap(), true);
         assert_eq!(t("room_connect", json!({"stopped": false, "known": false, "unjoined": 16, "peers": 1})).unwrap(), false);
         assert_eq!(t("room_connect", json!({"stopped": true, "known": false, "unjoined": 0, "peers": 0})).unwrap(), false);
-        assert_eq!(t("room_join_pre", json!({"name": null, "protocol": 2})).unwrap_err(), "Invalid join");
-        assert_eq!(t("room_join_pre", json!({"name": "Ann", "protocol": 1})).unwrap()["error"], "Other protocol");
-        assert_eq!(t("room_join_pre", json!({"name": "Ann", "protocol": 2})).unwrap(), json!({}));
+        assert_eq!(t("room_join_pre", json!({"name": null, "protocol": 3})).unwrap_err(), "Invalid join");
+        assert_eq!(t("room_join_pre", json!({"name": "Ann", "protocol": 2})).unwrap()["error"], "Other protocol");
+        assert_eq!(t("room_join_pre", json!({"name": "Ann", "protocol": 3})).unwrap(), json!({}));
         let admit = |v: serde_json::Value| t("room_join_admit", v).unwrap();
         assert_eq!(admit(json!({"verdictRefuse": "no", "verdictCode": "resume"}))["refuse"]["code"], "resume");
         assert_eq!(admit(json!({"resuming": true, "tokenOk": false}))["error"], "Stale resume");
@@ -169,10 +169,10 @@ mod tests {
     fn welcome_replies() {
         let w = |v: serde_json::Value| t("room_welcome", v);
         assert_eq!(w(json!({"t": "refused", "reason": "r", "code": "resume"})).unwrap()["end"], json!({"reason": "r", "code": "resume"}));
-        assert_eq!(w(json!({"t": "welcome", "protocol": 1, "grantOk": true})).unwrap()["end"]["code"], "refused");
-        assert_eq!(w(json!({"t": "welcome", "protocol": 2, "grantOk": false})).unwrap_err(), "Malformed welcome");
-        assert_eq!(w(json!({"t": "x", "protocol": 2, "grantOk": true})).unwrap_err(), "Malformed welcome");
-        assert_eq!(w(json!({"t": "welcome", "protocol": 2, "grantOk": true, "resume": "A".repeat(22)})).unwrap()["resume"], "A".repeat(22));
-        assert!(w(json!({"t": "welcome", "protocol": 2, "grantOk": true, "resume": "bad"})).unwrap()["resume"].is_null());
+        assert_eq!(w(json!({"t": "welcome", "protocol": 2, "grantOk": true})).unwrap()["end"]["code"], "refused");
+        assert_eq!(w(json!({"t": "welcome", "protocol": 3, "grantOk": false})).unwrap_err(), "Malformed welcome");
+        assert_eq!(w(json!({"t": "x", "protocol": 3, "grantOk": true})).unwrap_err(), "Malformed welcome");
+        assert_eq!(w(json!({"t": "welcome", "protocol": 3, "grantOk": true, "resume": "A".repeat(22)})).unwrap()["resume"], "A".repeat(22));
+        assert!(w(json!({"t": "welcome", "protocol": 3, "grantOk": true, "resume": "bad"})).unwrap()["resume"].is_null());
     }
 }

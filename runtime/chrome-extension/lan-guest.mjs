@@ -15,7 +15,7 @@ import { run } from './core.mjs'; // RC-05: whether a log entry continues this c
 const quietly = (op, args) => { try { return run(op, args); } catch { return null; } }; // a message the wasm boundary cannot carry is ignored, as a malformed one is
 
 const randomHex = bytes => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, '0')).join('');
-const TIMEOUT = 15000, HOLD = 5000;
+const TIMEOUT = 15000, HOLD = 5000, VIEW_NOTE = 'You can view this project. The owner can let you edit.';
 /** Bounded automatic rejoin after a lost connection (about 30 s in all); then the participant rejoins or leaves explicitly. */
 export const RETRIES = Object.freeze([1000, 2000, 4000, 8000, 15000]);
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -48,7 +48,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   // runs once a new connection holds the project and before it is used (epoch check, handover catch-up); throwing refuses it.
   let target = parseJoinLink(link), current = link, code = passcode; // the passcode stays in this closure for the bounded rejoin; never logged or stored
   const name = validUsername(username), cid = randomHex(16), waiting = new Map(), cursors = new Map(), files = new Map(), byKey = new Map(), counters = new Map();
-  let conn = null, state = 'joining', token = null, timer = null, syncs = 0, conflicts = [];
+  let conn = null, state = 'joining', token = null, timer = null, syncs = 0, conflicts = [], viewOnly = false; // viewOnly mirrors a 'view' grant so a viewer's edit never leaves this computer; the owner refuses it as well
   const review = new ReviewReplica({ cid, onChange: () => onReview(review.view()), onRefused: onReviewRefused }); // SU-09: chat, comments, tracked changes (review.mjs)
   const reviewSend = c => m => c.session.send(m);
   const settle = (key, ok, value) => { const w = waiting.get(key); if (w) { waiting.delete(key); ok ? w.resolve(value) : w.reject(value instanceof Error ? value : Error(String(value))); } };
@@ -194,7 +194,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     Object.assign(c, connectStore({
       roomId: t.roomId, passcode: pass, username, resume, identity, keepOnLoss, prior, park: keepOnLoss ? views => park(t.roomId, views) : null, onProgress: arm,
       send: bytes => socket.send(bytes), close: () => socket.close(), onMessage: onMessage(c),
-      onGrant: g => { c.gate.observeGrant(g); if (c === conn) onGrant(g); }, onProject: p => c.project.resolve(p), onTransferError: e => c.project.reject(e),
+      onGrant: g => { c.gate.observeGrant(g); if (c === conn) { viewOnly = g === 'view'; onGrant(g); } }, onProject: p => c.project.resolve(p), onTransferError: e => c.project.reject(e),
       onEnd: (reason, final) => { c.project.reject(Error(reason)); lost(c, reason, final); },
     }));
     socket.onmessage = event => c.session.receive(new Uint8Array(event.data));
@@ -217,7 +217,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     } catch (error) { c.dead = true; c.blobs.abort(); c.chunks.abort(); c.session.leave(); c.store.wipe(); socket.close(); throw error; }
     finally { settled = true; clearTimeout(clock); }
   }
-  const adopt = c => { if (conn && conn !== c) conn.store.wipe(); conn = c; token = c.welcome.resume; c.gate.installStorageGuard(); if (c.presence) onPresence(c.presence.filter(n => typeof n === 'string' && n !== name)); };
+  const adopt = c => { if (conn && conn !== c) conn.store.wipe(); conn = c; viewOnly = c.welcome.grant === 'view'; token = c.welcome.resume; c.gate.installStorageGuard(); if (c.presence) onPresence(c.presence.filter(n => typeof n === 'string' && n !== name)); };
   function end(reason) {
     if (state === 'ended') return; state = 'ended'; clearTimeout(timer);
     conn.gate.end(); conn.blobs.abort(); conn.store.wipe(); failAll(reason);
@@ -303,6 +303,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       /** Asks the owner for one file-tree change ({kind, ...}; put carries `bytes`); resolves once it is applied here (onFs's result). */
       async fs(op) {
         if (state !== 'live') throw Error('Not connected');
+        if (viewOnly) throw Error(VIEW_NOTE);
         const { bytes, source: _, file: __, ...rest } = op ?? {}, ref = randomHex(8), key = `fs:${ref}`, { session } = conn;
         if (rest.kind === 'put') ({ xfer: rest.xfer } = await streamFiles(m => session.send({ t: 'fs', k: 'blob', m }), { files: [{ path: rest.path, bytes }] }));
         const answer = wait(key); answer.catch(() => {});
@@ -312,6 +313,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       leaveDoc: path => files.delete(path),
       /** Resolves with the version the editor must report as applied, or null when reconciliation dropped the edit. */
       edit(path, update) {
+        if (viewOnly) return Promise.reject(Error(VIEW_NOTE));
         const f = files.get(path);
         if (!f || state === 'ended') return Promise.reject(Error(state !== 'ended' && !conn.docs.has(path) ? 'The file was deleted' : 'Not connected'));
         let base = update.v + f.off, ops = update.op;

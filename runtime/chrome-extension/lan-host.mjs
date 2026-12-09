@@ -72,7 +72,7 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
 }
 const b64 = encode, unb64 = decode;   // RC-03: one base64 implementation (native when the browser has it) for sealed frames and transfers
 // RC-06: the action a message type needs ('edit' | 'view' | null = refused) is latex-core's policy.hostAction; chat and comments are for everyone, tracked changes and decisions need 'edit'.
-const actionOf = m => run('policy.hostAction', { t: m.t, item: { k: m.item?.k } });
+const actionOf = m => run('policy.hostAction', { t: m.t, k: typeof m.k === 'string' ? m.k : null, item: { k: m.item?.k } });
 /** SU-09: how long a participant that lost its connection (and may resume) stays listed as present, so a reconnect does not flicker. */
 export const PRESENCE_GRACE = 15_000;
 /**
@@ -193,7 +193,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     if (m.t === 'work' || m.t === 'compile') return compile ? group.onMessage(peer, name, m) : deny(peer, m); // internet rooms (compile: false) compile on each peer's own computer; no job is ever relayed
     if (m.t === 'member') return onMember(peer, m, name);
     const action = actionOf(m);
-    if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
+    if (!action || !room.authorize(peer, action) || permission({ peer, name, action, message: m }) === false) return deny(peer, m); // authorize again: a review item's own action (track, decide) can be stricter than its message type's
     if (m.t === 'cursor') {
       rule('collab.host_cursor', { path: m.path, row: m.row, column: m.column });
       const cursor = { name, path: m.path, row: m.row, column: m.column };

@@ -10,11 +10,18 @@ pub const TTL: i64 = 120_000;
 pub const SKEW: i64 = 60_000;
 pub const SEEN: usize = 256;
 
-/// The action each participant message type needs from the owner. Unknown types are not here: they end the connection.
-pub fn room_action(kind: &str) -> Option<&'static str> {
+/// The rights a participant can hold, least first: `view` sees the project live; `online` also edits; `copy` also keeps copies. Anything else
+/// (an unknown or forged value) holds none of them: `allows` refuses it every action but viewing.
+pub const ROLES: [&str; 3] = ["view", "online", "copy"];
+
+/// Reading a document or catching up on its log changes nothing: the other `update` kinds (op, fill, and any unknown one) write.
+fn reads(k: Option<&str>) -> bool { matches!(k, Some("join" | "sync")) }
+/// The action each participant message type needs from the owner (`k`: the message's own kind, which splits `update`). Unknown types are not here: they end the connection.
+pub fn room_action(kind: &str, k: Option<&str>) -> Option<&'static str> {
     Some(match kind {
-        "update" | "cursor" | "fs" => "edit",
-        "snapshot" | "file" | "want" | "leave" | "review" | "dm" | "member" | "compile" => "view",
+        "update" if reads(k) => "view",
+        "update" | "fs" => "edit",
+        "cursor" | "snapshot" | "file" | "want" | "leave" | "review" | "dm" | "member" | "compile" => "view",
         "copy" | "export" | "download" | "work" => "copy",
         _ => return None,
     })
@@ -23,10 +30,12 @@ pub fn room_action(kind: &str) -> Option<&'static str> {
 pub fn host_action(message: &Value) -> Option<&'static str> {
     let kind = message["t"].as_str()?;
     if kind == "review" && matches!(message["item"]["k"].as_str(), Some("track" | "decide")) { return Some("edit"); }
-    match kind { "update" | "cursor" | "fs" => Some("edit"), "snapshot" | "want" | "review" | "dm" => Some("view"), _ => None }
+    match kind { "update" if reads(message["k"].as_str()) => Some("view"), "update" | "fs" => Some("edit"), "cursor" | "snapshot" | "want" | "review" | "dm" => Some("view"), _ => None }
 }
-/// May a participant with `grant` do `action` now? Viewing and editing need only a live session; copying needs the owner's copy grant.
-pub fn allows(live: bool, grant: Option<&str>, action: &str) -> bool { live && (action == "view" || action == "edit" || (action == "copy" && grant == Some("copy"))) }
+/// May a participant with `grant` do `action` now? Viewing needs only a live session; editing needs the owner's edit or copy grant, copying the copy grant.
+pub fn allows(live: bool, grant: Option<&str>, action: &str) -> bool {
+    live && match action { "view" => true, "edit" => matches!(grant, Some("online" | "copy")), "copy" => grant == Some("copy"), _ => false }
+}
 
 fn base64url(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
 fn reference(v: &Value) -> Option<&str> { v.as_str().filter(|s| (16..=32).contains(&s.len()) && base64url(s)) }

@@ -93,7 +93,7 @@ export class Membership {
   #owner(identity) { allow({ action: 'owner', me: identity.key, owner: this.owner, frozen: this.frozen }); }
 
   // ---- documents the owner (or the backup / the new owner) signs; each returns the document to apply and send -------------------
-  /** Add a member or change a role ('online' | 'copy'). */
+  /** Add a member or change a role ('view' | 'online' | 'copy'; latex-core's policy.roles). */
   async setMember(identity, key, name, role) {
     allow({ action: 'set_member', me: identity.key, owner: this.owner, frozen: this.frozen, key, role });
     const members = this.head.members.filter(m => m[0] !== key).concat([[key, validUsername(name) ?? '', role]]);

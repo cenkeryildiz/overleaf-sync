@@ -21,11 +21,11 @@ fn strings(v: &Value) -> Vec<Value> { v.as_array().map(|a| a.iter().filter(|x| x
 
 pub fn call(group: &str, op: &str, a: &Value) -> crate::Output {
     match (group, op) {
-        // Who takes over when the coordinator is gone, in order: the owner, then copy members, then the rest; ties by first appearance.
+        // Who takes over when the coordinator is gone, in order: the owner, then copy members, then edit members; ties by first appearance. Viewers and non-members never do.
         ("p2p", "succession") => {
             let (me, owner) = (&a["me"], &a["owner"]);
             let rank = |e: &Value| if e["id"] == *owner { 0 } else if e["role"] == "copy" { 1 } else { 2 };
-            let mut list: Vec<&Value> = a["entries"].as_array().map(|l| l.iter().filter(|e| e["id"].as_str().is_some_and(|s| !s.is_empty()) && e["id"] != *me).collect()).unwrap_or_default();
+            let mut list: Vec<&Value> = a["entries"].as_array().map(|l| l.iter().filter(|e| e["id"].as_str().is_some_and(|s| !s.is_empty()) && e["id"] != *me && matches!(e["role"].as_str(), Some("online" | "copy"))).collect()).unwrap_or_default();
             list.sort_by(|x, y| rank(x).cmp(&rank(y)).then(x["order"].as_f64().unwrap_or(f64::MAX).total_cmp(&y["order"].as_f64().unwrap_or(f64::MAX))));
             ok(json!(list.into_iter().map(|e| e["id"].clone()).collect::<Vec<_>>()))
         }

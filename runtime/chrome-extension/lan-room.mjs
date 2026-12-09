@@ -9,7 +9,7 @@ const subtle = globalThis.crypto.subtle, encoder = new TextEncoder(), decoder = 
 const C = run('collab.constants');
 export const EXTENSION_ID = C.extensionId;
 export const MAX_MESSAGE = C.maxMessage; // the helper's frame limit
-export const GRANTS = Object.freeze(['online', 'copy']);
+export const GRANTS = Object.freeze(run('policy.roles')); // view < online (edit) < copy (edit + keep a copy); latex-core decides what each may do
 const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1', PROTOCOL = C.protocol; // 2: every edit carries who wrote it (authorship.mjs)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 unambiguous symbols: 16 of them carry 80 bits
 // Participant message type -> the action the owner must allow, and who may do an action: latex-core policy.roomAction / policy.allows. Unknown types end the connection.
@@ -198,7 +198,7 @@ export class OwnerRoom {
       this.onJoin(peer, name);
       return;
     }
-    const action = run('policy.roomAction', { type: message.t });
+    const action = run('policy.roomAction', { type: message.t, k: typeof message.k === 'string' ? message.k : null });
     if (!action) throw Error('Unknown request');
     if (message.t === 'leave') { this.#resume.delete(entry.name); this.#remove(peer, true); return; }
     if (!this.authorize(peer, action)) { await this.#send(peer, entry, { t: 'denied', request: message.t, ref: message.ref ?? null }); return; }

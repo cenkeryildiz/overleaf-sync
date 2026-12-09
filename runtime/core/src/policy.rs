@@ -22,7 +22,8 @@ pub fn call(name: &str, args: &Value, _bytes: &[u8]) -> crate::Output {
                 internet: args["internet"] == true, tex_ready: args["texReady"].as_bool() };
             match agent::access(&access) { agent::Verdict::Allowed => json!({"reason": ""}), agent::Verdict::Blocked(reason) => json!({"reason": reason}), agent::Verdict::NeedTex => json!({"reason": "", "needTex": true}) }
         }
-        "roomAction" => json!(string(args, "type").ok().and_then(grants::room_action)),
+        "roomAction" => json!(string(args, "type").ok().and_then(|t| grants::room_action(t, args["k"].as_str()))),
+        "roles" => json!(grants::ROLES),
         "hostAction" => json!(grants::host_action(args)),
         "allows" => json!(grants::allows(args["live"] == true, args["grant"].as_str(), args["action"].as_str().unwrap_or(""))),
         "grantKinds" => json!(grants::KINDS),
@@ -143,6 +144,8 @@ mod tests {
     #[test]
     fn roles_and_actions_follow_the_owners_grant_only() {
         assert_eq!(ok("roomAction", json!({"type": "update"})), "edit");
+        assert_eq!(ok("roomAction", json!({"type": "update", "k": "op"})), "edit");
+        assert_eq!(ok("roomAction", json!({"type": "update", "k": "join"})), "view");
         assert_eq!(ok("roomAction", json!({"type": "export"})), "copy");
         assert_eq!(ok("roomAction", json!({"type": "work"})), "copy");
         for kind in ["admin", "grant", "owner", "ticket", "__proto__", ""] { assert!(ok("roomAction", json!({"type": kind})).is_null(), "{kind}"); }
@@ -152,6 +155,10 @@ mod tests {
         assert!(ok("hostAction", json!({"t": "role", "role": "owner"})).is_null());   // a claimed role is not an action
         let allows = |live: bool, grant: Value, action: &str| ok("allows", json!({"live": live, "grant": grant, "action": action}));
         assert_eq!(allows(true, json!("online"), "edit"), true);
+        assert_eq!(allows(true, json!("view"), "edit"), false);
+        assert_eq!(allows(true, json!("view"), "view"), true);
+        assert_eq!(allows(true, json!("forged"), "edit"), false);
+        assert_eq!(allows(true, json!(null), "edit"), false);
         assert_eq!(allows(true, json!("online"), "copy"), false);
         assert_eq!(allows(true, json!("copy"), "copy"), true);
         assert_eq!(allows(false, json!("copy"), "view"), false);
