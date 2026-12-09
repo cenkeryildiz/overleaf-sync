@@ -54,7 +54,7 @@ const editorPath = join(destination, 'js', assetName);
 writeFileSync(editorPath, patchLanRecovery(patchEditorUnicode(refreshSynctex(readFileSync(editorPath, 'utf8'), readFileSync(resolve(repository, 'runtime/synctex-selection/refine.js'), 'utf8')))));
 { const path = join(destination, 'js/pdf-js-viewer-108321e8423f4015bf44.js'); writeFileSync(path, releasePdfViewer(refreshPdfViewer(readFileSync(path, 'utf8')))); }
 for (const name of Object.keys(pathnameAssets)) { const path = join(destination, 'js', name); writeFileSync(path, patchPathnameUnicode(name, readFileSync(path, 'utf8'))); }
-for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) cpSync(join(repository, name), join(destination, name));
+for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUST-CRATE-LICENSES.txt']) cpSync(join(repository, name), join(destination, name));
 { // the image's service worker with this branch's template (TEX-PKG mirror exception), keeping the image's asset manifest
   const sw = join(destination, 'recovery/recovery-sw.js'), assets = readFileSync(sw, 'utf8').match(/const manifest = (.+);/)?.[1]; assert(assets, 'service worker manifest not found');
   writeFileSync(sw, readFileSync(resolve(repository, 'runtime/browser-recovery/recovery-sw.template.js'), 'utf8').replace('__RECOVERY_MANIFEST__', assets)); }
@@ -63,15 +63,35 @@ for (const name of ['native-workspace.html', 'project-workspace.html']) {
   writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', '<head><script src="/extension/bootstrap.js"></script>'));
 }
 const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim();
-writeFileSync(join(destination, 'SOURCE.txt'), `LaTeX Local corresponding-source references\n\nApplication source and modifications: https://github.com/cenkeryildiz/overleaf-sync/tree/${sourceCommit}\nPackaging and SDK/editor patches: runtime/chrome-extension/package.mjs, runtime/chrome-extension/compress-compiler.mjs, runtime/browser-recovery/apply.mjs, runtime/participant-compile/sdk-patch.mjs at that revision.\nAsset extraction image: ${image}\nBase CE+ image and compiler build recipes: runtime/participant-compile/hosting/Dockerfile and fetch-busytex.mjs at that revision.\nCE+ upstream: https://github.com/yu-i-i/overleaf-cep\nOverleaf core revision from asset image metadata: https://github.com/overleaf/overleaf/tree/738bebb743e6ea8f579a1860e1de1fbfc292f505\nBusyTeX SDK 1.4.1: https://github.com/TeXlyre/texlyre-busytex/tree/f3c8780e85939ced63133501d66b6386d89f69e4\nPinned compiler asset checksums and rebuild inputs are in fetch-busytex.mjs. TeX Live package manifests/profiles are in recovery/busytex/.\n\nThird-party terms remain applicable; see THIRD_PARTY_NOTICES.md, recovery/LICENSE, recovery/BUSYTEX-LICENSE.txt, recovery/PDFJS-LICENSE.txt, recovery/CODEMIRROR-LICENSES.txt, extension/ZIPJS-LICENSE.txt and the individual bundled .LICENSE.txt files. The root proprietary notice does not restrict these components.\n`);
-for (const required of ['LICENSE', 'BUSYTEX-LICENSE.txt', 'PDFJS-LICENSE.txt', 'CODEMIRROR-LICENSES.txt']) assert(existsSync(join(destination, 'recovery', required)), 'Required dependency license missing: ' + required);
-let bytes = 0, files = 0;
+writeFileSync(join(destination, 'SOURCE.txt'), `LaTeX Local corresponding-source references
+
+Application source and modifications: https://github.com/cenkeryildiz/overleaf-sync/tree/${sourceCommit}
+Rust: latex-core (runtime/core, built to extension/core.wasm and recovery/core.wasm by scripts/build-core.mjs) and the sharing-helper programs (crates under runtime/chrome-extension/), with their committed Cargo.lock files, at that revision. Crate licences: RUST-CRATE-LICENSES.txt and THIRD_PARTY_NOTICES.md.
+Packaging and SDK/editor patches: runtime/chrome-extension/package.mjs, runtime/chrome-extension/compress-compiler.mjs, runtime/browser-recovery/apply.mjs, runtime/participant-compile/sdk-patch.mjs at that revision.
+Asset extraction image: ${image}
+Base CE+ image and compiler build recipes: runtime/participant-compile/hosting/Dockerfile and fetch-busytex.mjs at that revision.
+CE+ upstream: https://github.com/yu-i-i/overleaf-cep
+Overleaf core revision from asset image metadata: https://github.com/overleaf/overleaf/tree/738bebb743e6ea8f579a1860e1de1fbfc292f505
+BusyTeX SDK 1.4.1: https://github.com/TeXlyre/texlyre-busytex/tree/f3c8780e85939ced63133501d66b6386d89f69e4
+Pinned compiler asset checksums and rebuild inputs are in fetch-busytex.mjs. TeX Live package manifests/profiles are in recovery/busytex/.
+
+Vendored third-party files (exact bytes are in the source commit above):
+- PDF.js 5.1.91 (Apache-2.0), CodeMirror 6 (MIT) and the CE+ editor bundles: from the CE+ image above; licences in recovery/.
+- jsdiff 5.2.2 (BSD-3-Clause): runtime/browser-recovery/diff.min.js. client-zip 2.5.1 (MIT): runtime/browser-recovery/client-zip.mjs. LaTeX Workshop 10.20.0 SyncTeX parser (MIT, adapted): runtime/browser-recovery/synctex-parser.mjs.
+- zip.js reader subset (BSD-3-Clause): runtime/chrome-extension/zipjs/. xzwasm 0.1.2 (MIT; xz-embedded public domain; walloc MIT): runtime/packages/xzwasm.min.js. TeX Live public key: runtime/packages/texlive.asc.
+External services used at run time (not shipped): public MQTT brokers broker.emqx.io, broker.hivemq.com, test.mosquitto.org; STUN stun.l.google.com; CTAN mirrors; see THIRD_PARTY_NOTICES.md.
+
+Third-party terms remain applicable; see THIRD_PARTY_NOTICES.md, RUST-CRATE-LICENSES.txt, recovery/LICENSE, recovery/BUSYTEX-LICENSE.txt, recovery/PDFJS-LICENSE.txt, recovery/CODEMIRROR-LICENSES.txt, recovery/DIFF-LICENSE.txt, recovery/CLIENT-ZIP-LICENSE.txt, extension/ZIPJS-LICENSE.txt, extension/packages/XZWASM-LICENSE.txt and the individual bundled .LICENSE.txt files. The root proprietary notice does not restrict these components.
+`);
+for (const required of ['recovery/LICENSE', 'recovery/BUSYTEX-LICENSE.txt', 'recovery/PDFJS-LICENSE.txt', 'recovery/CODEMIRROR-LICENSES.txt', 'recovery/DIFF-LICENSE.txt', 'recovery/CLIENT-ZIP-LICENSE.txt', 'extension/ZIPJS-LICENSE.txt', 'extension/packages/XZWASM-LICENSE.txt', 'RUST-CRATE-LICENSES.txt', 'THIRD_PARTY_NOTICES.md']) assert(existsSync(join(destination, required)), 'Required dependency license missing: ' + required);
+let bytes = 0, files = 0; const removed = [];
+const test = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|tests?|fixtures|stress)\//i;   // never part of the runtime
 function inspect(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     assert(!entry.isSymbolicLink(), 'Packaged assets must not link outside the extension');
     if (entry.isDirectory()) inspect(path);
-    else if (/\.map$/.test(entry.name)) unlinkSync(path);
+    else if (/\.map$/.test(entry.name) || test.test(path.slice(destination.length + 1))) { unlinkSync(path); removed.push(path.slice(destination.length + 1)); }
     else {
       assert(!/^\.env|\.(?:pem|key|bak|old|tgz|zip)$|^kc\.lic$|credential/i.test(entry.name), 'Unexpected private, backup or archive file');
       bytes += lstatSync(path).size; files++;
@@ -90,5 +110,9 @@ cpSync(join(repository, 'scripts/install-lan-helper.sh'), join(helperDir, 'insta
 // Double-clickable from Finder: runs the installer beside it in Terminal, so nobody types a path.
 writeFileSync(join(destination, 'Install Sharing Helper.command'), '#!/bin/sh\nsh "$(dirname "$0")/sharing-helper/install.sh"\nprintf "\\nPress Return to close."; read _\n', { mode: 0o755 });
 inspect(destination);
+assert(!removed.some(path => path.startsWith('extension/')), 'A test or map file was copied from the application sources: ' + removed.filter(path => path.startsWith('extension/')).join(', '));
 writeFileSync(join(destination, 'INSTALL.txt'), 'LaTeX Local — private Chrome extension\n\nSharing on this network (every computer that shares or joins, once): double-click \"Install Sharing Helper\" in this folder (if macOS refuses, right-click it and choose Open), then quit and reopen Chrome. The same step adds the optional helper for running Python/R cells: choose your environment and kernel under Settings (gear, bottom left) > This computer.\n\nAI agents: the same step adds LaTeX Local to Claude Code, Codex and VS Code when it finds them. To add it by hand, use the program "~/Library/Application Support/LaTeX Local/latex-local-agent" with the argument mcp:\n  claude mcp add --scope user latex-local -- "$HOME/Library/Application Support/LaTeX Local/latex-local-agent" mcp\n  codex mcp add latex_local -- "$HOME/Library/Application Support/LaTeX Local/latex-local-agent" mcp\n  VS Code: command "MCP: Add Server", type stdio. Text an agent reads goes to the provider of that agent. File and terminal tools of the agent itself are outside the control of LaTeX Local. Remove everything with: sh sharing-helper/install.sh --uninstall\n\n1. Open chrome://extensions in Chrome, turn on Developer mode, and choose Load unpacked for this folder.\n2. Click LaTeX Local to open your projects.\n3. Create a project or import source files/a ZIP. Write LaTeX and the local compiler updates the PDF automatically. Use Recompile or Stop in the native toolbar; Open PDF also displays supplied PDFs.\n\nNo account, server, native helper or separate TeX installation is needed. The bundled compiler works offline; packages not included in it are reported as unsupported. Compilation errors retain your source and previous PDF.\n\nAfter updating, save your work, reload LaTeX Local on chrome://extensions, then reopen it.\n\nKeep this folder in place. Local projects belong to this Chrome profile and extension ID. Export ZIPs before removing the extension or clearing its data. The bundled offline spellcheck dictionaries are US and UK English.\n');
-console.log(JSON.stringify({ destination, files, bytes, image }));
+// Nothing outside the runtime: only these entries may sit at the top of the package.
+const allowed = new Set(['manifest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUST-CRATE-LICENSES.txt', 'SOURCE.txt', 'INSTALL.txt', 'Install Sharing Helper.command', 'favicon.svg', 'favicon-compiled.svg', 'favicon-compiling.svg', 'favicon-error.svg', 'js', 'stylesheets', 'fonts', 'images', 'recovery', 'extension', 'sharing-helper']);
+const stray = readdirSync(destination).filter(name => !allowed.has(name)); assert(!stray.length, 'Unexpected entries in the package: ' + stray.join(', '));
+console.log(JSON.stringify({ destination, files, bytes, image, removed: removed.length }));
