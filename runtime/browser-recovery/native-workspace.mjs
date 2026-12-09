@@ -293,7 +293,7 @@ try {
           const doc = editors.get(file.doc)?.container.doc;
           return { ...(doc ? { text: doc.getSnapshot(), version: doc.getVersion() } : { text: file.content, version: file.revision }), spans: history?.spans(file.doc) ?? null };
         },
-        persist, apply: (op, by, src) => fsApply({ ...op, source: sourceOf(src, by === lan?.name ? undefined : by) }),
+        id: project.id, persist, apply: (op, by, src) => fsApply({ ...op, source: sourceOf(src, by === lan?.name ? undefined : by) }),
       };
       const internet = await import('/extension/p2p-ui.mjs'), choice = await internet.shareChoice();
       if (!choice) return;
@@ -889,7 +889,7 @@ try {
       await joined.shared.saveCopy(async ({ main, resources }) => {
         const saved = globalThis.overleafLocalProjects, id = await saved.local(joined.project.native, 'Copy of shared project', resources, main);
         if (kept) await import('/extension/history.mjs').then(async m => m.restore(id, (await saved.read(id)).files, kept)).catch(() => {}); // the copy exists either way
-        await import('/extension/copy-merge.mjs').then(m => m.remember(saved, id, joined.shared.link, resources)).catch(() => {}); // SU-11: the room version it was taken from
+        await import('/extension/copy-merge.mjs').then(m => m.remember(saved, id, joined.shared.link, resources, joined.shared.projectId)).catch(() => {}); // SU-11: the room version it was taken from
         return id;
       });
       savedCopyAt = new Date(); status('A standalone copy was saved in Saved projects.');

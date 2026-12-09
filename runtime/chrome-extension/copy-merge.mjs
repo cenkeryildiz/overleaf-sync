@@ -8,7 +8,8 @@
 //   a part changed on both sides keeps both versions. "Keep separate" changes nothing in the copy and is not asked again for the same changes.
 // The decisions (what changed, the three-way text merge, which files keep both versions) are latex-core `ot.copy_changes` / `ot.copy_merge`
 // (runtime/core/src/ot/copy.rs); this file reads and writes the project record, the card and the call into the workspace.
-// A LAN room has a new id each time its host starts sharing, so a copy is matched only to the session it was taken from; an internet room keeps its id.
+// A LAN room has a new id each time its host starts sharing, so its owner announces the project's own stable id inside the sealed welcome and a copy
+// is matched to that (`project`); a copy saved before that, or from an internet room (whose id is stable already), is matched by room id.
 import { run } from './core.mjs';
 import { sha256 } from './lan-transfer.mjs';
 import { parseJoinLink } from './lan-room.mjs';
@@ -34,17 +35,17 @@ function kept(side) {
   return Object.fromEntries(Object.entries(side).map(([path, file]) => [path, 'text' in file && (budget -= file.text.length) >= 0 ? file : { sha256: file.sha256 }]));
 }
 
-/** Called right after a copy was saved: `resources` are what was saved ({path, content | data}), `link` the room's. Never throws (the copy exists either way). */
-export async function remember(store, project, link, resources) {
-  try { await store.setMeta(project, KEY, { v: 1, room: parseJoinLink(link).roomId, at: Date.now(), base: kept((await describe(resources)).side), declined: null }); }
+/** Called right after a copy was saved: `resources` are what was saved ({path, content | data}), `link` the room's, `stable` the LAN owner's project id (null: none announced). Never throws (the copy exists either way). */
+export async function remember(store, project, link, resources, stable = null) {
+  try { await store.setMeta(project, KEY, { v: 1, room: parseJoinLink(link).roomId, ...(stable ? { project: stable } : {}), at: Date.now(), base: kept((await describe(resources)).side), declined: null }); }
   catch (error) { console.warn('[copy] the room version of this copy was not recorded:', error.message); }
 }
 
 /** The copies of this room with changes not yet brought back or declined: [{ project, name, record, mine, changes, key }]. */
-async function pending(store, roomId) {
+async function pending(store, roomId, stable) {
   const found = [];
   for (const entry of await store.list()) {
-    const record = entry[KEY]; if (record?.v !== 1 || record.room !== roomId) continue;
+    const record = entry[KEY]; if (record?.v !== 1 || !(record.room === roomId || (stable && record.project === stable))) continue;
     const mine = await describe((await store.read(entry.id)).files), { changes, key } = run('ot.copy_changes', { base: record.base, mine: mine.side });
     if (changes.length && key !== record.declined) found.push({ project: entry.id, name: entry.name || 'Copy', record, mine, changes, key });
   }
@@ -54,7 +55,7 @@ async function pending(store, roomId) {
 /** The joined workspace calls this once: it shows the card when a copy of this room holds changes. `context` is the workspace's (history-ui.mjs). */
 export async function offer(context, joined, store = globalThis.overleafLocalProjects) {
   if (!store) return;
-  const found = await pending(store, parseJoinLink(joined.shared.link).roomId);
+  const found = await pending(store, parseJoinLink(joined.shared.link).roomId, joined.shared.projectId ?? null);
   if (!found.length) return;
   for (let wait = 0; wait < 80 && !document.querySelector('.ide-redesign-toolbar'); wait++) await new Promise(resolve => setTimeout(resolve, 250)); // the editor first
   openPanel('offline', 'Your offline changes').body.replaceChildren(...found.map(item => section(context, store, item)));

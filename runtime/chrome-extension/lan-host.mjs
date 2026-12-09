@@ -88,10 +88,11 @@ export const PRESENCE_GRACE = 15_000;
  * Stage 4 options (p2p-room.mjs): `client` {cid, name} replaces the fixed owner identity, so a successor coordinator's own ids never
  * collide with the previous coordinator's; `seed` {path: {text, version, log}} continues each document's numbering and log;
  * `checkJoin` admits members by signed identity (lan-room.mjs); `onMember(peer, m, name)` receives membership documents;
+ * `announce` {project, owner}: the project's stable id and the owner's name, sent inside each sealed welcome (LAN only: copies are matched to the id, copy-merge.mjs);
  * `fillable(peer, name)` opens the handover catch-up window (lan-sync.mjs #fill): 'all', 'own' (only the sender's entries) or false.
  */
 export async function startHost({ helper, source, permission = () => true, onRemote = () => {}, onCursor = () => {}, onPeers = () => {}, onLost = () => {}, onPool = () => {}, onEntry = () => {}, network = false, compile = true, secrets,
-  client = { cid: '0'.repeat(32), name: 'Owner' }, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false, onReview = () => {}, onDm = () => {}, review: reviewSeed = [], expect = [], presenceGrace = PRESENCE_GRACE }) {
+  client = { cid: '0'.repeat(32), name: 'Owner' }, announce = {}, seed = {}, checkJoin = null, onMember = () => {}, fillable = () => false, onReview = () => {}, onDm = () => {}, review: reviewSeed = [], expect = [], presenceGrace = PRESENCE_GRACE }) {
   const OWNER_CID = client.cid, NAME = client.name;
   const syncs = new Map(), waiting = new Map(), counters = new Map(), uploads = new Map(), aliases = new Map(), removed = new Set(), asked = new Map(); // asked: snapshot requests per connection
   let room, grants, group, stopped = false, fsTail = Promise.resolve(), fsSeq = 0, moving = null;
@@ -233,7 +234,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     drop: peer => helper.call('drop', { peer }).catch(() => {}),
     onJoin: (peer, name) => { clearTimeout(grace.get(name)); grace.delete(name); grants.onJoin(room, peer); if (compile) group.announce(peer); presence(); },
     onLeave: (peer, name) => { dropOffer(room, peer); asked.delete(peer); group.leave(peer, 'gone'); if (!stopped && room.away.some(a => a.name === name)) hold(name); presence(); },
-    onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin,
+    onMessage: (peer, m, name) => { try { return onMessage(peer, m, name); } catch { room.revoke(peer); } }, checkJoin, ...announce,
   }, secrets);
   for (const path of Object.keys(seed)) { sync(path); counters.set(path, Math.max(0, ...(seed[path].log ?? []).filter(e => e.id.startsWith(OWNER_CID + '.')).map(e => Number(e.id.split('.')[1])))); }
   grants = await GrantAuthority.create(room.roomId);

@@ -293,7 +293,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   return {
       cid, name, get state() { return state; }, get link() { return current; }, get store() { return conn.store; }, get session() { return conn.session; },
       get docs() { return conn.docs; }, get folders() { return conn.tree.folders; }, get gate() { return conn.gate; }, get main() { return conn.store.main; }, get grant() { return conn.session.grant; },
-      participants: conn.welcome.participants,
+      participants: conn.welcome.participants, get projectId() { return conn.welcome.project; }, // LAN only: the owner's stable project id (null from an internet room)
       /** Current text/version of one shared text file; later remote edits to it are delivered through onRemote. */
       async join(path) {
         const s = await request(path);
