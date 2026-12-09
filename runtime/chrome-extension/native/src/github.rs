@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
-pub const CLIENT_ID: &str = "";
+pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
 const SERVICE: &str = "com.cenker.latex_local.github";
 const MARKER: &str = ".latex-local/project.json";
 
@@ -195,9 +195,10 @@ impl Github {
             }
             if status != 404 { return Err(format!("GitHub refused to look up {name} ({status})")); }
             journal[project]["state"] = json!("creating"); self.write_journal(&journal)?; // the lookup just said 404: what appears under this name now is ours
-            let (made, _) = self.api("POST", "/user/repos", Some(&json!({"name": name, "private": true, "auto_init": true, "description": "LaTeX Local project"})))?;
+            let (made, answer) = self.api("POST", "/user/repos", Some(&json!({"name": name, "private": true, "auto_init": true, "description": "LaTeX Local project"})))?;
             match made { 201 => created = true, 422 => {}, // already exists: an earlier uncertain create, or a name taken meanwhile; the lookup decides
-                403 => return Err("GitHub did not allow creating a repository: the app needs repository administration access".into()),
+                // GitHub's own reason (its error text carries no credentials), bounded, so a settings problem names itself
+                403 => return Err(format!("GitHub did not allow creating a repository: {}. The app needs Administration (read and write) and an installation on all repositories", answer["message"].as_str().unwrap_or("no reason given").chars().filter(|c| !c.is_control()).take(200).collect::<String>())),
                 _ => return Err(format!("GitHub refused to create the repository ({made})")) }
         }
         Err("GitHub did not show the new repository yet; retry".into())
