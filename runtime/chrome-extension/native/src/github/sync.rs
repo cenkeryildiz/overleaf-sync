@@ -71,7 +71,7 @@ pub(super) fn parts(full: &str) -> Result<(&str, &str), String> { full.split_onc
 pub(super) struct File { size: usize, sha256: String, pub(super) bytes: Vec<u8> }
 /// One snapshot being uploaded by the browser in chunks; kept in memory (at most 96 MiB), dropped by commit, a new begin or an error.
 /// `expect`/`merge` (GH-06): a resolution, built on the head `expect` and closing the listed conflict commits (they become its other parents).
-pub struct Staged { project: String, pub(super) files: BTreeMap<String, File>, total: usize, expect: Option<String>, merge: Vec<String> }
+pub struct Staged { pub(super) project: String, pub(super) files: BTreeMap<String, File>, total: usize, expect: Option<String>, merge: Vec<String>, generation: u64 }
 /// One snapshot fetched from GitHub, verified, and handed to the browser in chunks.
 pub struct Pulled { files: BTreeMap<String, Vec<u8>> }
 
@@ -138,7 +138,8 @@ impl Github {
         let expect = match &value["expect"] { Value::Null => None, v => Some(v.as_str().filter(|c| is_sha(c)).ok_or("Invalid commit")?.to_string()) };
         let merge = commit_list(&value["merge"])?;
         if merge.len() > MAX_MERGE || (!merge.is_empty() && expect.is_none()) { return Err("Invalid conflict resolution".into()); }
-        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0, expect, merge };
+        let generation = remove::generation(&self.read_journal()[project]); // GH-08: a disconnect or deletion in between makes this save refuse
+        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0, expect, merge, generation };
         for entry in entries {
             let path = field(entry, "path")?; path_ok(path)?;
             let size = entry["size"].as_u64().and_then(|s| usize::try_from(s).ok()).ok_or("Invalid file size")?;
@@ -177,6 +178,7 @@ impl Github {
         let head = self.head(&full, &branch)?;
         let (_, remote) = self.tree(&full, &head)?;
         let mut journal = self.read_journal();
+        self.still_linked(project, &journal, staged.generation)?;
         // a resolution must be built on the head it was reviewed against, and close conflicts that are still open
         if staged.expect.as_ref().is_some_and(|e| *e != head) { return Err(self.fail("conflict", None, MOVED)); }
         let open = if staged.merge.is_empty() { Vec::new() } else { self.conflict_refs(&full)?.0 };
@@ -199,6 +201,7 @@ impl Github {
         let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": message, "tree": tree, "parents": parents})))?;
         let commit = c["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &c, "GitHub refused the commit"))?.to_string();
 
+        journal = self.read_journal(); self.still_linked(project, &journal, staged.generation)?; // the last look before the ref moves; a disconnect or deletion meanwhile must not be written over
         journal[project]["pending"] = json!({"commit": commit, "parent": head}); self.write_journal(&journal)?; // a lost answer below is recognised on retry
         let moved = self.api("PATCH", &format!("/repos/{full}/git/refs/heads/{branch}"), Some(&json!({"sha": commit, "force": false})))
             .map_err(|e| format!("{e}. The upload may or may not have finished; save again to check"))?;
