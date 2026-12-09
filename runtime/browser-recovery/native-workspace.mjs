@@ -344,7 +344,7 @@ try {
     if (history) {
       document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/extension/agent-ui.css' }));
       const ui = globalThis.overleafOfflineToolbar, place = document.querySelector('#local-share') ?? document.querySelector('#local-bar .olx-separator'), chips = document.querySelector('#local-bar .olx-menu-wrap');
-      const opener = ui.button({ id: 'local-history', label: 'History', ariaLabel: 'History of this project', iconName: 'history', onClick: () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history)).catch(error => status(error.message, true)) });
+      const opener = ui.button({ id: 'local-history', label: 'History', ariaLabel: 'History of this project', iconName: 'history', onClick: () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history, context)).catch(error => status(error.message, true)) });
       place.before(opener);
       const capsule = document.createElement('div'); capsule.className = 'olx-glass olx-capsule'; capsule.setAttribute('role', 'group'); capsule.setAttribute('aria-label', 'Project'); // one capsule around the bar's buttons
       document.querySelector('#local-open-pdf').before(capsule); capsule.append(...['#local-open-pdf', '#local-review', '#local-history', '#local-share', '#local-bar .olx-separator'].map(selector => document.querySelector(selector)).filter(Boolean), chips);
@@ -399,7 +399,7 @@ try {
             if (!file?.doc || typeof before !== 'string' || typeof after !== 'string') throw Error(`${op.path} is no longer a text file here. Nothing more was changed`);
             if (before === after) continue;
             const parts = diff(before, after), change = { at: parts[0].p, del: parts.find(c => c.d !== undefined)?.d ?? '', ins: parts.find(c => c.i !== undefined)?.i ?? '' };
-            if (active?.container.doc_id === file.doc) active.facade.cmChange([{ from: at, to: at + change.del.length, insert: change.ins }]);
+            if (active?.container.doc_id === file.doc) active.facade.cmChange([{ from: change.at, to: change.at + change.del.length, insert: change.ins }]);
             else if (editors.get(file.doc)?.container.doc) throw Error(`Close ${op.path} in the other editor, then try again`);
             else await context.saveClosed(op.path, before, after, doc => history.explicit(doc, [change], { kind: 'u' }), [change], 'u');
           }

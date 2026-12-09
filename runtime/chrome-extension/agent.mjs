@@ -29,6 +29,15 @@ function search(context, args, signal) {
   });
 }
 
+/** Lines from_line..to_line with their numbers, at most one page; the heading names where to continue (read_file and read_checkpoint_file). */
+export function numbered(text, args, label) {
+  const lines = text.split('\n'), from = args.from_line ?? 1, last = Math.min(args.to_line ?? lines.length, lines.length);
+  if (from > last) refuse(`The file has ${lines.length} lines`);
+  const out = []; let size = 0, at = from;
+  for (; at <= last && out.length < MAX_LINES && (!out.length || size + lines[at - 1].length <= PAGE); at++) { out.push(`${at}\t${lines[at - 1]}`); size += lines[at - 1].length; }
+  return `${label}, lines ${from}-${at - 1} of ${lines.length}${at <= last ? `; continue with from_line ${at}` : ''}\n${out.join('\n')}`;
+}
+
 const READ = {
   list_projects(context) { return context.info(); },
   list_files(context) { return { files: context.list() }; },
@@ -36,12 +45,7 @@ const READ = {
     if (typeof args.path === 'string') await context.refresh(args.path);
     const text = typeof args.path === 'string' ? context.text(args.path) : undefined;
     if (typeof text !== 'string') refuse('No such text file');
-    const lines = text.split('\n'), from = args.from_line ?? 1, last = Math.min(args.to_line ?? lines.length, lines.length);
-    if (from > last) refuse(`The file has ${lines.length} lines`);
-    const out = []; let size = 0, at = from;
-    for (; at <= last && out.length < MAX_LINES && (!out.length || size + lines[at - 1].length <= PAGE); at++) { out.push(`${at}\t${lines[at - 1]}`); size += lines[at - 1].length; }
-    const head = `${args.path} version ${await version(text)}, lines ${from}-${at - 1} of ${lines.length}`;
-    return `${head}${at <= last ? `; continue with from_line ${at}` : ''}\n${out.join('\n')}`;
+    return numbered(text, args, `${args.path} version ${await version(text)}`);
   },
   async search(context, args, signal) {
     await context.refresh(args.path);
@@ -109,12 +113,12 @@ export function createAgent(context, { blocked, tools = {}, onState = () => {}, 
 let mine = null;
 async function agentOf(context) {
   if (mine) return mine;
-  const { button } = globalThis.overleafOfflineToolbar, suggestions = await context.suggestions(), pdf = await import('./agent-pdf.mjs');
+  const { button } = globalThis.overleafOfflineToolbar, suggestions = await context.suggestions(), pdf = await import('./agent-pdf.mjs'), saved = await import('./agent-history.mjs');
   const chip = button({ className: 'olx-icon-only olx-agent-on', iconName: 'auto_awesome', ariaLabel: 'Agent access is on. Turn it off', onClick: () => agent.stop() });
   chip.hidden = true; context.chip(chip);
   const say = document.createElement('span'); say.setAttribute('role', 'status'); say.className = 'olx-hidden'; chip.after(say);
   const listeners = new Set();
-  const agent = createAgent(context, { blocked: context.blocked, tools: { ...suggestions.tools, ...pdf.tools }, onState: state => {
+  const agent = createAgent(context, { blocked: context.blocked, tools: { ...suggestions.tools, ...pdf.tools, ...saved.tools }, onState: state => {
     if (chip.hidden === state.on) say.textContent = state.on ? 'Agent access is on' : 'Agent access is off';
     chip.hidden = !state.on; chip.dataset.busy = String(!!state.busy);
     chip.title = !state.on ? '' : `Agent access is on${state.agent ? `. Last: ${state.agent}` : ''}. Click to turn off.`;

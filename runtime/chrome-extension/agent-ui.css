@@ -30,6 +30,7 @@
 .olx-close { width: 26px; height: 26px; border-radius: 999px; } .olx-close .olx-icon { font-size: 17px; }
 .olx-act:focus-visible, .olx-switch:focus-visible, .olx-segment button:focus-visible, .olx-more:focus-visible { outline: 2px solid var(--olx-focus); outline-offset: 1px; }
 .olx-older { margin: 12px 20px; }
+.olx-entry select { max-width: 100%; margin: 8px 0 0; padding: 3px 6px; border: 1px solid var(--ag-hair); border-radius: 6px; background: transparent; color: inherit; font: 12.5px/1.4 var(--olx-font); }
 .olx-segment { display: inline-flex; }
 .olx-segment button { height: 26px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: var(--olx-fg-2); font: 500 12.5px/26px var(--olx-font); cursor: pointer; }
 .olx-segment button[aria-pressed=true] { background: var(--ag-hover); color: inherit; }
