@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
+import * as core from '../runtime/browser-recovery/core.mjs';
+const coreHost = { overleafCore: core, overleafCoreReady: Promise.resolve() };   // what the page's loader provides
 import { patchEditor, patchLanUuid, patchEditorUnicode, patchLanRecovery, pathnameAssets, patchPathnameUnicode } from '../runtime/browser-recovery/apply.mjs';
 const source = readFileSync(new URL('../runtime/browser-recovery/recovery-core.js', import.meta.url), 'utf8');
 const account = 'a'.repeat(24), project = 'b'.repeat(24), docId = 'c'.repeat(24);
@@ -21,7 +23,7 @@ class Storage {
 }
 function client(storage = new Storage(), user = account, crypto = webcrypto) {
   const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, style: {}, isConnected: true });
-  const context = vm.createContext({ crypto, localStorage: storage, location: { pathname: '/project/' + project }, document: {
+  const context = vm.createContext({ ...coreHost, crypto, localStorage: storage, location: { pathname: '/project/' + project }, document: {
     createElement: node, body: node(), querySelector: selector => ({ content: selector.includes('ol-user_id') ? user : project, dataset: {} }) } });
   vm.runInContext(source, context); return { api: context.overleafRecovery, storage, context };
 }
@@ -76,7 +78,7 @@ test('review applies minimal native changes only against the exact connected doc
 });
 test('offline project storage refuses wrong identity, unsafe paths and malformed files before opening storage', async () => {
   let opens = 0;
-  const context = vm.createContext({ TextEncoder, Blob, crypto: webcrypto, atob,
+  const context = vm.createContext({ ...coreHost, TextEncoder, Blob, crypto: webcrypto, atob,
     indexedDB: { open() { opens++; throw Error('Unexpected storage access'); } } });
   vm.runInContext(readFileSync(new URL('../runtime/browser-recovery/project-store.js', import.meta.url), 'utf8'), context);
   const payload = { user: account, project, source: { main: 'main.tex', compiler: 'pdflatex', resources: [{ path: 'main.tex', content: 'source' }] }, documents: [{ path: 'main.tex', id: docId, version: 7 }] };

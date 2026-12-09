@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-(() => {
+(async () => {
   'use strict';
   const api = globalThis.overleafRecovery, status = document.querySelector('#status');
   const report = (text, error = false) => { status.textContent = text; status.dataset.error = String(error); };
@@ -55,6 +55,7 @@
       globalThis.overleafLocalKeymap = Object.values(commands).find(value => Array.isArray(value) && value.some(binding => binding.key === 'Enter') && value.some(binding => binding.key === 'ArrowLeft')) || [];
     }]);
     if (!State || !View || !commands?.b6 || !globalThis.overleafLocalKeymap.length) throw Error('Native editor modules did not load');
+    await globalThis.overleafCoreReady;   // latex-core decides which copies are valid
     open(name);
     choice.addEventListener('change', () => { try { open(choice.value); } catch (error) { report(error.message, true); } });
     document.querySelector('#undo').onclick = () => { commands.tN(view); view.focus(); };

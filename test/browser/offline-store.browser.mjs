@@ -127,7 +127,7 @@ try {
   // Chrome applies a quota override only to storage opened afterwards, so this uses a fresh context.
   const quotaContext = await browser.newContext();
   await quotaContext.route('**/*', route => new URL(route.request().url()).origin === origin
-    ? (new URL(route.request().url()).pathname === '/recovery/store.html' ? route.fulfill({ contentType: 'text/html', body: shell() }) : route.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL('project-store.js', dir)) }))
+    ? (new URL(route.request().url()).pathname === '/recovery/store.html' ? route.fulfill({ contentType: 'text/html', body: shell() }) : route.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL(/^\/recovery\/core\.(?:mjs|wasm)$/.test(new URL(route.request().url()).pathname) ? new URL(route.request().url()).pathname.slice(10) : 'project-store.js', dir)) }))
     : route.abort());
   const quotaPage = await quotaContext.newPage(); await quotaPage.goto(origin + '/recovery/store.html');
   const cdp = await quotaContext.newCDPSession(quotaPage);

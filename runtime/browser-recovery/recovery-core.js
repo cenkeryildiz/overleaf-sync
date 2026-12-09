@@ -3,6 +3,13 @@
 (() => {
   'use strict';
   const prefix = 'overleaf.recovery.v1.';
+  // The decisions (record schema, ownership, identity, review readiness) are made by latex-core; load it once per page.
+  globalThis.overleafCoreReady ??= import('/recovery/core.mjs').then(core => { globalThis.overleafCore = core; }, error => { globalThis.overleafCoreFailed = error; console.error('LaTeX Local: the recovery core could not load', error); });
+  const rc = (op, args) => { const core = globalThis.overleafCore; if (!core) { if (globalThis.overleafCoreFailed) throw Error('Recovery cannot start: this page could not load its WebAssembly core. Reload the page; edits are paused so nothing is lost'); throw Error('Recovery is still starting'); } return core.run('store.' + op, args); };
+  // The identity fields of a record plus the type of its bulk text: all the core needs to judge it.
+  const head = r => ({ schema: r?.schema, account: r?.account, project: r?.project, doc: r?.doc, writer: r?.writer, revision: r?.revision,
+    base: { version: r?.base?.version, text: typeof r?.base?.text }, candidate: typeof r?.candidate, name: typeof r?.name, updatedAt: r?.updatedAt });
+  const textFacts = text => typeof text !== 'string' ? { string: false } : { string: true, length: text.length, wellFormed: text.isWellFormed(), surrogate: /[\uD800-\uDFFF]/.test(text), nul: text.includes('\0') };
   function randomUUID() {
     if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID();
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -13,22 +20,13 @@
   const writer = randomUUID();
   const entries = new Map();
   let current, controls, offeredReview, toolbarLoading = false;
-  const id = value => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
   const report = state => { try { dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } })); } catch { /* Display only. */ } };
-  const valid = value => value?.schema === 1 && id(value.account) && id(value.project) && id(value.doc)
-    && typeof value.writer === 'string' && /^[a-f0-9-]{36}$/.test(value.writer)
-    && Number.isSafeInteger(value.revision) && value.revision >= 0
-    && Number.isSafeInteger(value.base?.version) && value.base.version >= 0
-    && typeof value.base.text === 'string' && typeof value.candidate === 'string'
-    && typeof value.name === 'string' && Number.isFinite(value.updatedAt);
-  function key(record) {
-    if (!valid(record)) throw Error('Invalid recovery identity or record');
-    return prefix + [record.account, record.project, record.doc, record.writer].join('.');
-  }
+  const valid = value => rc('recovery_valid', { record: head(value) }).valid;
+  const key = record => rc('recovery_key', { record: head(record) }).key;
   function read(name) {
-    if (!name?.startsWith(prefix)) throw Error('Invalid recovery key');
+    rc('recovery_name', { name });
     const record = JSON.parse(localStorage.getItem(name));
-    if (!valid(record) || key(record) !== name) throw Error('Recovery copy is missing or malformed');
+    rc('recovery_read', { name, record: head(record) });
     return record;
   }
   function save(record) {
@@ -38,13 +36,12 @@
     return name;
   }
   function list(account, project) {
-    if (!id(account) || !id(project)) throw Error('Invalid account/project');
-    const start = prefix + account + '.' + project + '.', records = [];
+    const { start } = rc('recovery_scope', { account, project }), found = [];
     for (let n = 0; n < localStorage.length; n++) {
       const name = localStorage.key(n); if (!name?.startsWith(start)) continue;
-      try { records.push({ key: name, record: read(name) }); } catch { /* Keep malformed copies untouched. */ }
+      try { found.push({ key: name, record: JSON.parse(localStorage.getItem(name)) }); } catch { /* Keep malformed copies untouched. */ }
     }
-    return records.sort((a, b) => b.record.updatedAt - a.record.updatedAt);
+    return rc('recovery_select', { account, project, entries: found.map(({ key, record }) => ({ key, record: head(record) })) }).order.map(index => found[index]);
   }
   function fork(record) {
     if (!valid(record)) throw Error('Invalid recovery copy');
@@ -66,7 +63,7 @@
     const local = globalThis.overleafOfflineNative;
     const offline = location.pathname === '/recovery/native-workspace.html' && local?.account === account && local?.clientProject === clientProject;
     const project = offline ? local.project : clientProject;
-    if (!id(account) || !id(project) || !id(doc) || (!offline && location.pathname !== '/project/' + project)) throw Error('Recovery identity is unavailable');
+    rc('recovery_identity', { account, project, doc, offline, pathname: location.pathname });
     return { account, project, doc };
   }
   function recordFor(container, text, name) {
@@ -89,7 +86,7 @@
       if (!valid(entry)) throw Error('Recovery baseline is unavailable');
     } else {
       const scoped = scope(container);
-      if (entry.account !== scoped.account || entry.project !== scoped.project) throw Error('Recovery identity changed');
+      rc('recovery_owner', { held: { account: entry.account, project: entry.project }, scoped });
     }
     return entry;
   }
@@ -154,16 +151,14 @@
     });
   }
   function reviewSnapshot(record) {
-    if (!valid(record) || !current) throw Error('Recovery copy is unavailable');
-    const { facade, container } = current, identity = scope(container), doc = container.doc;
-    if (['account', 'project', 'doc'].some(name => identity[name] !== record[name])) throw Error('Open this copy with its own account, project and document');
-    if (!container.socket.socket.connected || !doc || doc.hasBufferedOps()) throw Error('Wait for the shared document to connect and finish saving');
-    const version = doc.getVersion(), text = facade.getValue();
-    if (!Number.isSafeInteger(version) || version < record.base.version || facade.view.state.readOnly) throw Error('This document is not ready for editing');
-    return { ...identity, version, text, facade, container };
+    const { facade, container } = current ?? {}, identity = current && scope(container), doc = container?.doc;
+    const version = doc ? doc.getVersion() : null;
+    rc('recovery_review', { record: head(record), current: !!current, identity, connected: !!container?.socket?.socket?.connected, doc: !!doc, buffered: !!doc?.hasBufferedOps(),
+      version, readOnly: !!facade?.view?.state?.readOnly });
+    return { ...identity, version, text: facade.getValue(), facade, container };
   }
   function applyReviewed(record, reviewed, text) {
-    if (typeof text !== 'string' || text.length > 2000000 || /[\uD800-\uDFFF\0]/.test(text)) throw Error('Resolution exceeds the supported text limits');
+    rc('text_check', { kind: 'resolution', text: textFacts(text) });
     // Preserve both sides even when a later stale-review check refuses the apply.
     save(fork({ ...record, candidate: text }));
     const now = reviewSnapshot(record);

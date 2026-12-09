@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
+import * as core from '../runtime/browser-recovery/core.mjs';
+const coreHost = { overleafCore: core, overleafCoreReady: Promise.resolve() };   // what the page's loader provides
 const helper = readFileSync(new URL('../runtime/browser-recovery/session-checkpoint.js', import.meta.url), 'utf8');
 const recovery = readFileSync(new URL('../runtime/browser-recovery/recovery-core.js', import.meta.url), 'utf8');
 const toolbar = readFileSync(new URL('../runtime/browser-recovery/offline-toolbar.js', import.meta.url), 'utf8');
@@ -38,7 +40,7 @@ function client({ storage = new Storage(), manager = lockManager(), owner = Symb
   } } };
   // WebCrypto completion is not guaranteed after any fixed number of setImmediate turns.
   const hashesReady = async () => { await Promise.all(digests); await tick(); };
-  const context = vm.createContext({ crypto, TextEncoder, URL, AbortController: abortController, location, localStorage: storage,
+  const context = vm.createContext({ ...coreHost, crypto, TextEncoder, URL, AbortController: abortController, location, localStorage: storage,
     navigator: locks ? { locks: manager.forOwner(owner) } : {},
     document: {
       querySelector(selector) { return { content: selector.includes('ol-user_id') ? identity.user : selector.includes('csrfToken') ? 'csrf-fixture' : project, dataset: {} }; },

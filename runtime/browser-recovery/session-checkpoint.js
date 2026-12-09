@@ -6,7 +6,11 @@
   const recoveryPrefix = 'overleaf.recovery.v1.', markerPrefix = 'overleaf.checkpoint.v1.';
   const owned = new Map(), claiming = new Map(), unproven = new Set();
   let scope, timer, inflight;
-  const id = value => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
+  // Which copies this page owns and what the server's proof must say are decided by latex-core (shared with recovery-core.js).
+  globalThis.overleafCoreReady ??= import('/recovery/core.mjs').then(core => { globalThis.overleafCore = core; }, error => { globalThis.overleafCoreFailed = error; console.error('LaTeX Local: the recovery core could not load', error); });
+  const rc = (op, args) => { const core = globalThis.overleafCore; if (!core) { if (globalThis.overleafCoreFailed) throw Error('Recovery cannot start: this page could not load its WebAssembly core. Reload the page; edits are paused so nothing is lost'); throw Error('Recovery is still starting'); } return core.run('store.' + op, args); };
+  const head = r => ({ schema: r?.schema, account: r?.account, project: r?.project, doc: r?.doc, writer: r?.writer, revision: r?.revision,
+    base: { version: r?.base?.version, text: typeof r?.base?.text }, candidate: typeof r?.candidate, name: typeof r?.name, updatedAt: r?.updatedAt });
   const hex = bytes => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('');
   const marker = key => markerPrefix + key.slice(recoveryPrefix.length);
   const report = state => { try { dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } })); } catch { /* Display only. */ } };
@@ -19,8 +23,7 @@
   }
   function record(key, raw) {
     const value = JSON.parse(raw);
-    if (!globalThis.overleafRecovery?.valid(value) || value.workspace || value.account !== scope?.account || value.project !== scope?.project ||
-        key !== recoveryPrefix + [value.account, value.project, value.doc, value.writer].join('.')) throw Error('Unowned recovery copy');
+    rc('checkpoint_owned', { key, record: head(value), workspace: !!value?.workspace, scope: scope ?? null });
     return value;
   }
   function prepare(item) {
@@ -51,7 +54,7 @@
       if (!lock || !live()) { entered(); return; }
       try {
         const raw = localStorage.getItem(key);
-        if (raw === null && retry && key.startsWith(recoveryPrefix + scope.account + '.' + scope.project + '.')) {
+        if (rc('checkpoint_orphan', { key, missing: raw === null, retry, scope }).remove) {
           localStorage.removeItem(marker(key)); entered(); return;
         }
         record(key, raw);
@@ -68,21 +71,25 @@
     void acquired.finally(() => claiming.delete(key));
   }
   function start(next) {
-    if (!id(next?.account) || !id(next?.project) || !live(next)) return;
-    if (scope && (scope.account !== next.account || scope.project !== next.project)) return;
-    scope = { account: next.account, project: next.project };
-    const prefix = markerPrefix + scope.account + '.' + scope.project + '.';
+    if (!globalThis.overleafCore) { void globalThis.overleafCoreReady?.then(() => { if (globalThis.overleafCore) start(next); }); return; }
+    let prefix;
+    try {
+      const decision = rc('checkpoint_start', { next: { account: next?.account, project: next?.project }, held: scope ?? null, live: live(next) });
+      if (!decision.start) return;
+      scope = { account: next.account, project: next.project }; prefix = decision.prefix;
+    } catch { return; }
     try {
       for (let index = 0; index < localStorage.length; index++) {
         const name = localStorage.key(index); if (!name?.startsWith(prefix)) continue;
         const pending = JSON.parse(localStorage.getItem(name));
-        if (typeof pending?.key === 'string' && marker(pending.key) === name && !owned.has(pending.key)) claim(pending.key, true);
+        const { claim: key } = rc('checkpoint_marker', { name, pending: { key: pending?.key }, owned: owned.has(pending?.key) });
+        if (key) claim(key, true);
       }
     } catch { /* Unreadable markers never authorize source removal. */ }
   }
   function track(key, value) {
     try {
-      if (!live() || !key.startsWith(recoveryPrefix) || value.workspace) return;
+      if (!live()) return;
       const raw = localStorage.getItem(key); record(key, raw); unproven.add(key);
       const item = owned.get(key);
       if (item) { item.raw = raw; void prepare(item); schedule(); }
@@ -96,17 +103,12 @@
       await Promise.all(claiming.values());
       await Promise.all([...owned.values()].map(prepare));
     }
-    const selected = new Map(), captured = [];
-    for (const item of owned.values()) {
-      const ready = item.ready;
-      if (!ready || ready.raw !== item.raw || localStorage.getItem(item.key) !== ready.raw) continue;
-      selected.set(ready.id, ready);
-    }
-    const docs = [...selected.values()].slice(0, 32).map(({ id, hash }) => ({ id, hash }));
+    const items = [...owned.values()];
+    const picked = rc('checkpoint_select', { items: items.map(item => ({ id: item.ready?.id, hash: item.ready?.hash, ready: !!item.ready,
+      current: !!item.ready && item.ready.raw === item.raw && localStorage.getItem(item.key) === item.ready.raw })) });
+    const docs = picked.docs, captured = picked.captured.map(index => ({ item: items[index], ...items[index].ready }));
     if (!docs.length) return;
-    for (const item of owned.values()) if (item.ready && docs.some(doc => doc.id === item.ready.id && doc.hash === item.ready.hash)) captured.push({ item, ...item.ready });
     const body = JSON.stringify({ op: 'checkpoint', docs });
-    if (new TextEncoder().encode(body).length > 8192) return;
     if (typeof AbortController !== 'function') return;
     const csrf = document.querySelector('meta[name="ol-csrfToken"]')?.content;
     let token = csrf; try { token = JSON.parse(csrf); } catch { /* Native metadata also permits raw strings. */ }
@@ -116,9 +118,7 @@
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token }, body });
       if (!response.ok) return;
       const proof = (await response.json()).checkpoint;
-      if (controller.signal.aborted || !live(expected) || !proof || proof.durable !== true || proof.project !== expected.project || proof.user !== expected.account ||
-          !Number.isSafeInteger(proof.version) || proof.version < 0 || !Array.isArray(proof.documents) || proof.documents.length !== docs.length ||
-          new Set(proof.documents.map(doc => doc.id)).size !== docs.length || proof.documents.some(doc => !Number.isSafeInteger(doc.version) || doc.version < 0 || !docs.some(want => want.id === doc.id && want.hash === doc.hash))) return;
+      if (controller.signal.aborted || !live(expected) || !rc('checkpoint_proof', { proof: proof ?? null, expected, docs }).valid) return;
       for (const { item, raw, revision } of captured) {
         if (item.raw !== raw || localStorage.getItem(item.key) !== raw || record(item.key, raw).revision !== revision) continue;
         localStorage.removeItem(item.key);
