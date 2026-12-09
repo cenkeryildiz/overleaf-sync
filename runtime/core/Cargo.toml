@@ -1,0 +1,20 @@
+[package]
+name = "latex-core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Shared rules of LaTeX Local: one implementation, compiled to WebAssembly for the browser and linked natively by the helpers"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"

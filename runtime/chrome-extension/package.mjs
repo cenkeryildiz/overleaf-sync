@@ -10,6 +10,7 @@ import { compressCompilerAssets } from './compress-compiler.mjs';
 import { refreshSynctex, refreshPdfViewer } from '../synctex-selection/apply.mjs';
 import { releasePdfViewer } from './pdf-release.mjs';
 const source = dirname(fileURLToPath(import.meta.url)), repository = resolve(source, '../..');
+execFileSync(process.execPath, [resolve(repository, 'scripts/build-core.mjs')], { stdio: 'inherit' }); // latex-core: core.wasm + core.mjs beside the modules
 const destination = resolve(process.argv[2] || '/Users/macc/Downloads/LaTeX_Local_Chrome_Extension');
 const image = process.argv[3] || 'sha256:f2f69f3528aacbbd83c77093e1efec31f363e4447c4d2e87b76862b982d83a66';
 assert(/^sha256:[a-f0-9]{64}$/.test(image), 'Use an immutable already-built image');
@@ -35,11 +36,11 @@ try {
   for (const name of ['favicon.svg', 'favicon-compiled.svg', 'favicon-compiling.svg', 'favicon-error.svg']) execFileSync('docker', ['cp', `${container}:/overleaf/services/web/public/${name}`, join(destination, name)], { stdio: 'pipe' });
 } finally { execFileSync('docker', ['rm', container], { stdio: 'pipe' }); }
 for (const name of readdirSync(resolve(repository, 'runtime/browser-recovery'))) {
-  if (/\.(?:js|mjs|html|css|png|svg|webmanifest|txt)$/.test(name) && !['apply.mjs', 'provision-offline.mjs', 'recovery-sw.template.js'].includes(name))
+  if (/\.(?:js|mjs|html|css|png|svg|webmanifest|txt|wasm)$/.test(name) && !['apply.mjs', 'provision-offline.mjs', 'recovery-sw.template.js'].includes(name))
     cpSync(resolve(repository, 'runtime/browser-recovery', name), join(destination, 'recovery', name));
 }
 const extension = join(destination, 'extension'); mkdirSync(extension);
-for (const name of ['background.js', 'bootstrap.js', 'index.html', 'join.js', 'imports.mjs', 'zip-worker.mjs', 'native-template.json', 'ZIPJS-LICENSE.txt', 'lan-room.mjs', 'lan-sync.mjs', 'lan-transfer.mjs', 'lan-session-store.mjs', 'lan-grants.mjs', 'lan-ot.mjs', 'lan-host.mjs', 'lan-guest.mjs', 'lan-ui.mjs', 'p2p-signal.mjs', 'p2p-providers.mjs', 'p2p-transport.mjs', 'p2p-identity.mjs', 'p2p-membership.mjs', 'p2p-replica.mjs', 'p2p-room.mjs', 'p2p-reconcile.mjs', 'p2p-ui.mjs', 'research-ui.mjs', 'lan-compile.mjs', 'lan-compile-ui.mjs', 'this-computer.mjs', 'cells-ui.mjs', 'packages-ui.mjs', 'github-ui.mjs', 'github-snapshot.mjs', 'agent.mjs', 'agent-search.mjs', 'agent-pdf.mjs', 'suggestions.mjs', 'authorship.mjs', 'history.mjs', 'history-ui.mjs', 'side-panel.mjs', 'agent-ui.css']) cpSync(join(source, name), join(extension, name));
+for (const name of ['background.js', 'bootstrap.js', 'index.html', 'join.js', 'imports.mjs', 'zip-worker.mjs', 'native-template.json', 'ZIPJS-LICENSE.txt', 'lan-room.mjs', 'lan-sync.mjs', 'lan-transfer.mjs', 'lan-session-store.mjs', 'lan-grants.mjs', 'lan-ot.mjs', 'lan-host.mjs', 'lan-guest.mjs', 'lan-ui.mjs', 'p2p-signal.mjs', 'p2p-providers.mjs', 'p2p-transport.mjs', 'p2p-identity.mjs', 'p2p-membership.mjs', 'p2p-replica.mjs', 'p2p-room.mjs', 'p2p-reconcile.mjs', 'p2p-ui.mjs', 'research-ui.mjs', 'lan-compile.mjs', 'lan-compile-ui.mjs', 'this-computer.mjs', 'cells-ui.mjs', 'packages-ui.mjs', 'github-ui.mjs', 'github-snapshot.mjs', 'agent.mjs', 'agent-search.mjs', 'agent-pdf.mjs', 'suggestions.mjs', 'authorship.mjs', 'history.mjs', 'history-ui.mjs', 'side-panel.mjs', 'agent-ui.css', 'core.mjs', 'core.wasm']) cpSync(join(source, name), join(extension, name));
 // TEX-PKG: catalog/store/installer modules, the pinned TeX Live key and the vendored xz decoder with its licence
 mkdirSync(join(extension, 'packages')); for (const name of ['store.mjs', 'tlpdb.mjs', 'tar.mjs', 'openpgp.mjs', 'detect.mjs', 'xzwasm.min.js', 'XZWASM-LICENSE.txt', 'texlive.asc']) cpSync(resolve(repository, 'runtime/packages', name), join(extension, 'packages', name));
 mkdirSync(join(extension, 'research')); for (const name of ['manuscript.mjs', 'deps.mjs', 'outputs.mjs', 'notebook.mjs']) cpSync(resolve(repository, 'runtime/research', name), join(extension, 'research', name));
