@@ -9,7 +9,7 @@ const el = (tag, props = {}, ...children) => { const n = Object.assign(document.
 const button = (textContent, onclick) => el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent, onclick });
 
 /** Rows for the GitHub tab; `host` is the helper client (tests pass a fake). */
-export async function githubRows(context, host = texHost()) {
+export async function githubRows(context, host = context.host ?? texHost()) {
   const call = (op, args) => host.github(op, args);
   let status;
   try { status = await call('status'); }
@@ -19,7 +19,8 @@ export async function githubRows(context, host = texHost()) {
   const account = settingRow({ id: 'github-account', title: 'GitHub account', control: el('span') });
   const project = settingRow({ id: 'github-project', title: 'Store this project on GitHub', control: el('span') });
   const saving = settingRow({ id: 'github-snapshot', title: 'Save to GitHub', control: el('span') });
-  saving.row.hidden = true;
+  const auto = settingRow({ id: 'github-auto', title: 'Save to GitHub automatically', description: 'Saves this project in the background while you work. Editing and compiling here keep working without a connection; a save that cannot reach GitHub is kept and tried again.', control: el('span') });
+  saving.row.hidden = auto.row.hidden = true;
   const control = row => row.row.querySelector('.ide-setting-input');
   let polling = 0; // generation: a newer connect or a disconnect stops an older poll loop
 
@@ -34,18 +35,19 @@ export async function githubRows(context, host = texHost()) {
       set(account, button('Disconnect', async () => { polling++; await call('disconnect').catch(() => {}); await render(); }));
     }
     const id = context.project?.(), bound = status.projects?.find(p => p.project === id);
-    saving.row.hidden = bound?.state !== 'bound';
+    saving.row.hidden = auto.row.hidden = bound?.state !== 'bound' || !context.sync;
+    if (bound?.state === 'bound') saving.row.hidden = false;
     if (bound?.state === 'bound') {
       project.describe(`Linked to the private repository ${bound.repository}.`);
       set(project, el('a', { href: `https://github.com/${bound.repository}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }));
-      await renderSaving(bound);
+      renderAuto(); await renderSaving(bound);
       return;
     }
     project.describe('Creates a private repository in your GitHub account for this project. Saving to it uploads the project’s files, its PDF and its edit history to GitHub, a third-party service; people you add to the repository can read them. Editing and compiling here keep working offline.');
     const name = el('input', { type: 'text', className: 'form-control form-control-sm', ariaLabel: 'Repository name', placeholder: 'repository-name', value: bound?.name ?? '', maxLength: 100, spellcheck: false });
     const create = button(bound ? 'Retry' : 'Create private repository', async () => {
       create.disabled = true;
-      try { await call('provision', { project: id, name: name.value.trim() }); }
+      try { await call('provision', { project: id, name: name.value.trim() }); await context.sync?.refresh(); }
       catch (error) { project.describe(error.message); create.disabled = false; return; }
       await render();
     });
@@ -54,11 +56,25 @@ export async function githubRows(context, host = texHost()) {
   };
   // GH-02: manual Save and Open from GitHub for a linked project. The status line names one of: not saved yet, synchronized, changed
   // locally, changed on GitHub, or the reason the last attempt failed. Saving never touches the open project.
+  // GH-03: the choice is stored with the project (github-sync.mjs); one list, four plain options.
+  const CHOICES = [['auto:5', 'Every 5 minutes'], ['auto:15', 'Every 15 minutes'], ['auto:60', 'Every hour'], ['manual:5', 'Only when I press Save']];
+  const renderAuto = () => {
+    const queue = context.sync?.queue; if (!queue) return;
+    const select = el('select', { className: 'form-control form-control-sm', ariaLabel: 'Save to GitHub automatically' });
+    for (const [value, label] of CHOICES) select.append(el('option', { value, textContent: label, selected: value === `${queue.mode}:${queue.minutes}` }));
+    select.value = `${queue.mode}:${queue.minutes}`;
+    select.onchange = () => { const [mode, minutes] = select.value.split(':'); context.sync.settings(mode, Number(minutes)).then(render, error => auto.describe(error.message)); };
+    control(auto).replaceChildren(select);
+  };
   let busy = false, last = '', link = null;
   const when = seconds => new Date(seconds * 1000).toLocaleString();
   const renderSaving = async bound => {
     const id = context.project();
     const save = button('Save to GitHub now', () => run(async () => {
+      if (context.sync) { // the background saver owns the queue: one saver, so a manual save and an automatic one never run together
+        const r = await context.sync.saveNow(); if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save');
+        last = (r.unchanged ? 'Nothing changed: GitHub already has this version.' : `Saved to GitHub${r.files ? ` (${r.files} files)` : ''}, and read back to check.`) + (r.omitted?.length ? ` Not a complete copy: left out ${r.omitted.join('; ')}.` : ''); return;
+      }
       const snapshot = await buildSnapshot(await context.snapshot()), r = await pushSnapshot(host, id, snapshot);
       last = (r.unchanged ? 'Nothing changed: GitHub already has this version.' : `Saved to GitHub (${r.files} files), and read back to check.`) +
         (snapshot.complete ? '' : ` Not a complete copy: left out ${snapshot.omitted.join('; ')}.`);
@@ -75,12 +91,15 @@ export async function githubRows(context, host = texHost()) {
       busy = false; await render();
     };
     control(saving).replaceChildren(save, open);
-    if (context.shared?.()) { save.disabled = open.disabled = true; saving.describe('Not available in a shared session. Save from your own copy of the project.'); return; }
+    const mine = context.sync?.state();
+    if (mine?.state === 'held') { save.disabled = true; saving.describe(mine.message); return; }
+    if (!context.sync && context.shared?.()) { save.disabled = open.disabled = true; saving.describe('Not available in a shared session. Save from your own copy of the project.'); return; }
     if (busy) { save.disabled = open.disabled = true; return; }
     if (last) { saving.describe(last); if (link) control(saving).append(link); last = ''; link = null; return; }
     saving.describe('Checking…');
     const [local, remote] = await Promise.all([context.snapshot().then(buildSnapshot).catch(error => ({ error })), call('check', { project: id }).catch(error => ({ error }))]);
-    const tail = (bound.pending ? ' An earlier save was interrupted; save again to finish it.' : '') + (bound.saved ? ` Last saved ${when(bound.saved)}.` : '');
+    const note = mine && ['blocked', 'waiting'].includes(mine.state) ? ` ${mine.message.replace(/\.$/, '')}${mine.state === 'blocked' ? '. Press Save now once that is fixed.' : '.'}` : mine?.mode === 'auto' && mine.since !== null ? ` Saves automatically about every ${mine.minutes} minutes.` : '';
+    const tail = (bound.pending ? ' An earlier save was interrupted; save again to finish it.' : '') + (bound.saved ? ` Last saved ${when(bound.saved)}.` : '') + note;
     saving.describe(remote.error ? `GitHub could not be checked: ${remote.error.message}.${tail}`
       : local.error ? `This project could not be read for saving: ${local.error.message}`
       : !bound.digest ? 'Not saved to GitHub yet.'
@@ -103,5 +122,5 @@ export async function githubRows(context, host = texHost()) {
     if (mine === polling) await render();
   };
   await render();
-  return [account.row, project.row, saving.row];
+  return [account.row, project.row, saving.row, auto.row];
 }
