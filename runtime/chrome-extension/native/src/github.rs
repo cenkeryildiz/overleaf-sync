@@ -138,6 +138,7 @@ impl Github {
             "github_discover" => self.discover(),
             "github_adopt" => self.adopt(value),
             "github_pull_read" => self.pull_read(value),
+            "github_conflicts" => self.conflicts(field(value, "project")?),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
             _ => Err("Unknown GitHub operation".into()),
@@ -246,7 +247,8 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
-    #[derive(Default)] struct Git { blobs: HashMap<String, Vec<u8>>, trees: HashMap<String, Vec<(String, String)>>, commits: HashMap<String, (String, Vec<String>)>, head: String, calls: HashMap<String, u32>, serial: u32 }
+    #[derive(Default)] struct Git { blobs: HashMap<String, Vec<u8>>, trees: HashMap<String, Vec<(String, String)>>, commits: HashMap<String, (String, Vec<String>)>, head: String, calls: HashMap<String, u32>, serial: u32,
+        messages: HashMap<String, String>, refs: std::collections::BTreeMap<String, String> } // GH-06: commit messages and branches other than main
     impl Fake {
         fn git(&self, method: &str, rest: &str, body: &Value) -> Result<(u16, Value), String> {
             let mut g = self.git.borrow_mut();
@@ -255,8 +257,14 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
             let lost = { let mut l = self.lose.borrow_mut(); l.iter().position(|k| *k == key).map(|i| l.remove(i)).is_some() }; // the call happens, the answer is lost
             let (path, id) = rest.split_once('/').map(|(a, b)| (a, b.split('?').next().unwrap())).unwrap_or((rest, ""));
             let answer = match (method, path) {
-                ("GET", "ref") => (200, json!({"object": {"sha": g.head}})),
-                ("GET", "commits") => g.commits.get(id).map(|(t, _)| (200, json!({"tree": {"sha": t}}))).unwrap_or((404, json!({}))),
+                ("GET", "ref") if id == "heads/main" => (200, json!({"object": {"sha": g.head}})),
+                ("GET", "ref") => g.refs.get(id.trim_start_matches("heads/")).map(|c| (200, json!({"object": {"sha": c, "type": "commit"}}))).unwrap_or((404, json!({}))),
+                ("GET", "matching-refs") => { let prefix = rest.trim_start_matches("matching-refs/heads/");
+                    (200, json!(g.refs.iter().filter(|(n, _)| n.starts_with(prefix)).map(|(n, c)| json!({"ref": format!("refs/heads/{n}"), "object": {"sha": c, "type": "commit"}})).collect::<Vec<_>>())) },
+                ("POST", "refs") => { let (name, sha) = (body["ref"].as_str().unwrap().trim_start_matches("refs/heads/").to_string(), body["sha"].as_str().unwrap().to_string());
+                    if g.refs.contains_key(&name) || !g.commits.contains_key(&sha) { (422, json!({"message": "Reference already exists"})) } else { g.refs.insert(name, sha); (201, json!({})) } },
+                ("DELETE", "refs") => if g.refs.remove(rest.trim_start_matches("refs/heads/")).is_some() { (204, Value::Null) } else { (422, json!({})) },
+                ("GET", "commits") => g.commits.get(id).map(|(t, p)| (200, json!({"tree": {"sha": t}, "parents": p.iter().map(|p| json!({"sha": p})).collect::<Vec<_>>(), "message": g.messages.get(id)}))).unwrap_or((404, json!({}))),
                 ("GET", "trees") => g.trees.get(id).map(|rows| (200, json!({"truncated": false, "tree": rows.iter().map(|(p, s)| json!({"path": p, "type": "blob", "mode": "100644", "sha": s, "size": g.blobs[s].len()})).collect::<Vec<_>>()}))).unwrap_or((404, json!({}))),
                 ("GET", "blobs") => g.blobs.get(id).map(|b| { let mut b = b.clone(); if *self.tamper.borrow() { b[0] ^= 1; } (200, json!({"encoding": "base64", "content": STANDARD.encode(b)})) }).unwrap_or((404, json!({}))),
                 ("POST", "blobs") => { let b = STANDARD.decode(body["content"].as_str().unwrap()).unwrap(); let id = sync::blob_id(&b); g.blobs.insert(id.clone(), b); (201, json!({"sha": id})) },
@@ -269,7 +277,9 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                 ("POST", "commits") => {
                     let (tree, parents): (String, Vec<String>) = (body["tree"].as_str().unwrap().into(), body["parents"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().into()).collect());
                     if !g.trees.contains_key(&tree) { return Ok((422, json!({}))); }
-                    g.serial += 1; let id = sync::blob_id(format!("{tree}{parents:?}{}", g.serial).as_bytes()); g.commits.insert(id.clone(), (tree, parents)); (201, json!({"sha": id}))
+                    if parents.iter().any(|p| !g.commits.contains_key(p)) { return Ok((422, json!({}))); }
+                    g.serial += 1; let id = sync::blob_id(format!("{tree}{parents:?}{}", g.serial).as_bytes()); g.commits.insert(id.clone(), (tree, parents));
+                    if let Some(m) = body["message"].as_str() { g.messages.insert(id.clone(), m.into()); } (201, json!({"sha": id}))
                 },
                 ("PATCH", "refs") => {
                     assert_eq!(body["force"], false, "a ref is never moved by force");
@@ -352,6 +362,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     const P: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
     mod sync_tests; // github/tests/sync_tests.rs
     mod bind_tests; // github/tests/bind_tests.rs
+    mod conflict_tests; // github/tests/conflict_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();

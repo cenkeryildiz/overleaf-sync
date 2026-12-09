@@ -116,6 +116,8 @@ fn digests<'a>(list: &'a Value) -> Result<HashMap<&'a str, &'a str>, String> {
 fn plan_merge(args: &Value) -> Result<Value, String> {
     let (mine, theirs) = (digests(&args["mine"])?, digests(&args["theirs"])?);
     let base = args["base"].as_object().ok_or("Invalid core frame")?;
+    // the name given to the other version of a file changed on both sides; GH-06 calls the incoming one "from GitHub"
+    let label = args["label"].as_str().filter(|l| !l.is_empty() && l.len() <= 30 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')).unwrap_or("my version");
     let mut taken: HashSet<String> = mine.keys().chain(theirs.keys()).map(|p| crate::transfer::path_key(p)).collect();
     let mut paths: Vec<&str> = base.keys().map(String::as_str).chain(mine.keys().copied()).chain(theirs.keys().copied()).collect::<HashSet<_>>().into_iter().collect();
     paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16())); // JavaScript's default sort order
@@ -135,7 +137,7 @@ fn plan_merge(args: &Value) -> Result<Value, String> {
         // both changed differently, or one deleted what the other changed: keep every surviving version
         if m.is_none() { conflicts.push(json!({"path": path, "kind": "changed-deleted", "keep": ["theirs"]})); continue; }
         if t.is_none() { conflicts.push(json!({"path": path, "kind": "changed-deleted", "keep": ["mine"]})); ops.push(put(path)); continue; }
-        let other = keep_name(path, &taken, "my version"); taken.insert(crate::transfer::path_key(&other));
+        let other = keep_name(path, &taken, label); taken.insert(crate::transfer::path_key(&other));
         conflicts.push(json!({"path": path, "kind": "both-changed", "keep": ["theirs", "mine"], "mine": other}));
         ops.push(put(&other));
     }
@@ -278,6 +280,9 @@ mod tests {
         assert_eq!(p["conflicts"], json!([{"path": "x", "kind": "changed-deleted", "keep": ["mine"]}, {"path": "y", "kind": "changed-deleted", "keep": ["theirs"]}]));
         assert_eq!(p["ops"], json!([{"kind": "put", "path": "x", "of": "x"}]));
         assert_eq!(plan_merge(&json!({"base": {}, "mine": [["../x", hex('1')]], "theirs": []})).unwrap_err(), "Invalid project path");
+        // GH-06 names the incoming version; a label that is not a plain short name falls back to the default
+        let named = |label: &str| plan_merge(&json!({"base": {"m.tex": hex('1')}, "mine": [["m.tex", hex('2')]], "theirs": [["m.tex", hex('3')]], "label": label})).unwrap()["conflicts"][0]["mine"].clone();
+        assert_eq!((named("from GitHub"), named("../x"), named("")), (json!("m (from GitHub).tex"), json!("m (my version).tex"), json!("m (my version).tex")));
     }
     #[test]
     fn keep_names_are_free_and_numbered() {

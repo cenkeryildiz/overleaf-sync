@@ -8,17 +8,22 @@
 // attempt, so a crash or a closed browser loses nothing; the final attempt when leaving only saves time and is never relied on. A save that
 // reached GitHub but whose answer was lost is repeated on the next attempt and the helper answers "unchanged" (same content), so there is no
 // duplicate commit; a changed repository refuses the overwrite (conflict) and the revision stays queued.
+// GH-06: before an unchanged project is called saved, GitHub's head is checked; a newer version there is brought in (github-merge.mjs `bringIn`).
+// A changed project that meets a newer head is kept on GitHub as an unresolved conflict by the helper, and saving waits until it is resolved.
+// A resolution applied here is recorded first (`merge`), so its save always closes the conflict and builds on the head it was reviewed against.
 import { run } from './core.mjs';
 import { buildSnapshot, pushSnapshot } from './github-snapshot.mjs';
+import { bringIn } from './github-merge.mjs';
 
 const KEY = 'github', WATCH = 30_000, LONGEST = 2 ** 31 - 1;
 
 /**
  * host: the helper client ({ github(op, args) }). store: { getMeta, setMeta } of the project store. snapshot(): what the open project provides
  * (it flushes pending edits). room(): null outside a shared session, else { me, coordinator, roles, succession } (p2p-room `publishView`).
+ * apply(ops): the workspace's way to change the open project (context.applyIncoming); without it a newer version on GitHub is never applied here.
  * clock/timers/random are injectable for tests.
  */
-export function githubSync({ host, project, store, snapshot, room = () => null, onChange = () => {}, now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, random = Math.random }) {
+export function githubSync({ host, project, store, snapshot, apply = null, room = () => null, onChange = () => {}, now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, random = Math.random }) {
   let record = null, bound = null, timer = null, running = null, abort = null, touched = 0, stopped = false, persistError = null, chain = Promise.resolve();
   const sync = (op, args) => run('github.sync_' + op, { now: now(), record, ...args });
   const view = () => { const r = room(); return r ? { shared: true, ...r } : { shared: false, me: 'this computer' }; };
@@ -65,10 +70,12 @@ export function githubSync({ host, project, store, snapshot, room = () => null, 
         else if (entry?.state !== 'bound') { bound = false; return; } // not linked (any more): nothing to save; the queue stays
         else {
           bound = true;
-          let snap; try { snap = await buildSnapshot(await snapshot()); } catch (error) { outcome = { ok: false, kind: 'local', message: error.message }; }
-          if (!outcome) { const complete = snap.complete ? [] : snap.omitted;
-            if (entry.digest === snap.digest) outcome = { ok: true, digest: snap.digest, commit: entry.head ?? '', unchanged: true, omitted: complete }; // GitHub already has exactly this
-            else { const r = await pushSnapshot(host, project, snap, { signal: control.signal }); outcome = { ok: true, digest: r.digest ?? snap.digest, commit: r.commit, unchanged: !!r.unchanged, files: r.files, omitted: complete }; }
+          let snap, source; try { source = await snapshot(); snap = await buildSnapshot(source); } catch (error) { outcome = { ok: false, kind: 'local', message: error.message }; }
+          if (!outcome) { const complete = snap.complete ? [] : snap.omitted, merge = record.merge;
+            if (!merge && entry.digest === snap.digest) { // nothing changed here since GitHub last had this version: is that still GitHub's newest?
+              const { changed } = await host.github('check', { project });
+              outcome = changed ? await bringIn(host, project, entry, source, apply) : { ok: true, digest: snap.digest, commit: entry.head ?? '', unchanged: true, omitted: complete };
+            } else { const r = await pushSnapshot(host, project, snap, { signal: control.signal, ...(merge ? { expect: merge.head, merge: merge.commits } : {}) }); outcome = { ok: true, digest: r.digest ?? snap.digest, commit: r.commit, unchanged: !!r.unchanged, files: r.files, omitted: complete, resolved: r.resolved }; }
           }
         }
       } catch (error) { outcome = { ok: false, kind: kindOf(error), retryAfter: error.retryAfter, message: error.message }; }
@@ -105,6 +112,8 @@ export function githubSync({ host, project, store, snapshot, room = () => null, 
       record = sync('unblock'); // a manual save also tries again after a block or a backoff
       return attempt({ manual: true });
     },
+    /** GH-06: a reviewed resolution is about to be applied here ({ head, commits }); stored before the project changes, cleared by the save that closes it. */
+    async resolving(merge) { if (!record) throw Error('This project is not linked to a GitHub repository'); record = run('github.sync_normal', { now: now(), record: { ...record, merge } }); await persist(); },
     /** The person cancelled a save in progress: nothing is published by an unfinished upload; the revision stays queued. */
     cancel() { abort?.abort(); },
     /** Automatic or manual, and the interval. */

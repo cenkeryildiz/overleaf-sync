@@ -10,7 +10,12 @@ use std::collections::BTreeMap;
 const MAX_FILES: usize = 1004; // 1000 project files, history, PDF and review log; the manifest is one more and the marker is added here
 const MAX_FILE: usize = 100 * 1024 * 1024; // GitHub's limit for an ordinary Git file
 const MAX_TOTAL: usize = latex_core::github::MAX_TOTAL as usize;
-const CHANGED: &str = "This project changed on GitHub since this computer last saved it. Nothing was uploaded. Use Open from GitHub to get that version as a copy";
+const CHANGED: &str = "This project changed on GitHub since this computer last saved it. Nothing was overwritten";
+const MOVED: &str = "The project changed on GitHub again while the conflict was being resolved. Nothing was overwritten; review it again";
+/// GH-06: a version that could not be saved over a newer one is kept on its own branch under this prefix, named by its digest, until someone resolves it.
+pub(super) const CONFLICTS: &str = "latex-local-conflict/";
+const MAX_CONFLICTS: usize = 20;
+const MAX_MERGE: usize = 8;
 
 /// Streaming SHA-1, only to name Git objects (never for trust): it lets the push compare its bytes with what GitHub stored.
 struct Sha1 { h: [u32; 5], block: [u8; 64], filled: usize, len: u64 }
@@ -43,6 +48,8 @@ impl Sha1 {
         self.h.iter().map(|x| format!("{x:08x}")).collect()
     }
 }
+/// True when the tree holds exactly the desired files.
+fn same(tree: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>) -> bool { tree.len() == desired.len() && desired.iter().all(|(p, (id, _))| tree.get(*p).is_some_and(|(r, _)| r == id)) }
 /// The id Git gives a file: SHA-1 of "blob <size>\0" and the bytes.
 pub(super) fn blob_id(bytes: &[u8]) -> String { let mut s = Sha1::new(); s.update(format!("blob {}\0", bytes.len()).as_bytes()); s.update(bytes); s.finish() }
 
@@ -61,7 +68,8 @@ pub(super) fn parts(full: &str) -> Result<(&str, &str), String> { full.split_onc
 
 pub(super) struct File { size: usize, sha256: String, pub(super) bytes: Vec<u8> }
 /// One snapshot being uploaded by the browser in chunks; kept in memory (at most 96 MiB), dropped by commit, a new begin or an error.
-pub struct Staged { project: String, pub(super) files: BTreeMap<String, File>, total: usize }
+/// `expect`/`merge` (GH-06): a resolution, built on the head `expect` and closing the listed conflict commits (they become its other parents).
+pub struct Staged { project: String, pub(super) files: BTreeMap<String, File>, total: usize, expect: Option<String>, merge: Vec<String> }
 /// One snapshot fetched from GitHub, verified, and handed to the browser in chunks.
 pub struct Pulled { files: BTreeMap<String, Vec<u8>> }
 
@@ -115,14 +123,20 @@ impl Github {
     pub(super) fn check(&self, project: &str) -> Result<Value, String> {
         let entry = self.bound(project)?; let (full, branch) = self.repository(project, &entry, true)?; let head = self.head(&full, &branch)?;
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
-        Ok(json!({"head": head, "changed": !ours && entry["head"].is_string()}))
+        // a computer that never saved or opened this repository knows no common version: anything beyond the new repository's README is a change (GH-06)
+        let changed = !ours && (entry["head"].is_string() || !self.tree(&full, &head)?.1.keys().all(|p| p == "README.md" || p == MARKER));
+        Ok(json!({"head": head, "changed": changed}))
     }
 
     pub(super) fn push_begin(&mut self, value: &Value) -> Result<Value, String> {
         self.push = None;
         let project = field(value, "project")?; self.bound(project)?;
         let entries = value["files"].as_array().filter(|f| !f.is_empty() && f.len() <= MAX_FILES).ok_or_else(|| self.fail("quota", None, "A snapshot holds at most 1000 project files"))?;
-        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0 };
+        let commit_list = |v: &Value| -> Result<Vec<String>, String> { v.as_array().map_or(Ok(vec![]), |a| a.iter().map(|c| c.as_str().filter(|c| is_sha(c)).map(String::from).ok_or_else(|| "Invalid commit".to_string())).collect()) };
+        let expect = match &value["expect"] { Value::Null => None, v => Some(v.as_str().filter(|c| is_sha(c)).ok_or("Invalid commit")?.to_string()) };
+        let merge = commit_list(&value["merge"])?;
+        if merge.len() > MAX_MERGE || (!merge.is_empty() && expect.is_none()) { return Err("Invalid conflict resolution".into()); }
+        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0, expect, merge };
         for entry in entries {
             let path = field(entry, "path")?; path_ok(path)?;
             let size = entry["size"].as_u64().and_then(|s| usize::try_from(s).ok()).ok_or("Invalid file size")?;
@@ -161,27 +175,26 @@ impl Github {
         let head = self.head(&full, &branch)?;
         let (_, remote) = self.tree(&full, &head)?;
         let mut journal = self.read_journal();
+        // a resolution must be built on the head it was reviewed against, and close conflicts that are still open
+        if staged.expect.as_ref().is_some_and(|e| *e != head) { return Err(self.fail("conflict", None, MOVED)); }
+        let open = if staged.merge.is_empty() { Vec::new() } else { self.conflict_refs(&full)?.0 };
+        if staged.merge.iter().any(|m| !open.iter().any(|(_, sha)| sha == m)) { return Err(self.fail("conflict", None, "This conflict was already resolved on GitHub. Nothing was uploaded; look again")); }
         let settle = |gh: &Github, journal: &mut Value, commit: &str| -> Result<(), String> {
             journal[project]["head"] = json!(commit); journal[project]["digest"] = json!(digest); journal[project]["saved"] = json!(now());
             journal[project].as_object_mut().unwrap().remove("pending"); gh.write_journal(journal)
         };
-        if remote.len() == desired.len() && desired.iter().all(|(p, (id, _))| remote.get(*p).is_some_and(|(r, _)| r == id)) { // nothing to commit (or an earlier attempt already landed)
+        if staged.merge.is_empty() && same(&remote, &desired) { // nothing to commit (or an earlier attempt already landed); a resolution always commits, so the conflict becomes its parent
             settle(self, &mut journal, &head)?;
             return Ok(json!({"pushed": false, "unchanged": true, "commit": head, "digest": digest}));
         }
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
         let fresh = entry["head"].is_null() && remote.keys().all(|p| p == "README.md" || p == MARKER); // the repository exactly as creating it left it
-        if !ours && !fresh { return Err(self.fail("conflict", None, CHANGED)); }
+        if staged.expect.is_none() && !ours && !fresh { return Err(self.preserve(&full, &entry, &head, &remote, &desired, &digest)); }
 
-        for (path, (id, bytes)) in &desired {
-            if remote.get(*path).is_some_and(|(r, _)| r == id) { continue; }
-            let (status, r) = self.api("POST", &format!("/repos/{full}/git/blobs"), Some(&json!({"content": STANDARD.encode(bytes), "encoding": "base64"})))?;
-            if status != 201 || r["sha"] != json!(id) { return Err(self.refused(status, &r, &format!("GitHub did not store {path} as sent"))); }
-        }
-        let rows: Vec<Value> = desired.iter().map(|(p, (id, _))| json!({"path": p, "mode": "100644", "type": "blob", "sha": id})).collect();
-        let (status, t) = self.api("POST", &format!("/repos/{full}/git/trees"), Some(&json!({"tree": rows})))?;
-        let tree = t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &t, "GitHub refused the file list"))?.to_string();
-        let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": format!("LaTeX Local snapshot {}", &digest[..12]), "tree": tree, "parents": [head]})))?;
+        let tree = self.upload(&full, &remote, &desired)?;
+        let parents: Vec<&String> = std::iter::once(&head).chain(&staged.merge).collect();
+        let message = if staged.merge.is_empty() { format!("LaTeX Local snapshot {}", &digest[..12]) } else { format!("LaTeX Local snapshot {} (resolves {} conflict{})", &digest[..12], staged.merge.len(), if staged.merge.len() == 1 { "" } else { "s" }) };
+        let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": message, "tree": tree, "parents": parents})))?;
         let commit = c["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &c, "GitHub refused the commit"))?.to_string();
 
         journal[project]["pending"] = json!({"commit": commit, "parent": head}); self.write_journal(&journal)?; // a lost answer below is recognised on retry
@@ -189,16 +202,98 @@ impl Github {
             .map_err(|e| format!("{e}. The upload may or may not have finished; save again to check"))?;
         match moved.0 {
             200 => {},
-            422 => { journal[project].as_object_mut().unwrap().remove("pending"); self.write_journal(&journal)?; return Err(self.fail("conflict", None, CHANGED)); }, // not a fast-forward: someone else pushed first
+            422 => { // not a fast-forward: someone else pushed first
+                journal[project].as_object_mut().unwrap().remove("pending"); self.write_journal(&journal)?;
+                if staged.expect.is_some() { return Err(self.fail("conflict", None, MOVED)); }
+                let head = self.head(&full, &branch)?; let (_, remote) = self.tree(&full, &head)?;
+                return Err(self.preserve(&full, &entry, &head, &remote, &desired, &digest));
+            },
             403 | 404 => return Err(self.fail("permission", None, "GitHub did not allow updating the repository (a protected branch or lost access); nothing was published")),
             s => return Err(format!("GitHub refused the update ({s}); nothing was published")),
         }
         let unverified = || self.fail("transient", None, "GitHub's copy could not be verified, so this is not marked as saved. Save again to check");
         if self.head(&full, &branch)? != commit { return Err(unverified()); }
         let (read_tree, back) = self.tree(&full, &commit)?;
-        if read_tree != tree || back.len() != desired.len() || !desired.iter().all(|(p, (id, _))| back.get(*p).is_some_and(|(r, _)| r == id)) { return Err(unverified()); }
+        if read_tree != tree || !same(&back, &desired) { return Err(unverified()); }
         settle(self, &mut journal, &commit)?;
-        Ok(json!({"pushed": true, "commit": commit, "digest": digest, "files": desired.len(), "uploaded_bytes": staged.total}))
+        // the resolved conflicts are now parents of the head, so their branches only duplicate history; a branch left behind is harmless
+        let closed = open.iter().filter(|(_, sha)| staged.merge.contains(sha)).filter(|(name, _)| self.api("DELETE", &format!("/repos/{full}/git/refs/heads/{name}"), None).is_ok_and(|(s, _)| s == 204)).count();
+        Ok(json!({"pushed": true, "commit": commit, "digest": digest, "files": desired.len(), "uploaded_bytes": staged.total, "resolved": staged.merge.len(), "closed": closed}))
+    }
+
+    /// Send the blobs GitHub does not have yet (compared with `remote`), then make the complete tree. Returns the tree id.
+    fn upload(&self, full: &str, remote: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>) -> Result<String, String> {
+        for (path, (id, bytes)) in desired {
+            if remote.get(*path).is_some_and(|(r, _)| r == id) { continue; }
+            let (status, r) = self.api("POST", &format!("/repos/{full}/git/blobs"), Some(&json!({"content": STANDARD.encode(bytes), "encoding": "base64"})))?;
+            if status != 201 || r["sha"] != json!(id) { return Err(self.refused(status, &r, &format!("GitHub did not store {path} as sent"))); }
+        }
+        let rows: Vec<Value> = desired.iter().map(|(p, (id, _))| json!({"path": p, "mode": "100644", "type": "blob", "sha": id})).collect();
+        let (status, t) = self.api("POST", &format!("/repos/{full}/git/trees"), Some(&json!({"tree": rows})))?;
+        t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).map(String::from).ok_or_else(|| self.refused(status, &t, "GitHub refused the file list"))
+    }
+
+    /// GH-06: the snapshot could not be saved over a newer head. Keep it on GitHub as a commit on its own branch (parent: the version this computer
+    /// last had in common with GitHub, else the head it met), never on the main branch. The branch is named by the snapshot digest, so a repeated
+    /// attempt finds the same branch instead of making another. Always a `conflict` failure; the message says whether GitHub holds the version now.
+    fn preserve(&self, full: &str, entry: &Value, head: &str, remote: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>, digest: &str) -> String {
+        let name = format!("{CONFLICTS}{}", &digest[..16]);
+        let kept = (|| -> Result<(), String> {
+            let found = |gh: &Github| -> Result<Option<bool>, String> { // None: no such branch; Some(same content?)
+                let (status, r) = gh.api("GET", &format!("/repos/{full}/git/ref/heads/{name}"), None)?;
+                if status == 404 { return Ok(None); }
+                let sha = r["object"]["sha"].as_str().filter(|s| status == 200 && is_sha(s)).ok_or("GitHub could not read the conflict branch")?;
+                Ok(Some(same(&gh.tree(full, sha)?.1, desired)))
+            };
+            match found(self)? { Some(true) => return Ok(()), Some(false) => return Err("a different version already has its name".into()), None => {} }
+            let tree = self.upload(full, remote, desired)?;
+            let base = entry["head"].as_str().filter(|h| is_sha(h)).unwrap_or(head);
+            let login = self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null);
+            let record = json!({"format": "latex-local-conflict", "version": 1, "digest": digest, "base": entry["head"].as_str().filter(|h| is_sha(h)), "head": head, "by": login, "at": now()});
+            let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": format!("LaTeX Local unresolved conflict {}\n\n{record}", &digest[..12]), "tree": tree, "parents": [base]})))?;
+            let commit = c["sha"].as_str().filter(|s| status == 201 && is_sha(s)).ok_or_else(|| self.refused(status, &c, "GitHub refused the conflict copy"))?.to_string();
+            let (status, r) = self.api("POST", &format!("/repos/{full}/git/refs"), Some(&json!({"ref": format!("refs/heads/{name}"), "sha": commit})))?;
+            if status != 201 && status != 422 { return Err(self.refused(status, &r, "GitHub refused the conflict branch")); } // 422: it exists (an answer lost earlier); read it back below
+            if found(self)? == Some(true) { Ok(()) } else { Err("GitHub's copy could not be verified".into()) }
+        })();
+        match kept {
+            Ok(()) => self.fail("conflict", None, &format!("{CHANGED}: this computer's version is kept on GitHub as an unresolved conflict (branch {name}) and here. Resolve it in Settings › GitHub, here or on another computer")),
+            Err(e) => self.fail("conflict", None, &format!("{CHANGED}. This computer's version is kept only here for now ({}); it is offered to GitHub again on the next save", e.trim_end_matches('.'))),
+        }
+    }
+
+    /// The open conflict branches of a repository, by name and commit: (list, truncated).
+    fn conflict_refs(&self, full: &str) -> Result<(Vec<(String, String)>, bool), String> {
+        let (status, list) = self.api("GET", &format!("/repos/{full}/git/matching-refs/heads/{CONFLICTS}"), None)?;
+        if status == 404 { return Ok((Vec::new(), false)); }
+        let list = list.as_array().filter(|_| status == 200).ok_or_else(|| format!("GitHub could not list the conflicts ({status})"))?;
+        let refs: Vec<(String, String)> = list.iter().filter_map(|r| {
+            let name = r["ref"].as_str()?.strip_prefix("refs/heads/")?;
+            let sha = r["object"]["sha"].as_str().filter(|s| is_sha(s) && r["object"]["type"] == "commit")?;
+            (name.starts_with(CONFLICTS) && branch_ok(name)).then(|| (name.to_string(), sha.to_string()))
+        }).collect();
+        let truncated = refs.len() > MAX_CONFLICTS;
+        Ok((refs.into_iter().take(MAX_CONFLICTS).collect(), truncated))
+    }
+    /// GH-06: the unresolved conflicts of a bound project, each with what its commit records. A record that cannot be read is listed as such
+    /// (its files are still a complete snapshot); nothing in it is trusted beyond its shape.
+    pub(super) fn conflicts(&self, project: &str) -> Result<Value, String> {
+        let entry = self.bound(project)?; let (full, _) = self.repository(project, &entry, false)?;
+        let (refs, truncated) = self.conflict_refs(&full)?;
+        let mut out = Vec::new();
+        for (name, sha) in refs {
+            let (status, c) = self.api("GET", &format!("/repos/{full}/git/commits/{sha}"), None)?;
+            if status != 200 { continue; } // gone since it was listed
+            let record = c["message"].as_str().filter(|m| m.len() <= 4096).and_then(|m| m.split_once("\n\n")).and_then(|(_, r)| serde_json::from_str::<Value>(r.trim()).ok())
+                .filter(|r| r["format"] == "latex-local-conflict" && r["version"] == 1 && r["digest"].as_str().is_some_and(is_sha256));
+            let commit = |v: &Value| v.as_str().filter(|s| is_sha(s)).map(String::from);
+            out.push(match record {
+                Some(r) => json!({"branch": name, "commit": sha, "digest": r["digest"], "base": commit(&r["base"]), "head": commit(&r["head"]),
+                    "by": r["by"].as_str().filter(|l| valid_login(l)), "at": r["at"].as_u64(), "valid": true}),
+                None => json!({"branch": name, "commit": sha, "valid": false}),
+            });
+        }
+        Ok(json!({"conflicts": out, "truncated": truncated}))
     }
 
     fn blob(&self, full: &str, id: &str, size: u64) -> Result<Vec<u8>, String> {
@@ -218,7 +313,8 @@ impl Github {
             (None, Some(id)) => { let (full, branch) = self.reach(id, "this repository", false)?; (full, branch, None) }
             _ => return Err("Name a project or a repository".into()),
         };
-        let head = self.head(&full, &branch)?;
+        // GH-06: `commit` reads an older version (a conflict, or the common base) of the same repository; `manifest_only` stops after the manifest
+        let head = match &value["commit"] { Value::Null => self.head(&full, &branch)?, v => v.as_str().filter(|c| is_sha(c)).ok_or("Invalid commit")?.to_string() };
         let (_, remote) = self.tree(&full, &head)?;
         let plain = |p: &str| remote.get(p).filter(|(id, _)| id != "-");
         let (id, size) = plain(MARKER).ok_or("This repository has no LaTeX Local project in it")?;
@@ -231,6 +327,11 @@ impl Github {
         if *size > 4 * 1024 * 1024 { return Err("The snapshot manifest is too large".into()); }
         let manifest_bytes = self.blob(&full, id, *size)?;
         let manifest: Value = serde_json::from_slice(&manifest_bytes).map_err(|_| "Invalid snapshot manifest")?;
+        if value["manifest_only"] == true {
+            let listing = json!([{"path": SNAPSHOT, "size": manifest_bytes.len()}]);
+            self.pulled = Some(Pulled { files: BTreeMap::from([(SNAPSHOT.to_string(), manifest_bytes)]) });
+            return Ok(json!({"commit": head, "digest": manifest["digest"], "files": listing, "ignored": [], "project": project}));
+        }
         let mut wanted: Vec<(String, u64, String)> = Vec::new();
         let listed = manifest["files"].as_array().filter(|f| f.len() <= 1000).ok_or("Invalid snapshot manifest")?;
         let named = |item: &Value, fixed: Option<&str>| -> Result<(String, u64, String), String> {

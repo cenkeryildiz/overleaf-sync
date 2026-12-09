@@ -7,7 +7,7 @@ const HISTORY: &str = ".latex-local/history.json";
 const PDF: &str = ".latex-local/output.pdf";
 const REVIEW: &str = ".latex-local/review.json";
 fn hash(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
-fn digest(n: u32) -> String { format!("{n:064x}") }
+fn digest(n: u32) -> String { format!("{n:016x}{n:048x}") } // distinct in the first 16 digits too, like real digests (conflict branches are named by them)
 /// A bound project whose repository was just created: README and marker only, as provisioning leaves it.
 pub(super) fn bound() -> (Github, Rc<Fake>, PathBuf) {
     let (mut gh, fake, _, dir) = setup(); connect(&mut gh);
@@ -21,18 +21,23 @@ pub(super) fn bound() -> (Github, Rc<Fake>, PathBuf) {
     drop(g); (gh, fake, dir)
 }
 /// What the browser does: a manifest listing every file, then the bytes in small chunks.
-fn stage(gh: &mut Github, project: &str, files: &[(&str, &[u8])], n: u32) -> Result<(), String> {
+fn stage(gh: &mut Github, project: &str, files: &[(&str, &[u8])], n: u32) -> Result<(), String> { stage_with(gh, project, files, n, json!({})) }
+/// `extra` joins the push_begin arguments (GH-06: `expect` and `merge` of a resolution).
+pub(super) fn stage_with(gh: &mut Github, project: &str, files: &[(&str, &[u8])], n: u32, extra: Value) -> Result<(), String> {
     let listed = |f: &(&str, &[u8])| json!({"path": f.0, "size": f.1.len(), "sha256": hash(f.1)});
     let own: Vec<_> = files.iter().filter(|f| f.0 != HISTORY && f.0 != PDF && f.0 != REVIEW).map(listed).collect();
     let find = |p: &str| files.iter().find(|f| f.0 == p).map(|f| { let mut v = listed(f); v.as_object_mut().unwrap().remove("path"); v }).unwrap_or(Value::Null);
     let manifest = json!({"digest": digest(n), "files": own, "history": find(HISTORY), "pdf": find(PDF), "review": find(REVIEW)}).to_string().into_bytes();
     let mut all: Vec<(&str, &[u8])> = files.to_vec(); all.push((".latex-local/snapshot.json", &manifest));
-    gh.handle("github_push_begin", &json!({"project": project, "files": all.iter().map(listed).collect::<Vec<_>>()}))?;
+    let mut begin = json!({"project": project, "files": all.iter().map(listed).collect::<Vec<_>>()});
+    for (k, v) in extra.as_object().unwrap() { begin[k] = v.clone(); }
+    gh.handle("github_push_begin", &begin)?;
     for (path, bytes) in &all { for (i, chunk) in bytes.chunks(7).enumerate() { gh.handle("github_push_chunk", &json!({"path": path, "offset": i * 7, "data": STANDARD.encode(chunk)}))?; } }
     Ok(())
 }
 pub(super) fn push(gh: &mut Github, files: &[(&str, &[u8])], n: u32) -> Result<Value, String> { stage(gh, P, files, n)?; gh.handle("github_push_commit", &json!({})) }
 fn calls(fake: &Fake, key: &str) -> u32 { fake.git.borrow().calls.get(key).copied().unwrap_or(0) }
+pub(super) fn calls_of(fake: &Fake, key: &str) -> u32 { calls(fake, key) }
 pub(super) const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{article}\n"), ("figs/a.png", &[0, 1, 2, 255, 254])];
 
 #[test] fn git_blob_ids_match_git() {

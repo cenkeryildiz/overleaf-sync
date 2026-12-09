@@ -18,10 +18,10 @@ export const keepName = (path, taken, label = 'my version') => run('ot.keep_name
  * { unchanged, take: [{path, from:'mine'|'theirs'}], remove: [path], conflicts: [{path, kind:'both-changed'|'changed-deleted', keep:[...]}] }
  * plus `ops`: the file changes that turn `theirs` (the room) into the merged project, ready for fs() after confirmation.
  */
-export async function planMerge(base, mine, theirs) {
+export async function planMerge(base, mine, theirs, { label } = {}) { // label (GH-06): what to call `mine`'s version of a file both sides changed
   const digest = async map => Promise.all([...map].map(async ([p, b]) => [wire(p), await sha256(b)]));
   const [dm, dt] = await Promise.all([digest(mine), digest(theirs)]);
-  const plan = run('ot.plan_merge', { base: Object.fromEntries(Object.entries(base).map(([p, h]) => [wire(p), h])), mine: dm, theirs: dt });
+  const plan = run('ot.plan_merge', { base: Object.fromEntries(Object.entries(base).map(([p, h]) => [wire(p), h])), mine: dm, theirs: dt, ...(label ? { label } : {}) });
   plan.ops = plan.ops.map(op => op.kind === 'put' ? put(op.path, mine.get(op.of)) : op);
   return plan;
 }

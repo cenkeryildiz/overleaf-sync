@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { githubSync } from '../runtime/chrome-extension/github-sync.mjs';
-import { fakeRepoHost } from './fixtures/github-fake-host.mjs';
+import { fakeRepoHost, commit } from './fixtures/github-fake-host.mjs';
+import { listConflicts, reviewConflict, resolve, describe } from '../runtime/chrome-extension/github-merge.mjs';
 
 const ID = 'abcdef0123456789abcdef01', MIN = 60_000;
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
@@ -117,7 +118,7 @@ test('a changed repository is never overwritten; the revision stays queued and s
   const w = world(), a = await computer(w), repo = a.host.repo;
   a.text.value = 'mine'; a.touch(); await w.advance(5 * MIN); assert.equal(repo.commits, 1);
   repo.foreign = true; a.text.value = 'mine2'; a.touch(); await w.advance(5 * MIN);
-  assert.equal(repo.commits, 1); assert.equal(a.state().kind, 'conflict'); assert.match(a.state().message, /Nothing was uploaded/); assert.ok(a.queue.since);
+  assert.equal(repo.commits, 1); assert.equal(a.state().kind, 'conflict'); assert.match(a.state().message, /Nothing was overwritten/); assert.ok(a.queue.since);
   await w.advance(120 * MIN); assert.equal(repo.commits, 1);
 });
 
@@ -150,10 +151,10 @@ test('shared session: only the coordinator saves; when it leaves the next member
   // the coordinator leaves; the room elects the next member; both others learn of it
   a.crash(); live.coordinator = 'co'; live.succession = ['guest'];
   for (const x of [b, g]) { x.text.value = 'after handover\n'; x.touch(); x.roomChanged(); }
-  // `co` never saved or opened the repository, so its record of GitHub's latest commit is older: GitHub refuses, nothing is overwritten (GH-06 resolves this)
+  // `co` never saved or opened the repository, so it has no common version with GitHub: refused, nothing is overwritten, its version is kept as a conflict (GH-06)
   await w.advance(5 * MIN); assert.equal(repo.commits, 1, 'refused, not overwritten'); assert.equal(b.state().kind, 'conflict'); assert.ok(b.queue.since, 'kept');
   // a member that knows GitHub's latest commit (it saved, or opened it) takes over and saves once
-  b.host.state.projects[0].head = 'c1'; await b.refresh(); await w.advance(5 * MIN);
+  b.host.state.projects[0].head = commit(1); await b.refresh(); await w.advance(5 * MIN);
   assert.equal(repo.commits, 2, 'the new coordinator saved, once'); assert.equal(new TextDecoder().decode(repo.files.get('main.tex')), 'after handover\n');
   assert.equal(b.state().state, 'idle'); assert.equal(g.state().state, 'held');
   // the old coordinator reopens as a plain participant: its older queue does not push over the room's work
@@ -177,4 +178,119 @@ test('a project that is not linked, or a damaged stored record, is handled witho
   const b = await computer(w, { store }); assert.deepEqual([b.queue.mode, b.queue.minutes, b.queue.attempts, b.queue.saved, b.queue.blocked], ['auto', 5, 0, null, null]);
   const broken = { ...store, setMeta: async () => { throw Error('disk full'); } }, c = await computer(w, { store: broken }); c.text.value = 'k'; c.touch(); await w.advance(5 * MIN);
   assert.equal(c.host.repo.commits, 1, 'saving to GitHub does not depend on the local record being written'); assert.equal(c.state().persistError, 'disk full');
+});
+
+// ---- GH-06: competing saves, conflicts kept on GitHub, changes brought in from GitHub ------------------------------------------------------
+const enc = text => new TextEncoder().encode(text), dec = bytes => new TextDecoder().decode(bytes);
+/** An open project of several files, with the workspace's applyIncoming: a put never lands on an existing path, a text change only on one. */
+function tree(init) {
+  const files = new Map(Object.entries(init)); let touch = () => {};
+  const b64 = bytes => btoa(String.fromCharCode(...bytes));
+  return { files, set touch(fn) { touch = fn; },
+    snapshot: async () => ({ main: 'main.tex', compiler: 'pdflatex', folders: [], files: [...files].map(([path, v]) => typeof v === 'string' ? { path, content: v } : { path, data: b64(v) }), history: null, pdf: null }),
+    apply: async ops => { touch(); for (const op of ops) {
+      if (op.kind === 'text') { assert.equal(typeof files.get(op.path), 'string', `${op.path} is a text file here`); files.set(op.path, op.text); }
+      else if (op.kind === 'remove') assert.ok(files.delete(op.from), `${op.from} exists`);
+      else { assert.ok(!files.has(op.path), 'a put never overwrites'); files.set(op.path, op.doc ? dec(op.bytes) : op.bytes); }
+    } touch(); } };
+}
+/** A computer with a project of several files. `opened`: it opened GitHub's current version (GH-04 links it at that commit). */
+async function machine(w, repo, init, { store = memory(), opened = false } = {}) {
+  const p = tree(init), host = fakeRepoHost(ID, { repo }), owner = { dead: false };
+  if (opened) { const pulled = await host.github('pull', {}); await host.github('pull_end'); await host.github('adopt', { project: ID, repository_id: 77, commit: pulled.commit, digest: pulled.digest }); }
+  const c = await githubSync({ host, project: ID, store, snapshot: p.snapshot, apply: p.apply, now: w.now, timers: w.timers(owner), random: () => 0.5 }).start();
+  p.touch = () => c.touch(); w.all.push(c);
+  return Object.assign(c, { host, store, files: p.files, snapshot: p.snapshot, apply: p.apply, crash: () => { owner.dead = true; c.stop(); },
+    edit(path, value) { if (value === undefined) p.files.delete(path); else p.files.set(path, value); c.touch(); } });
+}
+const at = (repo, id) => new Map([...repo.versions.get(id).files].filter(([p]) => !p.startsWith('.latex-local/')).map(([p, b]) => [p, p.endsWith('.png') ? [...b] : dec(b)]));
+const BASE = { 'main.tex': 'base\n', 'old.tex': 'old\n', 'fig.png': Uint8Array.of(1, 2, 3) };
+
+test('GH-06: two accounts edit offline and save at once; the second version is kept on GitHub as a conflict, never over the first, and the base stays', async () => {
+  const w = world(), a = await machine(w, null, BASE), repo = a.host.repo;
+  a.touch(); await w.advance(5 * MIN); assert.equal(repo.commits, 1); const base = commit(1);
+  const b = await machine(w, repo, BASE, { opened: true });
+  // offline on both sides: an edit on both, an edit against a deletion, a binary change, a new file
+  a.edit('main.tex', 'A\n'); a.edit('old.tex'); a.edit('fig.png', Uint8Array.of(9));
+  b.edit('main.tex', 'B\n'); b.edit('old.tex', 'old, edited by B\n'); b.edit('b.tex', 'new from B\n');
+  await a.saveNow(); await w.advance(5 * MIN); // A reaches GitHub first
+  assert.equal(repo.commits, 2, 'one of them saved'); assert.equal(dec(repo.files.get('main.tex')), 'A\n', 'the first save stays the head');
+  assert.equal(b.state().kind, 'conflict'); assert.match(b.state().message, /kept on GitHub as an unresolved conflict/); assert.equal(b.files.get('main.tex'), 'B\n', 'nothing changed here');
+  const [kept] = await listConflicts(b.host, ID); assert.equal(kept.base, base); assert.equal(kept.head, commit(2));
+  assert.deepEqual(at(repo, kept.commit), new Map([['b.tex', 'new from B\n'], ['fig.png', [1, 2, 3]], ['main.tex', 'B\n'], ['old.tex', 'old, edited by B\n']]), 'the whole other version');
+  assert.deepEqual(at(repo, base), new Map([['fig.png', [1, 2, 3]], ['main.tex', 'base\n'], ['old.tex', 'old\n']]), 'the common base');
+  // retrying (the queue never retries a conflict by itself; a manual save does) keeps the same single conflict
+  await b.saveNow(); await w.advance(30 * MIN); assert.equal(repo.branches.size, 1); assert.equal(repo.commits, 2);
+});
+
+test('GH-06: a later participant on a third computer finds the conflict and resolves it with both originals offline; both versions stay in history', async () => {
+  const w = world(), a = await machine(w, null, BASE), repo = a.host.repo; a.touch(); await w.advance(5 * MIN);
+  const b = await machine(w, repo, BASE, { opened: true });
+  a.edit('main.tex', 'A\n'); a.edit('old.tex'); a.edit('fig.png', Uint8Array.of(9)); b.edit('main.tex', 'B\n'); b.edit('old.tex', 'old, edited by B\n'); b.edit('b.tex', 'new from B\n');
+  await a.saveNow(); await w.advance(5 * MIN); a.crash(); b.crash(); // A reached GitHub first; both leave
+  const c = await machine(w, repo, { 'main.tex': 'A\n', 'fig.png': Uint8Array.of(9) }, { opened: true });
+  const [found] = await listConflicts(c.host, ID), review = await reviewConflict(c.host, ID, found, await c.snapshot());
+  assert.equal(review.incoming, 'conflict', 'this computer has GitHub\'s head, so the other version comes in');
+  assert.deepEqual(describe(review.plan), ['From GitHub: b.tex', 'Kept as both versions: main.tex (the other one as main (from GitHub).tex)', 'Changed on one side and deleted on the other, kept: old.tex']);
+  assert.equal(c.files.size, 2, 'reviewing changes nothing');
+  const r = await resolve(c, review, c.apply); assert.equal(r.ok, true, r.message);
+  assert.deepEqual(at(repo, commit(3)), new Map([['b.tex', 'new from B\n'], ['fig.png', [9]], ['main (from GitHub).tex', 'B\n'], ['main.tex', 'A\n'], ['old.tex', 'old, edited by B\n']]));
+  assert.deepEqual(repo.versions.get(commit(3)).parents, [commit(2), found.commit], 'the resolution has both versions as parents');
+  assert.equal(repo.branches.size, 0); assert.equal(c.state().state, 'idle'); assert.equal(c.queue.merge, null);
+  // the original computer of the conflict reopens: it has changed nothing since, so it brings the resolution in instead of conflicting again
+  const back = await machine(w, repo, { 'main.tex': 'B\n', 'old.tex': 'old, edited by B\n', 'b.tex': 'new from B\n', 'fig.png': Uint8Array.of(1, 2, 3) }, { opened: true });
+  assert.equal(back.files.get('main.tex'), 'B\n'); back.edit('main.tex', 'A\n'); await w.advance(5 * MIN); // (it was linked at the resolution here; a plain edit now saves)
+  assert.equal(repo.commits, 4); assert.equal(back.state().state, 'idle');
+});
+
+test('GH-06: an unchanged computer brings in the newer version from GitHub; a computer that never opened the repository is refused, kept as a conflict and resolved', async () => {
+  const w = world(), a = await machine(w, null, BASE), repo = a.host.repo; a.touch(); await w.advance(5 * MIN);
+  const d = await machine(w, repo, BASE, { opened: true }); await w.advance(5 * MIN); assert.equal(d.state().state, 'idle');
+  a.edit('main.tex', 'newer\n'); a.edit('extra.tex', 'x\n'); a.edit('old.tex'); await w.advance(5 * MIN); assert.equal(repo.commits, 2);
+  d.touch(); await w.advance(5 * MIN); // its next save checks GitHub first
+  assert.deepEqual([...d.files.keys()].sort(), ['extra.tex', 'fig.png', 'main.tex']); assert.equal(d.files.get('main.tex'), 'newer\n');
+  assert.equal(d.host.state.projects[0].head, commit(2), 'GitHub\'s head is now its base'); assert.equal(repo.commits, 2, 'bringing in makes no commit');
+  // GH-03's gap: a saving computer that never opened the repository, with other content: kept as a conflict without a claimed base, then resolved
+  const e = await machine(w, repo, { 'main.tex': 'mine\n' }); e.touch(); await w.advance(5 * MIN);
+  assert.equal(e.state().kind, 'conflict'); assert.equal(repo.commits, 2);
+  const [found] = await listConflicts(e.host, ID); assert.equal(found.base, null);
+  const review = await reviewConflict(e.host, ID, found, await e.snapshot()); assert.equal(review.incoming, 'head');
+  assert.deepEqual(describe(review.plan), ['From GitHub: extra.tex, fig.png', 'Kept as both versions: main.tex (the other one as main (from GitHub).tex)']);
+  assert.equal((await resolve(e, review, e.apply)).ok, true);
+  assert.deepEqual(at(repo, commit(3)), new Map([['extra.tex', 'x\n'], ['fig.png', [1, 2, 3]], ['main (from GitHub).tex', 'newer\n'], ['main.tex', 'mine\n']]));
+  // the same content on a new computer is simply adopted: nothing to resolve
+  const f = await machine(w, repo, Object.fromEntries([...e.files])); f.touch(); await w.advance(5 * MIN); assert.equal(f.state().state, 'idle'); assert.equal(repo.commits, 3);
+});
+
+test('GH-06: crashes before or after keeping a conflict, or after applying a resolution, lose nothing; malformed or moved versions are never applied', async () => {
+  const w = world(), a = await machine(w, null, BASE), repo = a.host.repo; a.touch(); await w.advance(5 * MIN);
+  const store = memory(), b = await machine(w, repo, BASE, { opened: true, store });
+  a.edit('main.tex', 'A\n'); await w.advance(5 * MIN);
+  // before: GitHub cannot take the conflict; the version stays here, honestly reported, and is offered again
+  repo.faults.push({ op: 'preserve', message: 'GitHub could not be reached' }); b.edit('main.tex', 'B\n'); await w.advance(5 * MIN);
+  assert.match(b.state().message, /kept only here/); assert.equal(repo.branches.size, 0); assert.equal(b.files.get('main.tex'), 'B\n');
+  await b.saveNow(); assert.match(b.state().message, /kept on GitHub/); assert.equal(repo.branches.size, 1);
+  // after: a crash once it was kept; the reopened computer finds the same conflict, no second one
+  b.crash(); const b2 = await machine(w, repo, { ...BASE, 'main.tex': 'B\n' }, { store }); b2.host.state.projects[0].head = commit(1); b2.host.state.projects[0].digest = b.host.state.projects[0].digest;
+  await b2.saveNow(); assert.equal(repo.branches.size, 1);
+  const [found] = await listConflicts(b2.host, ID);
+  // a version on GitHub whose files do not match its manifest is refused before anything here changes
+  const good = repo.versions.get(found.commit).files, bad = new Map(good); bad.set('main.tex', enc('tampered\n')); repo.versions.get(found.commit).files = bad;
+  const c = await machine(w, repo, { 'main.tex': 'A\n', 'old.tex': 'old\n', 'fig.png': Uint8Array.of(1, 2, 3) }, { opened: true });
+  await assert.rejects(reviewConflict(c.host, ID, found, await c.snapshot()), /does not match the snapshot/); assert.equal(c.files.get('main.tex'), 'A\n');
+  repo.versions.get(found.commit).files = good;
+  // a resolution applied here and then a crash before it was saved: reopening keeps it queued with its head and conflict, and saving closes it
+  const review = await reviewConflict(c.host, ID, found, await c.snapshot());
+  repo.faults.push({ op: 'push_begin', kind: 'transient', message: 'GitHub is unreachable from this network' });
+  assert.equal((await resolve(c, review, c.apply)).ok, false); assert.equal(c.files.get('main (from GitHub).tex'), 'B\n', 'applied here');
+  assert.deepEqual(c.queue.merge, { head: commit(2), commits: [found.commit] });
+  c.crash(); const cStore = c.store, c2 = await machine(w, repo, Object.fromEntries([...c.files]), { store: cStore }); Object.assign(c2.host.state.projects[0], c.host.state.projects[0]);
+  assert.deepEqual(c2.queue.merge, { head: commit(2), commits: [found.commit] }, 'the resolution survived the crash');
+  assert.equal((await c2.saveNow()).ok, true); assert.equal(repo.branches.size, 0); assert.deepEqual(repo.versions.get(commit(3)).parents, [commit(2), found.commit]);
+  // a resolution reviewed against a head that moved since is refused, and must be reviewed again
+  a.host.state.projects[0].head = commit(3); a.edit('main.tex', 'A again\n');
+  const d = await machine(w, repo, Object.fromEntries([...c.files]), { opened: true });
+  a.touch(); await w.advance(5 * MIN); assert.equal(repo.commits, 4); // GitHub moves on after d's review
+  await d.resolving({ head: commit(3), commits: [found.commit] });
+  const moved = await d.saveNow(); assert.equal(moved.ok, false); assert.match(moved.message, /changed on GitHub again/); assert.equal(d.queue.merge, null, 'reviewed again, never pushed as an old resolution');
 });

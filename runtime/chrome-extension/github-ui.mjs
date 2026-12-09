@@ -4,6 +4,7 @@
 import { settingRow } from './this-computer.mjs';
 import { texHost } from './lan-compile.mjs';
 import { buildSnapshot, pushSnapshot, pullSnapshot } from './github-snapshot.mjs';
+import { listConflicts, reviewConflict, resolve, describe } from './github-merge.mjs';
 
 const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
 const button = (textContent, onclick) => el('button', { type: 'button', className: 'btn btn-secondary btn-sm', textContent, onclick });
@@ -20,7 +21,10 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   const project = settingRow({ id: 'github-project', title: 'Store this project on GitHub', control: el('span') });
   const saving = settingRow({ id: 'github-snapshot', title: 'Save to GitHub', control: el('span') });
   const auto = settingRow({ id: 'github-auto', title: 'Save to GitHub automatically', description: 'Saves this project in the background while you work. Editing and compiling here keep working without a connection; a save that cannot reach GitHub is kept and tried again.', control: el('span') });
-  saving.row.hidden = auto.row.hidden = true;
+  // GH-06 (approved design, 9 December 2026): an unresolved conflict on GitHub is named here, reviewed, and applied only on confirmation.
+  const conflict = settingRow({ id: 'github-conflict', title: 'Unresolved conflict on GitHub', control: el('span') });
+  const note = conflict.row.querySelector('.ide-setting-description'); if (note?.style) note.style.whiteSpace = 'pre-line'; // one change per line
+  saving.row.hidden = auto.row.hidden = conflict.row.hidden = true;
   const control = row => row.row.querySelector('.ide-setting-input');
   let polling = 0; // generation: a newer connect or a disconnect stops an older poll loop
 
@@ -40,7 +44,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (bound?.state === 'bound') {
       project.describe(`Linked to the private repository ${bound.repository}.`);
       set(project, el('a', { href: `https://github.com/${bound.repository}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open on GitHub' }));
-      renderAuto(); await renderSaving(bound);
+      renderAuto(); await renderSaving(bound); await renderConflict();
       return;
     }
     project.describe('Creates a private repository in your GitHub account for this project. Saving to it uploads the project’s files, its PDF and its edit history to GitHub, a third-party service; people you add to the repository can read them. Editing and compiling here keep working offline.');
@@ -103,8 +107,41 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     saving.describe(remote.error ? `GitHub could not be checked: ${remote.error.message}.${tail}`
       : local.error ? `This project could not be read for saving: ${local.error.message}`
       : !bound.digest ? 'Not saved to GitHub yet.'
-      : remote.changed ? `Changed on GitHub since this computer last saved. Saving is blocked so nothing is overwritten: use Open from GitHub to get that version as a copy.${tail}`
+      : remote.changed ? `Changed on GitHub since this computer last saved. Saving brings that version in when nothing changed here; otherwise both versions are kept on GitHub and nothing is overwritten.${tail}`
       : local.digest === bound.digest ? `Synchronized with GitHub.${tail}` : `Changed here since the last save; not on GitHub yet.${tail}`);
+  };
+  let review = null; // the conflict being reviewed: { plan, head, conflict, incoming }
+  const renderConflict = async () => {
+    const id = context.project(), set = (...nodes) => control(conflict).replaceChildren(...nodes);
+    const list = await listConflicts(host, id).catch(() => null);
+    conflict.row.hidden = !list?.length; if (!list?.length) { review = null; return; }
+    const first = list[0], when = first.at ? new Date(first.at * 1000).toLocaleString() : 'an unknown time';
+    const intro = `Another version was saved on ${when}${first.by ? ` by ${first.by}` : ''} while this one was being edited. Both versions are kept on GitHub.${list.length > 1 ? ` ${list.length - 1} more after this one.` : ''}`;
+    if (review?.conflict.commit !== first.commit) review = null;
+    if (!review) {
+      conflict.describe(intro);
+      const open = button('Review conflict', async () => {
+        open.disabled = true; conflict.describe('Reading both versions…');
+        try { review = await reviewConflict(host, id, first, await context.snapshot()); } catch (error) { conflict.describe(`${intro}\n${error.message}`); open.disabled = false; return; }
+        await renderConflict();
+      });
+      open.disabled = !context.sync || !context.applyIncoming || !!context.shared?.();
+      if (context.shared?.()) conflict.describe(`${intro}\nStop sharing to resolve it here, or resolve it on another computer.`);
+      return set(open);
+    }
+    const lines = describe(review.plan);
+    conflict.describe([intro, ...(lines.length ? lines : ['Both versions have the same files: resolving only records that on GitHub.'])].join('\n'));
+    const apply = button('Apply and save', async () => {
+      apply.disabled = later.disabled = true; conflict.describe('Applying and saving…');
+      try {
+        const r = await resolve(context.sync, review, context.applyIncoming); review = null;
+        if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save');
+        last = 'Conflict resolved and saved to GitHub; both versions stay in its history.';
+      } catch (error) { review = null; last = `The conflict is not resolved yet: ${error.message.replace(/\.$/, '')}. Changes already applied here are kept and saved with the next try.`; }
+      await render();
+    });
+    const later = button('Not now', () => { review = null; renderConflict(); });
+    set(apply, later);
   };
   const connect = async () => {
     const mine = ++polling;
@@ -122,5 +159,5 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     if (mine === polling) await render();
   };
   await render();
-  return [account.row, project.row, saving.row, auto.row];
+  return [account.row, project.row, saving.row, conflict.row, auto.row];
 }
