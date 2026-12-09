@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const origin = 'http://127.0.0.1:9';
 const dir = new URL('../../runtime/browser-recovery/', import.meta.url);
-const served = new Set(['offline-toolbar.js', 'project-store.js', 'native-workspace.mjs', 'project-compile.mjs', 'project-zip.mjs', 'client-zip.mjs', 'synctex-parser.mjs']);
+const served = new Set(['offline-toolbar.js', 'project-store.js', 'native-workspace.mjs', 'project-compile.mjs', 'project-zip.mjs', 'core.mjs', 'core.wasm', 'client-zip.mjs', 'synctex-parser.mjs']);
 const shell = (script, module = false) => `<!doctype html><meta charset="utf-8"><meta name="ol-user" content='{"_id":"${'a'.repeat(24)}","email":"x@example.test"}'>
 <div id="local-bar"><div id="local-status"></div></div>${[].map(n => `<button id="local-${n}"></button>`).join('')}
 <script src="/recovery/offline-toolbar.js"></script><script src="/recovery/project-store.js"></script>${script ? `<script ${module ? 'type="module" ' : ''}src="${script}"></script>` : ''}`;

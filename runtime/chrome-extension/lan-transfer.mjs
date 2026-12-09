@@ -19,11 +19,14 @@ export const validPath = value => run('transfer.valid_path', { path: wire(value)
 export const pathKey = path => run('transfer.path_key', { path: path.toWellFormed() });      // case-insensitive file systems must not see duplicates
 export const encode = bytes => text.decode(call('transfer.encode', null, bytes).bytes);
 export const decode = string => call('transfer.decode', null, chars(string)).bytes;
-const digest = bytes => call('transfer.sha256', null, bytes).result;
-export const sha256 = async bytes => digest(bytes);
-const hashParts = async bytes => call('transfer.parts', null, bytes).result;   // { sha256, parts: [sha256 of each PART-sized piece] }
-const EMPTY = digest(new Uint8Array(0));
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
+// Whole-file digests stay on the platform's crypto: asynchronous and off the page's thread, so a 32 MB file never freezes typing.
+export const sha256 = async bytes => hex(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+const hashParts = async bytes => {   // { sha256, parts: [sha256 of each PART-sized piece] }
+  const parts = []; for (let at = 0; at < bytes.length; at += PART) parts.push(sha256(bytes.subarray(at, at + PART)));
+  return { sha256: await sha256(bytes), parts: await Promise.all(parts) };
+};
+const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';   // SHA-256 of no bytes
 const randomId = () => hex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
 
 /** Throws unless the manifest is one both sides accept: bounded, unique, non-conflicting, internally consistent. */

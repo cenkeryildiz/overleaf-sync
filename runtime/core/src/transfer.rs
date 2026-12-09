@@ -116,9 +116,6 @@ pub fn call(name: &str, args: &Value, bytes: &[u8]) -> crate::Output {
         "check_parts" => check_parts(args).and_then(|_| ok(Value::Null)),
         "encode" => Ok((Value::Null, base64_encode(bytes))),
         "decode" => Ok((Value::Null, base64_decode(bytes)?)),
-        "sha256" => ok(json!(crate::sha256_hex(bytes))),
-        // one pass over a file: its digest and the digest of each PART-sized piece (the sender's offer, the receiver's resume)
-        "parts" => ok(json!({"sha256": crate::sha256_hex(bytes), "parts": bytes.chunks(PART as usize).map(crate::sha256_hex).collect::<Vec<_>>()})),
         "accept_chunk" => Ok((Value::Null, accept_chunk(args, bytes)?)),
         "accept_part" => Ok((Value::Null, accept_part(args, bytes)?)),
         _ => Err(format!("Unknown transfer operation: {name}")),
@@ -195,9 +192,6 @@ mod tests {
         assert_eq!(accept_part(&json!({"size": 100, "at": 0, "h": H}), &base64_encode(&piece)).unwrap_err(), "Chunk content does not match manifest");
     }
     #[test] fn dispatch_ops() {
-        let (v, _) = crate::dispatch("transfer.parts", &Value::Null, &vec![1u8; PART as usize + 1]).unwrap();
-        assert_eq!(v["parts"].as_array().unwrap().len(), 2);
-        assert_eq!(crate::dispatch("transfer.sha256", &Value::Null, b"").unwrap().0, H);
         assert_eq!(crate::dispatch("transfer.limits", &Value::Null, b"").unwrap().0["PART"], 65536);
         assert!(crate::dispatch("transfer.nope", &Value::Null, b"").is_err());
     }
