@@ -341,12 +341,15 @@ impl Github {
             let (size, digest) = (item["size"].as_u64().ok_or("Invalid snapshot manifest")?, item["sha256"].as_str().filter(|d| is_sha256(d)).ok_or("Invalid snapshot manifest")?);
             path_ok(path)?; Ok((path.to_string(), size, digest.to_string()))
         };
-        for item in listed { wanted.push(named(item, None)?); }
-        if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(HISTORY))?); }
-        if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(PDF))?); }
-        if manifest["review"].is_object() { wanted.push(named(&manifest["review"], Some(REVIEW))?); }
-        // GH-07: `only` reads just these files of that version (at most 8), none of them larger than `max_bytes`: a file is checked against the manifest before it is fetched
+        // GH-07: `only` reads just these project files of that version (at most 8), none of them larger than `max_bytes`: a file is checked against the manifest before it is fetched.
+        // The saved edit history, PDF and review log are never part of such a read (an agent's or a comparison's), only the project's own files.
         let only: Option<Vec<&str>> = match &value["only"] { Value::Null => None, v => Some(v.as_array().filter(|a| (1..=8).contains(&a.len())).and_then(|a| a.iter().map(Value::as_str).collect()).ok_or("Invalid file list")?) };
+        for item in listed { wanted.push(named(item, None)?); }
+        if only.is_none() {
+            if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(HISTORY))?); }
+            if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(PDF))?); }
+            if manifest["review"].is_object() { wanted.push(named(&manifest["review"], Some(REVIEW))?); }
+        }
         if let Some(only) = &only {
             if let Some(missing) = only.iter().find(|p| !wanted.iter().any(|w| w.0 == **p)) { return Err(format!("{missing} is not in that version")); }
             wanted.retain(|w| only.contains(&w.0.as_str()));
