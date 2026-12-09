@@ -44,11 +44,44 @@ fn settings_path() -> PathBuf {
 fn save_directory(directory: &Path) -> Result<Value, String> {
     let bin = tex::validate_bin(directory)?;
     let path = settings_path(); fs::create_dir_all(path.parent().ok_or("Invalid settings path")?).map_err(|_| "Settings directory unavailable")?;
-    let temporary = path.with_extension("json.new");
+    let temporary = path.with_extension("json.new"); let _ = fs::remove_file(&temporary); // a write cut short earlier
+    let mut record = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    record["version"] = json!(record["version"].as_u64().unwrap_or(0).max(SETTINGS_VERSION)); record["tex_directory"] = json!(bin); // other keys, and a newer version, stay as they were
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).map_err(|_| "Settings write unavailable")?;
-    file.write_all(json!({"tex_directory": bin}).to_string().as_bytes()).map_err(|_| "Settings write failed")?;
+    file.write_all(record.to_string().as_bytes()).map_err(|_| "Settings write failed")?;
     file.sync_all().map_err(|_| "Settings sync failed")?; fs::rename(temporary, path).map_err(|_| "Settings update failed")?;
     Ok(json!({"directory": bin}))
+}
+/// GH-09: the version of this helper's device-local settings records, one number for the folder: settings.json (the TeX choice) carries it;
+/// research.json keeps its own `version` and github.json is a journal keyed by project, both read exactly as before.
+const SETTINGS_VERSION: u64 = 1;
+/// Brings settings.json to SETTINGS_VERSION without losing a value: the new record is written beside the old one, read back and compared, and only
+/// then renamed over it (one atomic switch). A missing, damaged, newer or interrupted record leaves the old file as it was. Nothing here grants
+/// anything: only `tex_directory` is ever interpreted afterwards and unknown keys are carried through, never read. Returns {state, version} for the status.
+fn migrate_settings() -> Value {
+    let path = settings_path();
+    let report = |state: &str, version: Value| json!({"state": state, "version": version});
+    let old = match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) { Ok(Value::Object(old)) => old, _ => return report("kept", Value::Null) },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return report("none", json!(SETTINGS_VERSION)),
+        Err(_) => return report("kept", Value::Null),
+    };
+    match old.get("version") {
+        None => (),
+        Some(version) => return match version.as_u64() {
+            Some(SETTINGS_VERSION) => report("current", json!(SETTINGS_VERSION)),
+            Some(newer) if newer > SETTINGS_VERSION => report("newer", json!(newer)),
+            _ => report("kept", Value::Null),
+        },
+    }
+    let mut next = old; next.insert("version".into(), json!(SETTINGS_VERSION));
+    let expected = Value::Object(next);
+    let temporary = path.with_extension("json.new"); let _ = fs::remove_file(&temporary); // a migration cut short earlier
+    let written = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)
+        .and_then(|mut file| file.write_all(expected.to_string().as_bytes()).and_then(|_| file.sync_all()));
+    let intact = written.is_ok() && fs::read(&temporary).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).as_ref() == Some(&expected);
+    if intact && fs::rename(&temporary, &path).is_ok() { return report("migrated", json!(SETTINGS_VERSION)); }
+    let _ = fs::remove_file(&temporary); report("kept", Value::Null)
 }
 /// The installation the participant chose explicitly (never a guess); None until they choose one.
 fn configured() -> Option<PathBuf> {
@@ -156,6 +189,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
     let mut stage: Option<Job> = None;
     let mut running: Option<Running> = None;
     let mut github = github::Github::production(settings_path().with_file_name("github.json"));
+    let settings = migrate_settings(); // once per connection; a current record is only read
     loop {
         let mut header = [0; 4];
         match input.read_exact(&mut header) { Ok(()) => (), Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break, Err(_) => return Err("Input closed".into()) }
@@ -169,7 +203,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
         let result: Result<Value, String> = (|| {
             match text(&value, "op")? {
                 "status" => { let directory = configured(); Ok(json!({"directory": directory, "engines": directory.as_deref().map(engines).unwrap_or_default(),
-                    "detected": detected(), "sandbox": Path::new("/usr/bin/sandbox-exec").exists()})) },
+                    "detected": detected(), "sandbox": Path::new("/usr/bin/sandbox-exec").exists(), "settings": settings})) },
                 "select" => { // an explicit choice from the detected list or a typed folder
                     if running.is_some() { return Err("Stop compilation before choosing TeX".into()); }
                     let path = Path::new(text(&value, "path")?);
