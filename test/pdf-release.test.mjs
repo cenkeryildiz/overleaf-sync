@@ -33,7 +33,7 @@ async function compiler() {
     this.setExport('BusyTexRunner', class { constructor() { events.push('start'); } initialize() { return Promise.resolve(); } terminate() { events.push('terminate'); } });
     for (const name of ['PdfLatex', 'XeLatex', 'LuaLatex']) this.setExport(name, class { compile() { return Promise.resolve({ success: true, pdf: 1, synctex: 1, logs: [] }); } });
   }, { context });
-  const parser = new vm.SyntheticModule(['parseSyncTex'], function () { this.setExport('parseSyncTex', () => null); }, { context });
+  const parser = new vm.SyntheticModule(['navigation', 'forward', 'backward'], function () { for (const name of ['navigation', 'forward', 'backward']) this.setExport(name, () => null); }, { context });
   const module = new vm.SourceTextModule(readFileSync(new URL('../runtime/browser-recovery/project-compile.mjs', import.meta.url), 'utf8'), { context });
   await module.link(name => name.includes('synctex') ? parser : sdk); await module.evaluate();
   const advance = ms => { now += ms; for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.fn(); } };

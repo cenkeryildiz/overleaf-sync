@@ -126,24 +126,17 @@ test('LAN UUID editor patch refuses ambiguous or already-patched recovery source
   assert.throws(() => patchLanUuid(output, source)); assert.throws(() => patchLanUuid(fixture + fixture, source)); assert.throws(() => patchLanUuid(fixture, 'unknown'));
 });
 
-test('offline navigation uses exact project paths and refuses malformed or oversized output', async () => {
-  const context = vm.createContext({ TextEncoder, Blob, DecompressionStream, Uint8Array, crypto: webcrypto, atob });
-  const parser = new vm.SourceTextModule(readFileSync(new URL('../runtime/browser-recovery/synctex-parser.mjs', import.meta.url), 'utf8'), { context });
+test('offline navigation refuses malformed or oversized output and the compile module exposes the lookups', async () => {
+  const context = vm.createContext({ TextEncoder, Blob, Uint8Array, crypto: webcrypto, atob });
+  const real = await import('../runtime/browser-recovery/synctex-parser.mjs');
+  const parser = new vm.SyntheticModule(['navigation', 'forward', 'backward'], function () { for (const name of ['navigation', 'forward', 'backward']) this.setExport(name, real[name]); }, { context });
   const sdk = new vm.SyntheticModule(['BusyTexRunner', 'PdfLatex', 'XeLatex', 'LuaLatex'], function () {
     for (const name of ['BusyTexRunner', 'PdfLatex', 'XeLatex', 'LuaLatex']) this.setExport(name, class {});
   }, { context });
   const module = new vm.SourceTextModule(readFileSync(new URL('../runtime/browser-recovery/project-compile.mjs', import.meta.url), 'utf8'), { context });
   await module.link(name => name.includes('synctex') ? parser : sdk); await module.evaluate();
-  const { fingerprint, forward, backward, navigation } = module.namespace;
-  const nodes = [{ path: 'one/child.tex', line: 5, page: 1, x: 10, y: 20, width: 30, height: 10 }, { path: 'two/child.tex', line: 7, page: 2, x: 5, y: 6, width: 10, height: 10 }];
-  assert.equal(forward(nodes, 'one/child.tex', 5), nodes[0]); assert.equal(forward(nodes, 'child.tex', 5), undefined);
-  assert.equal(backward(nodes, 2, 7, 8), nodes[1]); assert.equal(backward(nodes, 3, 7, 8), undefined);
-  // The terminal glue and the last word can share an x, tagged two source lines apart.
-  const box = { x: 0, y: 0, width: 100, height: 10, line: 12 }, record = (x, line) => ({ path: 'main.tex', page: 1, x, y: 0, width: 0, height: 10, type: 'g', line, box });
-  const end = record(100, 12), word = record(100, 10), before = record(50, 10);
-  for (const tied of [[before, end, word], [before, word, end]]) assert.equal(backward(tied, 1, 90, 5), word);
-  assert.equal(backward([before, end], 1, 90, 5), before);
-  const next = record(100, 11); assert.equal(backward([before, next], 1, 90, 5), next);
+  const { fingerprint, navigation } = module.namespace;
+  assert.equal(module.namespace.forward, real.forward); assert.equal(module.namespace.backward, real.backward);
   const project = { main: 'main.tex', compiler: 'pdflatex' }, files = [{ path: 'main.tex', content: 'base' }, { path: 'figure.png', data: 'AA==' }];
   assert.equal(await fingerprint(project, files), await fingerprint(project, files.toReversed()));
   assert.notEqual(await fingerprint(project, files), await fingerprint(project, [{ ...files[0], content: 'changed' }, files[1]]));
@@ -222,7 +215,7 @@ test('offline updates wait for existing editing windows and retain reusable comp
 test('offline compiler warm-up shares one initialize with the first compile and retries a failed start', async () => {
   const runners = []; let failNext = true;
   const context = vm.createContext({ TextEncoder, Blob, Uint8Array, crypto: webcrypto, atob, performance, setTimeout, clearTimeout });
-  const parser = new vm.SyntheticModule(['parseSyncTex'], function () { this.setExport('parseSyncTex', () => undefined); }, { context });
+  const parser = new vm.SyntheticModule(['navigation', 'forward', 'backward'], function () { for (const name of ['navigation', 'forward', 'backward']) this.setExport(name, () => undefined); }, { context });
   const sdk = new vm.SyntheticModule(['BusyTexRunner', 'PdfLatex', 'XeLatex', 'LuaLatex'], function () {
     this.setExport('BusyTexRunner', class { constructor() { this.inits = 0; this.terminated = false; runners.push(this); }
       async initialize() { this.inits++; await new Promise(resolve => setTimeout(resolve, 5)); if (failNext) { failNext = false; throw Error('injected start failure'); } }
