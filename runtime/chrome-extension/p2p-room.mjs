@@ -135,7 +135,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
   ctx.retired = host.room.retired;
   const beat = setInterval(() => host.room.broadcast({ t: 'beat' }).catch(() => {}), HEARTBEAT); beat.unref?.();
   const stop = host.stop; host.stop = (...a) => { clearInterval(beat); return stop(...a); };
-  return { host, helper, apply };
+  return { host, helper, apply, succession };
 }
 
 /**
@@ -173,6 +173,8 @@ function facade(ctx) {
     get members() { return ctx.membership?.members ?? []; },
     get me() { return ctx.identity.key; },
     get owner() { return ctx.membership?.owner === ctx.identity.key; },
+    /** GH-03: what the GitHub saving rule needs (github.sync_publisher): who coordinates, each member's role and the take-over order of those present. */
+    get publishView() { return { me: ctx.identity.key, coordinator: coord ? ctx.identity.key : ctx.claim?.key ?? null, roles: Object.fromEntries((ctx.membership?.members ?? []).map(m => [m.key, m.role])), succession: coord ? coord.succession() : ctx.succession ?? [] }; },
     get ownerKey() { return ctx.membership?.owner; },
     get frozen() { return !!ctx.membership?.frozen; },
     get session() { return session(); },

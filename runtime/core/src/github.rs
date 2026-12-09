@@ -5,6 +5,8 @@
 //! (paths sort by UTF-16 code unit, as JavaScript did, so snapshots already on GitHub keep verifying).
 use serde_json::{json, Map, Value};
 
+mod sync; // GH-03: the durable save queue, retry policy and who saves for a shared project
+
 pub const META: &str = ".latex-local/";
 pub const HISTORY: &str = ".latex-local/history.json";
 pub const PDF: &str = ".latex-local/output.pdf";
@@ -138,6 +140,7 @@ pub fn call(name: &str, args: &Value, _bytes: &[u8]) -> crate::Output {
         "review_json" => json!({"text": review_json(&args["entries"])?}),
         "build" => build(args)?,
         "check" => { check(&args["manifest"], args["reviewMax"].as_u64().ok_or("Invalid review limit")?)?; json!({}) }
+        n if n.starts_with("sync_") => return sync::call(&n[5..], args),
         _ => return Err(format!("Unknown github operation: {name}")),
     };
     Ok((value, Vec::new()))

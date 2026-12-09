@@ -103,3 +103,19 @@ test('Open from GitHub makes a new copy and never touches the open project; a sh
   assert.match(rows.line(), /Not available in a shared session/); assert.ok(buttons(rows.save).every(b => b.disabled));
   assert.ok(host.repo.calls.every(op => op !== 'connect'), 'no tokens or credentials cross this boundary'); assert.ok(shared.host.repo.calls.every(op => !op.startsWith('push')));
 });
+
+// GH-03: with the background saver present, the choice is one list stored with the project and Save now goes through the saver's queue.
+test('automatic saving: one plain list of choices, Save now uses the saver, and a computer that is not the saving one cannot save', async () => {
+  const { githubSync } = await import('../runtime/chrome-extension/github-sync.mjs');
+  const data = new Map(), store = { getMeta: async (p, k) => data.get(p + k) ?? null, setMeta: async (p, k, v) => { data.set(p + k, structuredClone(v)); return true; } };
+  let room = null; const { host, context } = linked();
+  const sync = await githubSync({ host, project: ID, store, snapshot: context.snapshot, room: () => room, timers: { set: () => 0, clear: () => {} } }).start();
+  Object.assign(context, { sync, host });
+  const rows = await githubRows(context, host), auto = rows[3], select = auto.find('select')[0];
+  assert.equal(auto.hidden, false); assert.deepEqual(select.children.map(o => o.textContent), ['Every 5 minutes', 'Every 15 minutes', 'Every hour', 'Only when I press Save']); assert.equal(select.value, 'auto:5');
+  select.value = 'manual:5'; await select.onchange(); await new Promise(r => setTimeout(r, 5)); assert.deepEqual([sync.queue.mode, sync.queue.minutes], ['manual', 5]); assert.equal(data.get(ID + 'github').mode, 'manual');
+  const { save, line } = await shown(context, host);
+  await buttons(save)[0].onclick(); assert.match(line(), /Saved to GitHub \(\d+ files\), and read back to check\./); assert.equal(host.repo.commits, 1); assert.equal(sync.state().state, 'idle');
+  room = { me: 'b', coordinator: 'a', roles: { a: 'copy', b: 'copy' }, succession: ['b'] }; sync.roomChanged();
+  const held = await shown(context, host); assert.match(held.line(), /Another computer in this session saves/); assert.ok(buttons(held.save).every(b => b.disabled === true || b.textContent !== 'Save to GitHub now'));
+});
