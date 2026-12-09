@@ -27,7 +27,8 @@ Microsoft Edge Dev
 Microsoft Edge Canary
 BraveSoftware/Brave-Browser
 BraveSoftware/Brave-Browser-Beta
-Vivaldi"
+Vivaldi
+Arc/User Data"
 
 # AI agents are set up through their own commands, so this script never edits their settings itself. Output is dropped: it may quote settings.
 # newest <pattern>: the copy bundled with the agent's VS Code extension
@@ -47,6 +48,10 @@ if [ "${1:-}" = "--uninstall" ]; then
     if [ -x "$program" ]; then "$program" remove-vscode "$VSCODE_MCP" || echo "VS Code: remove \"latex-local\" with the command MCP: Open User Configuration."; break; fi
   done
   echo "$BROWSERS" | while IFS= read -r browser; do for host in $NAME $OLD_NAMES; do rm -f -- "$SUPPORT/$browser/NativeMessagingHosts/$host.json"; done; done
+  if [ -x "$BINARY" ] && "$FIREWALL" --getglobalstate 2>/dev/null | grep -q enabled && "$FIREWALL" --listapps 2>/dev/null | grep -qF "$BINARY"; then   # only an entry that is there, and only if asked
+    if [ -r /dev/tty ] && [ -w /dev/tty ]; then printf 'Remove the helper from the firewall list too? Your password is asked. [y/N] ' >/dev/tty; read -r answer </dev/tty || answer=n; else answer=n; fi
+    case "$answer" in y|Y|yes|YES) sudo "$FIREWALL" --remove "$BINARY" >/dev/null || echo "Firewall entry not removed; run: sudo $FIREWALL --remove \"$BINARY\"" ;; esac
+  fi
   rm -f -- "$BINARY" "$APP_DIR/settings.json"; for program in $OLD_PROGRAMS; do rm -f -- "$APP_DIR/$program"; done; rm -f -- "$APP_DIR/agent/"*.sock; rmdir -- "$APP_DIR/agent" 2>/dev/null || true; rmdir -- "$APP_DIR" 2>/dev/null || true
   echo "Removed the sharing helper and its browser registrations."
   exit 0
@@ -98,15 +103,22 @@ if [ -f "$BINARY" ]; then
   fi
   tool=$(find_code) || true
   if [ -n "$tool" ]; then
+    [ -f "$VSCODE_MCP" ] && quiet "$BINARY" remove-vscode "$VSCODE_MCP"   # an entry from the four-program helper names a program that is gone; removing ours first keeps this repeatable
     if quiet "$tool" --add-mcp "{\"name\":\"latex-local\",\"type\":\"stdio\",\"command\":\"$BINARY\",\"args\":[\"mcp\"]}"; then set_up="$set_up VS Code,"; else echo "VS Code was not set up; see INSTALL.txt."; fi
   fi
   if [ -n "$set_up" ]; then echo "AI agents set up:${set_up%,}. They reach a project only while agent access is on for it in LaTeX Local."; else echo "No AI agent was set up."; fi
 fi
 
-# The owner's computer must accept incoming connections from the participants.
+# The owner's computer must accept incoming connections from the participants. The firewall is changed only when the person
+# types y here; with no terminal (or any other answer) nothing is changed and macOS asks itself when sharing starts.
 if "$FIREWALL" --getglobalstate 2>/dev/null | grep -q enabled; then
-  echo "The macOS firewall is on: allowing the helper to accept connections (your password may be asked)."
-  if sudo "$FIREWALL" --add "$BINARY" >/dev/null && sudo "$FIREWALL" --unblockapp "$BINARY" >/dev/null; then echo "Firewall: allowed."
-  else echo "Firewall not changed. To share from this computer later, run: sudo $FIREWALL --add \"$BINARY\"; sudo $FIREWALL --unblockapp \"$BINARY\""; fi
+  echo "The macOS firewall is on. Sharing from this computer needs the helper allowed to accept connections."
+  if [ -r /dev/tty ] && [ -w /dev/tty ]; then printf 'Allow it in the firewall now? Your password is asked. [y/N] ' >/dev/tty; read -r answer </dev/tty || answer=n; else answer=n; fi
+  case "$answer" in
+    y|Y|yes|YES)
+      if sudo "$FIREWALL" --add "$BINARY" >/dev/null && sudo "$FIREWALL" --unblockapp "$BINARY" >/dev/null; then echo "Firewall: allowed."
+      else echo "Firewall not changed. To allow it later: sudo $FIREWALL --add \"$BINARY\"; sudo $FIREWALL --unblockapp \"$BINARY\""; fi ;;
+    *) echo "Firewall not changed. macOS will ask when you first share, or allow it later: sudo $FIREWALL --add \"$BINARY\"; sudo $FIREWALL --unblockapp \"$BINARY\"" ;;
+  esac
 fi
 echo "Installed. Quit and reopen the browser (Cmd+Q), then use Share or Join."
