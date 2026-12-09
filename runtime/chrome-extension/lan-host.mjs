@@ -15,6 +15,7 @@ import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
 import { ReviewLog, ID as REVIEW_ID, fold } from './review.mjs';
 import { validEnvelope } from './private-chat.mjs';
+import { run } from './core.mjs';
 
 const LOCAL = 'owner';
 // network: true binds this computer's private LAN address (the helper refuses public ones); tests keep the loopback default.
@@ -63,7 +64,8 @@ export function helperSocket(connectNative = chrome.runtime.connectNative.bind(c
   };
 }
 const b64 = encode, unb64 = decode;   // RC-03: one base64 implementation (native when the browser has it) for sealed frames and transfers
-const ACTION = { update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', want: 'view', review: 'view', dm: 'view' }; // review: chat and comments for everyone; tracked changes and decisions need 'edit' (see onMessage)
+// RC-06: the action a message type needs ('edit' | 'view' | null = refused) is latex-core's policy.hostAction; chat and comments are for everyone, tracked changes and decisions need 'edit'.
+const actionOf = m => run('policy.hostAction', { t: m.t, item: { k: m.item?.k } });
 /** SU-09: how long a participant that lost its connection (and may resume) stays listed as present, so a reconnect does not flicker. */
 export const PRESENCE_GRACE = 15_000;
 /**
@@ -187,7 +189,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     if (grants.onMessage(room, peer, m, name)) return; // copy/export/download: owner-signed tickets (lan-grants.mjs); the room already refused non-grantees
     if (m.t === 'work' || m.t === 'compile') return compile ? group.onMessage(peer, name, m) : deny(peer, m); // internet rooms (compile: false) compile on each peer's own computer; no job is ever relayed
     if (m.t === 'member') return onMember(peer, m, name);
-    const action = m.t === 'review' && (m.item?.k === 'track' || m.item?.k === 'decide') ? 'edit' : ACTION[m.t];
+    const action = actionOf(m);
     if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
     if (m.t === 'cursor') {
       if (typeof m.path !== 'string' || m.path.length > 1024 || !Number.isSafeInteger(m.row) || !Number.isSafeInteger(m.column) || m.row < 0 || m.column < 0) throw Error('Malformed cursor');

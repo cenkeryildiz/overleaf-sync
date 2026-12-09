@@ -11,15 +11,14 @@
 // Honest limit: these are application permissions. The owner's room check (OwnerRoom.authorize) is the authority; the gate and the
 // storage guard stop this client's own save/export paths, not a participant who copies visible source by hand or patches the client.
 import { encode } from './lan-transfer.mjs';
+import { run } from './core.mjs';   // RC-06: every decision below comes from latex-core's policy; signing and key custody stay here
 const subtle = globalThis.crypto.subtle, encoder = new TextEncoder();
-export const KINDS = Object.freeze(['copy', 'export', 'download', 'persist']);
-export const LIMITS = Object.freeze({ request: 512, window: 120_000, ttl: 120_000, skew: 60_000, permit: 30_000, seen: 256, wait: 10_000 });
+export const KINDS = Object.freeze(run('policy.grantKinds'));
+export const LIMITS = Object.freeze(run('policy.grantLimits'));
 const ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' }, SIGN = { name: 'ECDSA', hash: 'SHA-256' };
-const REF = /^[A-Za-z0-9_-]{16,32}$/, B64 = /^[A-Za-z0-9_-]+$/;
 const b64u = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 const unb64u = text => Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
 const signed = t => encoder.encode(JSON.stringify(['latex-lan-grant-v1', t.room, t.sub, t.kind, t.epoch, t.iat, t.exp]));
-const int = n => Number.isSafeInteger(n) && n >= 0;
 
 export class GrantAuthority {
   #pair; #epoch = 0; #seen = new Map(); #tail = Promise.resolve();
@@ -36,19 +35,13 @@ export class GrantAuthority {
     this.#answer(room, peer, name, message).catch(() => {});
     return true;
   }
-  #grantee(room, peer, name) { return room.participants.some(p => p.peer === peer && p.name === name && p.grant === 'copy'); }
+  #grantee(room, peer, name) { const p = room.participants.find(p => p.peer === peer && p.name === name); return !!p && run('policy.allows', { live: true, grant: p.grant, action: 'copy' }); }
   async #answer(room, peer, name, m) {
-    const deny = reason => room.sendTo(peer, { t: 'denied', request: m.t, ref: typeof m.ref === 'string' && REF.test(m.ref) ? m.ref : null, reason });
-    const kind = m.t === 'copy' ? m.kind : m.t, now = this.now();
-    if (JSON.stringify(m).length > LIMITS.request) return deny('oversized');
-    if (!KINDS.includes(kind) || typeof m.ref !== 'string' || !REF.test(m.ref) || !int(m.ts)) return deny('malformed');
-    if (Math.abs(now - m.ts) > LIMITS.window) return deny('stale');
-    for (const [key, at] of this.#seen) if (now - at > LIMITS.window) this.#seen.delete(key);
-    const id = `${name}|${m.ref}`;
-    if (this.#seen.has(id)) return deny('replayed');
-    if (this.#seen.size >= LIMITS.seen) return deny('busy');
-    this.#seen.set(id, now);
-    if (!this.#grantee(room, peer, name)) return deny('not allowed');
+    const now = this.now(), verdict = run('policy.grantRequest', { message: m, name, now, seen: [...this.#seen], grantee: this.#grantee(room, peer, name) });
+    for (const id of verdict.expire) this.#seen.delete(id);
+    if (verdict.record) this.#seen.set(verdict.record, now);   // a request is used up even when it is then refused
+    if (verdict.deny) return room.sendTo(peer, { t: 'denied', request: m.t, ref: verdict.ref, reason: verdict.deny });
+    const kind = verdict.kind, deny = reason => room.sendTo(peer, { t: 'denied', request: m.t, ref: verdict.ref, reason });
     const ticket = await (this.#tail = this.#tail.then(async () => {   // serialized, so epochs reach the participant in order
       const t = { room: this.roomId, sub: name, kind, epoch: ++this.#epoch, iat: this.now(), exp: this.now() + LIMITS.ttl };
       return { ...t, sig: b64u(new Uint8Array(await subtle.sign(SIGN, this.#pair.privateKey, signed(t)))) };
@@ -64,7 +57,7 @@ export class GrantGate {
   get locked() { return this.#locked; }
   /** The owner's grant (from welcome and grant messages). Anything but 'copy' locks the gate and cancels what is pending. */
   observeGrant(grant) {
-    this.#locked = grant !== 'copy';
+    this.#locked = !run('policy.allows', { live: true, grant, action: 'copy' });
     if (this.#locked) { this.#permit = null; this.#rejectAll('The project owner has not allowed copies of this project'); }
   }
   /** Session over (revoked, stopped, left, host lost): nothing more can be authorized and the storage guard is removed. */
@@ -83,7 +76,7 @@ export class GrantGate {
   /** Feed every message from the owner; returns true when it belonged to the grant protocol. */
   receive(m) {
     if (m?.t === 'grantkey') {
-      if (!this.#raw && m.room === this.roomId && typeof m.key === 'string' && B64.test(m.key) && m.key.length === 87) {   // first key wins (pinned)
+      if (!this.#raw && run('policy.grantKey', { message: m, room: this.roomId })) {   // first key wins (pinned)
         this.#raw = m.key; this.#key = subtle.importKey('raw', unb64u(m.key), ALGORITHM, false, ['verify']);
       }
       return true;
@@ -96,9 +89,7 @@ export class GrantGate {
   }
   async #check(t, kind) {
     try {
-      if (!t || typeof t !== 'object' || !this.#key || this.#locked || t.room !== this.roomId || t.sub !== this.name || t.kind !== kind || typeof t.sig !== 'string' || !B64.test(t.sig)) return false;
-      const now = this.now();
-      if (!int(t.epoch) || !int(t.iat) || !int(t.exp) || t.exp - t.iat > LIMITS.ttl || now < t.iat - LIMITS.skew || now > t.exp + LIMITS.skew) return false;
+      if (!run('policy.ticket', { ticket: t, room: this.roomId, name: this.name, kind, haveKey: !!this.#key, locked: this.#locked, now: this.now() })) return false;
       if (!await subtle.verify(SIGN, await this.#key, unb64u(t.sig), signed(t))) return false;
       if (this.#locked || t.epoch <= this.#max) return false;   // downgraded, or an equal/newer ticket was used while verifying
       this.#max = t.epoch; this.#permit = { kind, at: this.now() };

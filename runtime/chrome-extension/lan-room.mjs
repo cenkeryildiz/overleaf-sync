@@ -2,6 +2,7 @@
 // LAN room protocol. The relay helper (lan/src/main.rs) only forwards bytes; every participant proves the
 // passcode and gets its own keys: P-256 ECDH, HKDF salted with the passcode, AES-GCM with strict counters.
 // The owner authorizes every participant request here, in its own browser; hidden buttons are not the check.
+import { run } from './core.mjs';
 const subtle = globalThis.crypto.subtle, encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { fatal: true });
 export const EXTENSION_ID = 'oekjjadnainlmdbgbdjokegaikafafke';
 export const MAX_MESSAGE = 512 * 1024; // the helper's frame limit
@@ -9,9 +10,7 @@ export const GRANTS = Object.freeze(['online', 'copy']);
 const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1', PROTOCOL = 2; // 2: every edit carries who wrote it (authorship.mjs)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 unambiguous symbols: 16 of them carry 80 bits
 const ROOM = /^[A-Za-z0-9_-]{22}$/, IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-// Participant message type -> the action the owner must allow. Unknown types end the connection.
-const ACTIONS = Object.freeze({ update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', file: 'view', want: 'view', copy: 'copy', export: 'copy', download: 'copy', leave: 'view', review: 'view', dm: 'view', member: 'view', // member: stage 4 signed membership documents (p2p-membership.mjs), verified by the receiver
-  work: 'copy', compile: 'view' }); // stage 3: helping compile writes temporary files on that computer, so it needs the copy grant
+// Participant message type -> the action the owner must allow, and who may do an action: latex-core policy.roomAction / policy.allows. Unknown types end the connection.
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 // SU-07 hostile peers, enforced here for every transport (LAN helper, WebRTC, broker relay): a connection that has not joined within
 // HANDSHAKE ms is dropped (slow-loris; the LAN helper has its own 10 s bound, the WebRTC and relay paths had none once open); at most
@@ -140,8 +139,7 @@ export class OwnerRoom {
   disconnected(peer) { this.#remove(peer, false); }
   authorize(peer, action) {
     const entry = this.#peers.get(peer);
-    if (this.#stopped || entry?.state !== 'joined') return false;
-    return action === 'view' || action === 'edit' || (action === 'copy' && entry.grant === 'copy');
+    return run('policy.allows', { live: !this.#stopped && entry?.state === 'joined', grant: entry?.grant, action });
   }
   async setGrant(peer, grant) {
     const entry = this.#peers.get(peer);
@@ -217,7 +215,7 @@ export class OwnerRoom {
       this.onJoin(peer, name);
       return;
     }
-    const action = Object.hasOwn(ACTIONS, message.t) ? ACTIONS[message.t] : null;
+    const action = run('policy.roomAction', { type: message.t });
     if (!action) throw Error('Unknown request');
     if (message.t === 'leave') { this.#resume.delete(entry.name); this.#remove(peer, true); return; }
     if (!this.authorize(peer, action)) { await this.#send(peer, entry, { t: 'denied', request: message.t, ref: message.ref ?? null }); return; }
@@ -275,14 +273,14 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
     get grant() { return grant; },
     get state() { return state; },
     /** Mirrors the owner's grant for the UI only; the owner enforces every request. */
-    can(action) { return state === 'joined' && (action === 'view' || action === 'edit' || (action === 'copy' && grant === 'copy')); },
+    can(action) { return run('policy.allows', { live: state === 'joined', grant, action }); },
     receive: bytes => { // a hostile owner flooding faster than this side can open frames is cut off at FLOOD.queued, not buffered without end
       if ((queued += bytes.length) > FLOOD.queued) { end('The connection to the owner failed', Error('Room unavailable or passcode incorrect')); return Promise.resolve(); }
       return queue(() => { queued -= bytes.length; return handle(bytes); }).catch(() => end('The connection to the owner failed', Error('Room unavailable or passcode incorrect')));
     },
     closed: () => queue(() => end('The owner is unreachable; editing is locked until you rejoin', Error('Room unavailable or passcode incorrect'))).catch(() => {}),
     async send(message) {
-      if (state !== 'joined' || !Object.hasOwn(ACTIONS, message?.t)) throw Error('Not connected');
+      if (state !== 'joined' || !run('policy.roomAction', { type: message?.t })) throw Error('Not connected');
       send(await channel.seal(message));
     },
     leave() { if (state === 'joined') session.send({ t: 'leave' }).catch(() => {}).finally(() => end('You left the session', null, true)); else end('You left the session', null, true); },

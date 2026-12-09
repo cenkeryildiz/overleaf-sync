@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // AG-07: who wrote which characters, as [length, key] spans. Keys: d typed directly, a:<agent> AI, b before history, u unknown.
 // In a shared session every log entry carries its source (d or a:<agent>); anything else from a peer is refused.
-const SOURCE = /^(?:d|a:[^\p{Cc}\p{Cf}]{1,80})$/u, KEY = /^(?:[dbu]|a:[^\p{Cc}\p{Cf}]{1,80})$/u, MAX_SPANS = 2000;
-export const validSource = value => typeof value === 'string' && SOURCE.test(value);
-export const validKey = value => typeof value === 'string' && KEY.test(value);
+// RC-06: which sources and keys are valid, and whether a peer's spans fit a text, are latex-core policy decisions (runtime/core/src/policy/authorship.rs).
+import { run } from './core.mjs';
+const MAX_SPANS = 2000; // what a snapshot sends; the same bound policy/authorship.rs applies to what a peer sends
+export const validSource = value => typeof value === 'string' && run('policy.validSource', { value });
+export const validKey = value => typeof value === 'string' && run('policy.validKey', { value });
 export const total = spans => spans.reduce((sum, [length]) => sum + length, 0);
 export const whole = (length, key = 'b') => length ? [[length, key]] : [];
 
@@ -23,6 +25,6 @@ export function splice(spans, at, removed, added, key) {
 /** Spans after one text operation ({p,i} / {p,d} components in order). */
 export const applyOps = (spans, ops, key) => ops.reduce((now, c) => c.i !== undefined ? splice(now, c.p, 0, c.i.length, key) : splice(now, c.p, c.d.length, 0, key), spans);
 /** A peer's spans for a text of this length, or null when they do not fit it. */
-export const checked = (spans, length) => Array.isArray(spans) && spans.length <= MAX_SPANS && spans.every(s => Array.isArray(s) && Number.isSafeInteger(s[0]) && s[0] > 0 && validKey(s[1])) && total(spans) === length ? spans.map(([n, k]) => [n, k]) : null;
+export const checked = (spans, length) => run('policy.checkedSpans', { spans, length });
 /** What a snapshot may carry: too many spans are left out, never shortened. */
 export const portable = spans => spans.length <= MAX_SPANS ? spans : null;

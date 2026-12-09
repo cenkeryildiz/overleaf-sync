@@ -80,6 +80,11 @@ fn malformed_forged_or_oversized_requests_never_reach_the_tab() {
         (request(json!({"tool": "shell_exec"})), "Unknown tool"), (request(json!({"tool": "approve_suggestion"})), "Unknown tool"), (request(json!({"tool": "read_file\n"})), "Unknown tool"), (request(json!({"tool": "../../bin/sh"})), "Unknown tool"),
         (request(json!({"args": []})), "Invalid request"), (request(json!({"args": "x"})), "Invalid request"), (request(json!({"args": null})), "Invalid request"),
         (big, "Message too large"),
+        // latex-core's policy, applied by this process even though the tab would refuse them too
+        (request(json!({"args": {"path": "main.tex", "extra": 1}})), "Unknown argument"), (request(json!({"args": {"path": "main.tex", "from_line": 0}})), "Invalid from_line"),
+        (request(json!({"tool": "suggest_create", "args": {"path": "../escape.tex", "content": "x"}})), "Invalid path"),
+        (request(json!({"tool": "suggest_edit", "args": {"path": "a.tex", "version": "v", "edits": []}})), "Invalid edits"),
+        (request(json!({"tool": "search", "args": {"query": ""}})), "Invalid query"),
     ];
     for (bytes, expected) in cases {
         let line = ask(&home, &bytes, 3000); assert!(line.contains(expected), "{} -> {line}", String::from_utf8_lossy(&bytes[..bytes.len().min(80)]));

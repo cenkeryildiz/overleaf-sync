@@ -38,6 +38,20 @@ test('access off, refused or ended answers nothing', async () => {
   agent.stop(); assert.equal(p.closed, true); const n = p.sent.length; call(5, 'list_projects'); await wait(); assert.equal(p.sent.length, n);
 });
 
+test('policy refuses unknown tools, malformed arguments, forged sources and cleans the agent name (latex-core, same answers as the helper)', async () => {
+  const port = { sent: [], on: [], onMessage: { addListener(f) { port.on.push(f); } }, onDisconnect: { addListener() {} }, disconnect() {}, postMessage(m) { port.sent.push(m); } };
+  const agent = createAgent({ info: () => ({ id: 1 }) }, { blocked: async () => '', connect: () => port, tools: { suggest_create: (_, args, signal, who) => who } });
+  const starting = agent.start(); await new Promise(r => setTimeout(r)); port.on[0]({ ev: 'ready' }); await starting;
+  const calls = [[1, 'approve_suggestion', {}], [2, 'suggest_create', { path: '../x', content: 'a' }], [3, 'suggest_create', { path: 'a.tex', content: 'a\0' }], [4, 'read_file', { path: 'a', from_line: 0 }],
+    [5, 'suggest_create', { path: 'a.tex', content: 'ok' }]];
+  for (const [id, tool, args] of calls) port.on[0]({ ev: 'call', id, client: 'c', agent: ' Cla\u200bude\u0007 ', tool, args });
+  await new Promise(r => setTimeout(r, 20));
+  const answer = id => port.sent.find(m => m.id === id);
+  assert.deepEqual([1, 2, 3, 4].map(id => answer(id).error), ['Unknown tool', 'Invalid path', 'Invalid content', 'Invalid from_line']);
+  assert.equal(answer(5).result.agent, 'Claude');
+  assert.equal(validSource('a:\u202eX'), false); assert.equal(validSource('a:Codex'), true); assert.equal(validSource('b'), false);
+});
+
 // AG-07: history in the project ZIP. The worker is run here as it runs in the extension, on ZIPs made by projectZip.
 globalThis.self = globalThis; const answers = []; globalThis.postMessage = message => answers.push(message);
 await import('../runtime/chrome-extension/zip-worker.mjs');

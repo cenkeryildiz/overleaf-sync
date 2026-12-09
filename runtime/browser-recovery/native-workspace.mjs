@@ -346,13 +346,12 @@ try {
       place.before(opener);
       const capsule = document.createElement('div'); capsule.className = 'olx-glass olx-capsule'; capsule.setAttribute('role', 'group'); capsule.setAttribute('aria-label', 'Project'); // one capsule around the bar's buttons
       document.querySelector('#local-open-pdf').before(capsule); capsule.append(...['#local-open-pdf', '#local-review', '#local-history', '#local-share', '#local-bar .olx-separator'].map(selector => document.querySelector(selector)).filter(Boolean), chips);
-      let loading;
+      let loading; const policy = await import('/extension/core.mjs'), access = texReady => ({ savingHeld: !!failure, joined: !!joined, connected: lan?.state === 'live', grant: lan?.grant ?? null, internet: !!joined?.room, texReady });
       Object.assign(context, {
         status,
-        // AG-05: the owner; an internet participant; a LAN participant with TeX on this computer; participants only with copy permission
-        blockedNow: () => failure ? 'Saving is held. Export your work, then reload' : !joined ? '' : !lan || lan.state !== 'live' ? 'The shared session is not connected'
-          : lan.grant !== 'copy' ? 'An agent sends what it reads to its provider, so the owner must allow copies of this project first' : '',
-        blocked: async () => context.blockedNow() || (joined && !joined.room && !await (await import('/extension/lan-compile-ui.mjs')).texReady() ? 'On this network, agents need a TeX installation on this computer. Choose one above, under TeX installation' : context.blockedNow()),
+        // AG-05: who may use agents is latex-core policy.agentBlocked (the owner; an internet participant; a LAN participant with TeX on this computer; participants only with copy permission)
+        blockedNow: () => policy.run('policy.agentBlocked', access(true)).reason,
+        blocked: async () => { const first = policy.run('policy.agentBlocked', access()); return first.needTex ? policy.run('policy.agentBlocked', access(await (await import('/extension/lan-compile-ui.mjs')).texReady())).reason : first.reason; },
         // A participant's unopened files are kept current only when asked for; the owner's are always current.
         refresh: async path => {
           if (!joined || !lan) return;
