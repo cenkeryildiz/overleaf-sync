@@ -2,13 +2,16 @@
 // LAN room protocol. The relay helper (lan/src/main.rs) only forwards bytes; every participant proves the
 // passcode and gets its own keys: P-256 ECDH, HKDF salted with the passcode, AES-GCM with strict counters.
 // The owner authorizes every participant request here, in its own browser; hidden buttons are not the check.
+// RC-05: passcode and link validation, the flood limits and the join/welcome decisions are rules of latex-core (collab.rs); this module keeps
+// the sockets-facing state, the timers and the sealing keys (crypto.subtle).
+import { run } from './core.mjs';
 const subtle = globalThis.crypto.subtle, encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { fatal: true });
-export const EXTENSION_ID = 'oekjjadnainlmdbgbdjokegaikafafke';
-export const MAX_MESSAGE = 512 * 1024; // the helper's frame limit
+const C = run('collab.constants');
+export const EXTENSION_ID = C.extensionId;
+export const MAX_MESSAGE = C.maxMessage; // the helper's frame limit
 export const GRANTS = Object.freeze(['online', 'copy']);
-const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1', PROTOCOL = 2; // 2: every edit carries who wrote it (authorship.mjs)
+const HELLO = 1, CHALLENGE = 2, SEALED = 3, POINT = 65, NONCE = 16, VERSION = 'latex-lan-v1', PROTOCOL = C.protocol; // 2: every edit carries who wrote it (authorship.mjs)
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 unambiguous symbols: 16 of them carry 80 bits
-const ROOM = /^[A-Za-z0-9_-]{22}$/, IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 // Participant message type -> the action the owner must allow. Unknown types end the connection.
 const ACTIONS = Object.freeze({ update: 'edit', cursor: 'edit', fs: 'edit', snapshot: 'view', file: 'view', want: 'view', copy: 'copy', export: 'copy', download: 'copy', leave: 'view', review: 'view', dm: 'view', member: 'view', // member: stage 4 signed membership documents (p2p-membership.mjs), verified by the receiver
   work: 'copy', compile: 'view' }); // stage 3: helping compile writes temporary files on that computer, so it needs the copy grant
@@ -18,8 +21,8 @@ const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 // MAX_UNJOINED connections may be mid-handshake and MAX_PEERS connected at all (= p2p-membership MAX_MEMBERS). Per connection, more than
 // FLOOD.messages frames or FLOOD.bytes in one FLOOD.window, or FLOOD.queued bytes received but not yet processed, drops it.
 // Legitimate peak (a 1000-file replica join, a 64 MB upload in base64 chunks, a 64 MB pull in 64 KB parts) stays well inside.
-export const HANDSHAKE = 15_000, MAX_UNJOINED = 16, MAX_PEERS = 64;
-export const FLOOD = Object.freeze({ window: 10_000, messages: 4000, bytes: 256 * 1024 * 1024, queued: 128 * 1024 * 1024 });
+export const HANDSHAKE = C.handshake, MAX_UNJOINED = C.maxUnjoined, MAX_PEERS = C.maxPeers;
+export const FLOOD = Object.freeze({ ...C.flood });
 
 const random = length => globalThis.crypto.getRandomValues(new Uint8Array(length));
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -29,33 +32,17 @@ export function newRoomSecrets() {
   return { roomId: base64url(random(16)), passcode: Array.from(random(16), byte => ALPHABET[byte & 31]).join('').match(/.{4}/g).join('-') };
 }
 export function normalizePasscode(value) {
-  const code = String(value ?? '').toUpperCase().replace(/[\s-]/g, '');
-  return code.length === 16 && [...code].every(c => ALPHABET.includes(c)) ? code : null;
+  try { return run('collab.room_passcode', { value: String(value ?? '') }); } catch { return null; } // a string the wasm boundary cannot carry is no passcode
 }
 export function validUsername(value) {
   const name = String(value ?? '').normalize('NFC').trim();
   return [...name].length >= 1 && [...name].length <= 32 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ? name : null;
 }
-const validHost = host => IPV4.test(host) && (/^(10|127)\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host));
-const validPort = port => Number.isInteger(port) && port >= 1024 && port <= 65535;
 /** The link carries routing only; the passcode is shared separately and never enters a URL. */
-export function joinLink(host, port, roomId) {
-  if (!validHost(host) || !validPort(port) || !ROOM.test(roomId)) throw Error('Invalid sharing address');
-  return `chrome-extension://${EXTENSION_ID}/extension/index.html#join=${host}:${port}/${roomId}`;
-}
+export const joinLink = (host, port, roomId) => run('collab.room_join_link', { host, port, roomId });
 /** Stage 4 internet room: the link names the room only; peers are found through the room finder (p2p-signal.mjs). */
-export function roomLink(roomId) {
-  if (!ROOM.test(roomId)) throw Error('Invalid room');
-  return `chrome-extension://${EXTENSION_ID}/extension/index.html#room=${roomId}`;
-}
-export function parseJoinLink(link) {
-  const room = String(link).match(/^chrome-extension:\/\/([a-p]{32})\/extension\/index\.html#room=([A-Za-z0-9_-]{22})$/);
-  if (room && room[1] === EXTENSION_ID) return { roomId: room[2], url: `p2p:${room[2]}`, p2p: true };
-  const match = String(link).match(/^chrome-extension:\/\/([a-p]{32})\/extension\/index\.html#join=([\d.]+):(\d{4,5})\/([A-Za-z0-9_-]{22})$/);
-  if (!match || match[1] !== EXTENSION_ID || !validHost(match[2]) || !validPort(Number(match[3]))) throw Error('This is not a valid join link');
-  const [, , host, port, roomId] = match;
-  return { host, port: Number(port), roomId, url: `ws://${host}:${port}/r/${roomId}` };
-}
+export const roomLink = roomId => run('collab.room_room_link', { roomId });
+export const parseJoinLink = link => { try { return run('collab.room_parse_link', { link: String(link) }); } catch (error) { throw Error('This is not a valid join link'); } };
 
 async function deriveKeys(privateKey, otherPoint, roomId, passcode, participantPoint, ownerPoint, nonce) {
   const other = await subtle.importKey('raw', otherPoint, ECDH, false, []);
@@ -123,7 +110,7 @@ export class OwnerRoom {
   }
   connected(peer) {
     const unjoined = [...this.#peers.values()].filter(p => p.state !== 'joined').length;
-    if (this.#stopped || this.#peers.has(peer) || unjoined >= MAX_UNJOINED || this.#peers.size >= MAX_PEERS) { this.transport.drop(peer); return; }
+    if (!run('collab.room_connect', { stopped: this.#stopped, known: this.#peers.has(peer), unjoined, peers: this.#peers.size })) { this.transport.drop(peer); return; }
     const entry = { state: 'hello', queue: serial(), since: Date.now(), count: 0, bytes: 0, queued: 0 };
     entry.deadline = setTimeout(() => { if (this.#peers.get(peer) === entry && entry.state !== 'joined') this.#remove(peer, true); }, HANDSHAKE);
     entry.deadline.unref?.();
@@ -132,9 +119,9 @@ export class OwnerRoom {
   receive(peer, bytes) {
     const entry = this.#peers.get(peer);
     if (!entry) return Promise.resolve();
-    const now = Date.now(); if (now - entry.since >= FLOOD.window) Object.assign(entry, { since: now, count: 0, bytes: 0 });
-    entry.queued += bytes.length;
-    if (++entry.count > FLOOD.messages || (entry.bytes += bytes.length) > FLOOD.bytes || entry.queued > FLOOD.queued) { this.#remove(peer, true); return Promise.resolve(); }
+    const { drop, ...window } = run('collab.room_flood', { since: entry.since, count: entry.count, bytes: entry.bytes, queued: entry.queued, len: bytes.length, now: Date.now() });
+    Object.assign(entry, window);
+    if (drop) { this.#remove(peer, true); return Promise.resolve(); }
     return entry.queue(() => { entry.queued -= bytes.length; return this.#peers.get(peer) === entry && this.#handle(peer, entry, bytes); }).catch(() => this.#remove(peer, true));
   }
   disconnected(peer) { this.#remove(peer, false); }
@@ -197,20 +184,17 @@ export class OwnerRoom {
     }
     const message = entry.state === 'joining' ? await this.#openJoin(entry, bytes) : await entry.channel.open(bytes); // a wrong passcode fails here and drops the connection
     if (entry.state === 'joining') {
-      const name = message.t === 'join' && validUsername(message.name);
-      if (!name) throw Error('Invalid join');
-      if (message.protocol !== PROTOCOL) { await this.#send(peer, entry, { t: 'refused', reason: 'Update the extension on both computers to share this project' }); throw Error('Other protocol'); }
+      const name = message.t === 'join' && validUsername(message.name), pre = run('collab.room_join_pre', { name: name || null, protocol: message.protocol });
+      if (pre.refuse) { await this.#send(peer, entry, { t: 'refused', ...pre.refuse }); throw Error(pre.error); }
       // Stage 4: checkJoin verifies a signed identity against the signed member list; a listed member resumes on any coordinator.
       const verdict = this.checkJoin ? await this.checkJoin({ name, id: message.id, proof: message.proof, roomId: this.roomId, binding: entry.binding, retired: entry.retired }) : null;
-      if (verdict?.refuse) { await this.#send(peer, entry, { t: 'refused', code: verdict.code === 'resume' ? 'resume' : undefined, reason: String(verdict.refuse) }); throw Error('Refused member'); }
       // A rejoin proves the token from its last welcome; revoke and leave delete it, so a removed participant cannot resume.
-      const resuming = 'resume' in message, valid = !!verdict?.grant || (resuming && typeof message.resume === 'string' && message.resume === this.#resume.get(name)?.token);
-      if (resuming && !valid) { await this.#send(peer, entry, { t: 'refused', code: 'resume', reason: 'This session can no longer be resumed' }); throw Error('Stale resume'); }
-      if (entry.retired && !valid) { await this.#send(peer, entry, { t: 'refused', reason: 'This passcode was replaced. Ask the owner for the current one' }); throw Error('Retired passcode'); }
-      const held = this.participants.find(p => p.name === name);
-      if (held && valid) this.#remove(held.peer, true); // the same participant on a new connection: the old one is stale
-      else if (held) { await this.#send(peer, entry, { t: 'refused', reason: 'That name is already in use in this session' }); throw Error('Name in use'); }
-      const resume = base64url(random(16)), grant = verdict?.grant ?? (valid ? this.#resume.get(name).grant : 'online'); this.#resume.set(name, { token: resume, grant });
+      const resuming = 'resume' in message, held = this.participants.find(p => p.name === name), kept = this.#resume.get(name);
+      const decision = run('collab.room_join_admit', { verdictRefuse: verdict?.refuse ? String(verdict.refuse) : null, verdictCode: verdict?.code ?? null, verdictGrant: verdict?.grant ? String(verdict.grant) : null,
+        resuming, tokenOk: resuming && typeof message.resume === 'string' && message.resume === kept?.token, retired: !!entry.retired, held: !!held });
+      if (decision.refuse) { await this.#send(peer, entry, { t: 'refused', ...decision.refuse }); throw Error(decision.error); }
+      if (decision.dropHeld) this.#remove(held.peer, true); // the same participant on a new connection: the old one is stale
+      const resume = base64url(random(16)), grant = decision.grant === 'verdict' ? verdict.grant : decision.grant === 'kept' ? kept.grant : 'online'; this.#resume.set(name, { token: resume, grant });
       Object.assign(entry, { state: 'joined', name, grant, id: verdict?.grant ? message.id : null }); clearTimeout(entry.deadline);
       this.transport.admit(peer);
       await this.#send(peer, entry, { t: 'welcome', protocol: PROTOCOL, grant: entry.grant, participants: this.participants.map(p => p.name), resume });
@@ -232,7 +216,7 @@ export class OwnerRoom {
  */
 export function joinRoom({ roomId, passcode, username, resume, send, close, onMessage = () => {}, onGrant = () => {}, onEnd = () => {}, identity = null }) {
   const code = normalizePasscode(passcode), name = validUsername(username);
-  if (!ROOM.test(String(roomId))) throw Error('This is not a valid join link');
+  try { roomLink(String(roomId)); } catch { throw Error('This is not a valid join link'); }
   if (!code) throw Error('Enter the passcode exactly as shown by the owner');
   if (!name) throw Error('Choose a name of 1 to 32 visible characters');
   let state = 'connecting', grant = null, channel = null, pair = null, own = null, settle, queued = 0;
@@ -259,11 +243,10 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
     if (state !== 'welcome' && state !== 'joined') return;
     const message = await channel.open(bytes); // the owner's reply also proves it knows the passcode
     if (state === 'welcome') {
-      if (message.t === 'refused') { const reason = String(message.reason ?? 'The owner refused this join'); end(reason, Object.assign(Error(reason), { code: message.code === 'resume' ? 'resume' : 'refused' })); return; }
-      if (message.t === 'welcome' && message.protocol !== PROTOCOL) { const reason = 'Update the extension on both computers to share this project'; end(reason, Object.assign(Error(reason), { code: 'refused' })); return; }
-      if (message.t !== 'welcome' || !GRANTS.includes(message.grant)) throw Error('Malformed welcome');
+      const reply = run('collab.room_welcome', { t: message.t, protocol: message.protocol, code: message.code, reason: String(message.reason ?? 'The owner refused this join'), grantOk: GRANTS.includes(message.grant), resume: message.resume });
+      if (reply.end) { end(reply.end.reason, Object.assign(Error(reply.end.reason), { code: reply.end.code })); return; }
       state = 'joined'; grant = message.grant;
-      settle.resolve({ grant, participants: Array.isArray(message.participants) ? message.participants.map(String) : [], resume: ROOM.test(message.resume) ? message.resume : null });
+      settle.resolve({ grant, participants: Array.isArray(message.participants) ? message.participants.map(String) : [], resume: reply.resume });
       return;
     }
     if (message.t === 'grant' && GRANTS.includes(message.grant)) { grant = message.grant; onGrant(grant); return; }
