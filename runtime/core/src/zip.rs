@@ -10,7 +10,6 @@
 //! `ill` is true when the JavaScript string had a lone surrogate (JSON cannot carry one; the caller sends it repaired).
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use unicode_normalization::UnicodeNormalization;
 
 const MAX_ENTRIES: usize = 1000;
 const MAX_IMPORT: f64 = 64.0 * 1024.0 * 1024.0;
@@ -24,7 +23,7 @@ const SNAPSHOT_ONLY: [&str; 4] = [MARKER, ".latex-local/snapshot.json", ".latex-
 const PATHS: &str = "Invalid, duplicate or excessive project paths";
 
 /// Names that differ only in case or Unicode form are one file on a case-insensitive disk.
-fn key(path: &str) -> String { path.nfc().collect::<String>().to_lowercase() }
+use crate::transfer::path_key as key; // one NFC + lowercase collision key for ZIP and transfers
 /// Relative, no control characters, backslash or colon, no empty/`.`/`..` part; at most 1024 UTF-16 units (JavaScript's `length`).
 fn safe(path: &str) -> bool {
     !path.is_empty() && path.encode_utf16().count() <= 1024 && !path.chars().any(|c| c == '\\' || c == ':' || c < ' ' || c == '\x7f')
