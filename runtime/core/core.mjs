@@ -3,7 +3,7 @@
 // Generated copies live beside the modules that use them (scripts/build-core.mjs); edit runtime/core/core.mjs.
 // Not for service workers: they cannot use top-level await; call through a page or worker there.
 const url = new URL('./core.wasm', import.meta.url);
-const bytes = url.protocol === 'file:' ? (await import('node:fs')).readFileSync(url) : new Uint8Array(await (await fetch(url)).arrayBuffer());
+const bytes = url.protocol === 'file:' ? (await import('node:fs')).readFileSync(url) : await fetch(url).then(r => { if (!r.ok) throw Error(`Cannot load core.wasm from ${url}: HTTP ${r.status}`); return r.arrayBuffer(); });
 const { exports: wasm } = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 

@@ -18,8 +18,8 @@ const ok = (name, detail = '') => console.log('ok -', name, detail);
 // Loopback server: the room modules and an empty page (127.0.0.1 is a secure context, so WebCrypto and WebRTC are available).
 const server = createServer((req, res) => {
   const name = req.url === '/' ? null : req.url.slice(1);
-  if (name && !/^[a-z0-9-]+\.mjs$/.test(name)) { res.writeHead(404).end(); return; }
-  res.writeHead(200, { 'content-type': name ? 'text/javascript' : 'text/html' }).end(name ? readFileSync(join(runtime, name)) : '<!doctype html><title>p2p</title>');
+  if (name && !/^([a-z0-9-]+\.mjs|core\.wasm)$/.test(name)) { res.writeHead(404).end(); return; }
+  res.writeHead(200, { 'content-type': name === 'core.wasm' ? 'application/wasm' : name ? 'text/javascript' : 'text/html' }).end(name ? readFileSync(join(runtime, name)) : '<!doctype html><title>p2p</title>');
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
