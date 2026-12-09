@@ -44,9 +44,9 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 **Claims:**
 - GH-06 — done `79ee367` (merge of `work/GH-06-20261209`), Claude on second computer, 2026-12-09 15:50 CET.
 - GH-05 — done `6fb7e8e` (merge of `work/GH-05-20261209`), Claude on second computer, 2026-12-09.
-- GH-07 — claimed by Claude on second computer (subagent, reviewed), 2026-12-09 evening CET; branch `work/GH-07-20261209`.
-- GH-08 — claimed by Claude on second computer (subagent, reviewed), 2026-12-09 evening CET; branch `work/GH-08-20261209`.
-- GH-10 real-account checks of GH-01…GH-06 — claimed by Claude on second computer, 2026-12-09 evening CET (user approved real accounts: cenkeryildiz plus a second account; disposable private `latex-local-test-*` repositories, deleted afterwards).
+- GH-07 — released (paused, unfinished): WIP `7a6814f` on `work/GH-07-20261209`, unreviewed; next computer may claim it and continue (see the 2026-12-09 hand-off checkpoint).
+- GH-08 — released (paused, unfinished): WIP `7c584bd` on `work/GH-08-20261209`, unreviewed; next computer may claim it and continue.
+- GH-10 real-account checks — released, not started (the device sign-in code expired unused; nothing was created on GitHub). The user approved real accounts: cenkeryildiz plus a second account, disposable private `latex-local-test-*` repositories deleted afterwards.
 - LAN-R02 — done, no code change: already resolved by `46feaa3`/`32409bb` (RC-03); see the 2026-12-09 16:30 checkpoint.
 
 ## 0. Goal and order of work
@@ -503,6 +503,15 @@ Common rules: implementation checkout is a new worktree based on the branch hold
 - **Q5 decided (user, 1 December 2026):** Stage 5 is first in order (section 0).
 
 ### 6A.7 Checkpoint — 1 December 2026 (Europe/Madrid)
+
+**Hand-off checkpoint — 2026-12-09 ~17:40 CET, Claude (second computer) — user: "push what you've done to github totally, other pc will continue from now on".** Everything is on GitHub; this computer stops.
+- Done and merged on `work/agents-20261201`: GH-06 (`79ee367`), LAN-R02 closed (no code change), GH-05 (`6fb7e8e`); plan at the latest commit of this branch. UI decisions recorded in 6B.1 for GH-05, GH-06, GH-07, GH-08.
+- GH-07 WIP `7a6814f` on `work/GH-07-20261209` (subagent stopped by a usage limit; UNREVIEWED): helper `native/src/github/history.rs` (`github_history`) with `tests/history_tests.rs`, core `runtime/core/src/github/history.rs`, changes in `core/src/policy*.rs` and `agent/src/mcp.rs` (agent tool start). Native cargo 56/0, core cargo 112/0 on that commit. Not done: browser module, History panel "Saved on GitHub" view (approved design), agent tool handlers (agent.mjs/suggestions), JS tests, npm checks, browser suites. Review the Rust part against the GH-07 row and the History/agents bullet of 6B.2 before building on it.
+- GH-08 WIP `7c584bd` on `work/GH-08-20261209` (same; UNREVIEWED): helper `native/src/github/remove.rs` (unlink, delete, transfer) with `tests/remove_tests.rs`, small edits in github.rs/bind.rs/people.rs/sync.rs. Native cargo 62/0, core 107/0. Not done: core removal rule, browser module, Remove… dialog and transfer row (approved design), queue stop in github-sync.mjs, JS tests, npm checks. Review the deletion guards strictly against the Removal bullet of 6B.2 (404 is not deletion proof; owner and typed name checked against GitHub's answer by repository id; journal before requests; queue generation blocks stale pushes; never recreate).
+- GH-07 and GH-08 both touch github-ui.mjs, github.rs dispatch, package.mjs/package.json lists and the fake host: merge one, then rebase or merge the other carefully.
+- GH-10 real-account checks: not started. Method prepared: drive the real `latex-local-host` over native messaging (frame = 4-byte little-endian length + JSON `{id, op: "github_<op>", ...}`; first argument the extension origin from `native/src/main.rs` `ORIGIN`), one `LATEX_LOCAL_SETTINGS=<folder>/settings.json` per simulated computer, and reuse the browser modules (github-snapshot/sync/merge/people) with that host. The Keychain credential (service `com.cenker.latex_local.github`) is one per macOS user, so a second account is tested sequentially (disconnect, then connect the other). The GitHub App may need installing on the account with "All repositories" for provisioning. Delete the disposable repositories afterwards (GH-08's delete once merged, or the GitHub web UI).
+- Open user items: the second account's username for co-owner tests; GH-09 design (inventory of the Settings dialog first); a UI to link a room member to a GitHub login (GH-05 limit) needs a design.
+- This computer: no running processes, no worktrees left, no Keychain item.
 
 **Checkpoint — 2026-12-09 evening CET, Claude (second computer; helper half by a subagent, reviewed) — GH-05 merged `6fb7e8e`.** Branches `work/GH-05-20261209` (`e739544`) and `work/GH-05-native-20261209` (`39cdd29`, merged `59111c1`).
 - Helper `native/src/github/people.rs`: `github_people` (owner, me, is_owner, direct collaborators, open invitations — null when GitHub hides a list — and the access journal), `github_invite` (owner only, checked against GitHub's current owner by repository id; journal "inviting" before the PUT; 201 invited / 204 collaborator / 404·422 unknown account), `github_remove` (owner only; journal "removing" with github and p2p halves before any request; cancels the invitation, deletes the collaborator; a failed half stays and Retry finishes it), `github_access_mark` (the live-room half done; no network), `github_invitations` / `github_accept` (only an id from the latest listing, private repositories only). `bound`/`repository` in sync.rs became `pub(super)` (the only guard change).
