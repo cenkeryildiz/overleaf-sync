@@ -200,7 +200,8 @@ const rtcWith = ({ stun = false, fail = false } = {}) => class extends RTC {
   }
   async setRemoteDescription(d) {
     if (!fail || d.type !== 'answer') return super.setRemoteDescription(d);
-    setImmediate(() => { this.connectionState = 'failed'; this.onconnectionstatechange?.(); }); // ICE found no pair: no channel opens
+    // ICE found no pair: no channel opens. Real ICE needs seconds, so the owner's srflx candidate (a finder message, ~1 ms) always lands first; setImmediate raced it under load.
+    setTimeout(() => { this.connectionState = 'failed'; this.onconnectionstatechange?.(); }, 25);
   }
 };
 const decodedData = taps => taps.filter(([, , , m]) => m.t === 'data').map(([, , , m]) => Buffer.from(m.d, 'base64').toString('latin1')).join('\n');
