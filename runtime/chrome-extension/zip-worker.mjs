@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ZipReader } from './zipjs/zip-core-reader.js';
 import { BlobReader } from './zipjs/core/io.js';
-import { encode } from './lan-transfer.mjs';
-import { run, call } from './core.mjs'; // latex-core decides what an import may contain (runtime/core/src/zip.rs); zip.js reads the archive
-const limits = run('zip.limits');
+// core.mjs awaits its wasm at top level: with static imports onmessage would be set only after that, and Chrome drops the
+// message posted meanwhile (the import then times out). So the handler is set first and waits for the modules.
+const ready = Promise.all([import('./lan-transfer.mjs'), import('./core.mjs')]); // latex-core decides what an import may contain (runtime/core/src/zip.rs); zip.js reads the archive
+let encode, run, call, limits;
 // JSON cannot carry a lone surrogate: a name travels repaired, with a flag the core refuses.
 const wire = name => ({ name: name.toWellFormed(), ill: !name.isWellFormed() });
 const resource = (path, bytes) => call('zip.classify', null, bytes).result.text ? { path, content: new TextDecoder().decode(bytes) } : { path, data: encode(bytes) }; // binary files stay byte for byte
 self.onmessage = async ({ data: files }) => {
   try {
+    if (!limits) { const [transfer, core] = await ready; ({ encode } = transfer); ({ run, call } = core); limits = run('zip.limits'); }
     const resources = [], folders = []; let history;
     run('zip.checkInput', { count: files.length, total: files.reduce((sum, file) => sum + file.size, 0) });
     if (files.length === 1 && /\.zip$/i.test(files[0].name)) {

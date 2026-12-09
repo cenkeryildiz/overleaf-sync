@@ -78,10 +78,10 @@ try {
     assert.ok(entries.every(e => e.source.kind === 'b' && ['main.tex', 'chapter.tex'].includes(e.file)), s.entries.join('\n')); assert.ok(s.heads.every(h => h.spans.every(([, k]) => k === 'b')));
   });
   await context.close(); await new Promise(r => setTimeout(r, 300));
-  if (previous) await check('the previous app opens a ZIP made by this one; the extra member is an ordinary text file', async () => {
+  if (previous) await check('the previous app opens a ZIP made by this one; the history member is either reserved (history-aware build) or an ordinary text file', async () => {
     const old = await open(previous), oldRoot = 'chrome-extension://' + idOf(previous); await importZip(old, oldRoot, exported, 'Old app');
     assert.equal(await shown(old), main.replace('Alpha', 'Typed Alpha').replace('Beta', 'More Beta'));
-    const files = await old.evaluate(async () => (await overleafLocalProjects.read(location.hash.slice(1))).files.map(f => f.path).sort()); assert.deepEqual(files, [HISTORY, 'chapter.tex', 'main.tex']);
+    const files = await old.evaluate(async () => (await overleafLocalProjects.read(location.hash.slice(1))).files.map(f => f.path).sort()); assert.deepEqual(files.filter(path => path !== HISTORY), ['chapter.tex', 'main.tex']);
     await old.reload(); await editor(old).waitFor({ timeout: 60000 });
   });
   await check('no page errors and no network requests', async () => { assert.deepEqual(errors, []); assert.deepEqual(external, []); });

@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { clickDownloadItem } from './offline-controls.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_LAN_HELPER);
 const HOST = process.env.LAN_NETWORK ? String.raw`(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+` : String.raw`127\.0\.0\.1`; // the join link's host
@@ -211,10 +212,10 @@ try {
   await insert(rejoin, 'end', '% after rejoin\n'); await until(async () => (await docOf(again)).includes('% after rejoin'), 'edit after rejoin reaches the owner');
   note('rejoin with a new room code: old code refused, shared text current, edits flow');
   // ---- S2-04 owner permissions: restricted by default, owner grants a copy, downgrade stops new copies, enforcement without the UI
-  const copyIds = ['#local-zip', '#local-pdf', '#local-export', '#local-savecopy'], states = page => page.evaluate(ids => ids.map(id => document.querySelector(id).disabled), copyIds);
+  const copyIds = ['#local-export', '#local-savecopy'], states = page => page.evaluate(ids => ids.map(id => document.querySelector(id).disabled), copyIds);
   await reveal(again, panel2);
   const permission = panel2.getByLabel('Permission for Zoë 😀');
-  assert.equal(await permission.inputValue(), 'online'); assert.deepEqual(await states(rejoin), [true, true, true, true]);
+  assert.equal(await permission.inputValue(), 'online'); assert.deepEqual(await states(rejoin), [true, true]);
   note('owner lists the participant with "Edit while host is online" (default); participant copy/export/download/save controls are disabled');
   const scan = (page, markers) => page.evaluate(async markers => { // every browser store of the extension origin, searched for restricted text
     const hit = value => markers.some(marker => value.includes(marker)), text = value => JSON.stringify(value, (_, x) => ArrayBuffer.isView(x) ? new TextDecoder().decode(x) : x) ?? '';
@@ -243,7 +244,7 @@ try {
   const devtools = await rejoin.evaluate(async () => { const t = await (await fetch('/extension/native-template.json')).json(); return globalThis.overleafLocalProjects.local(t, 'Devtools copy', [{ path: 'main.tex', content: 'RSECRETA' }], 'main.tex').then(() => 'saved', e => e.message); });
   assert.match(devtools, /not allowed/); const downloads = []; rejoin.on('download', d => downloads.push(d.suggestedFilename()));
   await rejoin.evaluate(ids => { for (const id of ids) document.querySelector(id).disabled = false; }, copyIds); // a participant who re-enables the controls
-  for (const id of ['#local-zip', '#local-pdf']) { await rejoin.locator(id).click(); await until(async () => /not allowed/.test(await rejoin.locator('#local-status').textContent()), id + ' refused'); await rejoin.locator('#local-status').evaluate(n => { n.textContent = ''; }); }
+  for (const id of ['Download as source (.zip)', 'Download as PDF']) { await clickDownloadItem(rejoin, id); await until(async () => /not allowed/.test(await rejoin.locator('#local-status').textContent()), id + ' refused'); await rejoin.locator('#local-status').evaluate(n => { n.textContent = ''; }); }
   for (const id of ['#local-export', '#local-savecopy']) { await rejoin.evaluate(sel => document.querySelector(sel).click(), id); await until(async () => /not allowed/.test(await rejoin.locator('#local-status').textContent()), id + ' refused'); await rejoin.locator('#local-status').evaluate(n => { n.textContent = ''; }); }
   await rejoin.waitForTimeout(300); assert.deepEqual(downloads, []);
   const fresh = await guestContext.newPage(); await fresh.goto(root + '/extension/index.html'); // a reload's view: a new page of the same profile
@@ -254,15 +255,15 @@ try {
   // grant: explicit copies work
   await reveal(again, panel2);
   await permission.selectOption('copy'); await until(async () => (await states(rejoin)).every(disabled => !disabled), 'controls enabled after the copy grant');
-  await rejoin.locator('#local-zip').click(); await until(() => downloads.some(name => name.endsWith('.zip')), 'ZIP download');
-  await rejoin.locator('#local-pdf').click(); await until(() => downloads.includes('output.pdf'), 'PDF download');
+  await clickDownloadItem(rejoin, 'Download as source (.zip)'); await until(() => downloads.some(name => name.endsWith('.zip')), 'ZIP download');
+  await clickDownloadItem(rejoin, 'Download as PDF'); await until(() => downloads.includes('output.pdf'), 'PDF download');
   await rejoin.evaluate(() => document.querySelector('#local-savecopy').click()); await until(async () => /standalone copy was saved/.test(await rejoin.locator('#local-status').textContent()), 'standalone copy saved');
   assert.equal((await scan(rejoin, [])).projects, 1); note('owner grants "Keep a copy": ZIP, PDF download and a standalone saved copy work', downloads.join(','));
   // downgrade: new copies stop, the earlier copy is not recalled
   await reveal(again, panel2);
   await permission.selectOption('online'); await until(async () => (await states(rejoin)).every(Boolean), 'controls disabled after the downgrade');
   await rejoin.evaluate(ids => { for (const id of ids) document.querySelector(id).disabled = false; }, copyIds);
-  const before = downloads.length; await rejoin.locator('#local-zip').click(); await until(async () => /not allowed/.test(await rejoin.locator('#local-status').textContent()), 'zip refused after downgrade');
+  const before = downloads.length; await clickDownloadItem(rejoin, 'Download as source (.zip)'); await until(async () => /not allowed/.test(await rejoin.locator('#local-status').textContent()), 'zip refused after downgrade');
   await rejoin.evaluate(() => document.querySelector('#local-savecopy').click()); await rejoin.waitForTimeout(500); assert.equal(downloads.length, before);
   await insert(rejoin, 0, '% RSECRETB after downgrade\n'); await until(async () => (await docOf(again)).includes('RSECRETB'), 'post-downgrade edit reaches the owner');
   assert.equal((await scan(rejoin, [])).projects, 1); note('downgrade disables copies and the owner refuses them; the earlier copy remains');
@@ -284,7 +285,7 @@ try {
   await reveal(again, panel2);
   await panel2.getByRole('button', { name: 'Stop sharing' }).click();
   await until(async () => /stopped/i.test(await rejoin.locator('[role=alert]').textContent()), 'participant removed on stop'); note('stop sharing ends the participant session');
-  for (const id of ['#local-savecopy', '#local-zip']) { await rejoin.evaluate(sel => { const node = document.querySelector(sel); node.disabled = false; node.click(); }, id); await until(async () => /ended|not allowed/.test(await rejoin.locator('#local-status').textContent()), id + ' refused after revoke'); await rejoin.locator('#local-status').evaluate(n => { n.textContent = ''; }); }
+  for (const id of ['#local-savecopy', 'Download as source (.zip)']) { if (id.startsWith('#')) await rejoin.evaluate(sel => { const node = document.querySelector(sel); node.disabled = false; node.click(); }, id); else await rejoin.evaluate(() => { const a = document.createElement('a'); a.href = `/project/${document.querySelector('meta[name="ol-project_id"]').content}/download/zip`; document.body.append(a); a.click(); a.remove(); }); /* the ended-session alert covers the File menu: forge its ZIP link click */ await until(async () => /ended|not allowed/.test(await rejoin.locator('#local-status').textContent()), id + ' refused after revoke'); await rejoin.locator('#local-status').evaluate(n => { n.textContent = ''; }); }
   note('revoked session: save-copy and export are refused');
   // ---- S2-05 lock and reconcile dialogs: two host losses with the
   // owner editing while the participant is away; the lock offers Rejoin/Leave and covers the editor; a new room then asks keep or discard.
