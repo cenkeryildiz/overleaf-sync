@@ -44,6 +44,7 @@ Everything in the package folder, with the licence that applies and the file tha
 | jsdiff | 5.2.2 | BSD-3-Clause | `recovery/DIFF-LICENSE.txt` |
 | client-zip | 2.5.1 | MIT | `recovery/CLIENT-ZIP-LICENSE.txt` |
 | LaTeX Workshop SyncTeX parser (adapted exports) | 10.20.0 | MIT | header of `recovery/synctex-parser.mjs` |
+| QR Code generator (Project Nayuki) | 1.8.0 (npm `nayuki-qr-code-generator`), unmodified | MIT | header of `extension/qrcodegen.mjs` |
 | zip.js reader subset | vendored in `runtime/chrome-extension/zipjs/`, no version recorded | BSD-3-Clause | `extension/ZIPJS-LICENSE.txt` |
 | xzwasm (with xz-embedded, public domain, and walloc, MIT) | 0.1.2, patched as described above | MIT | `extension/packages/XZWASM-LICENSE.txt` |
 | TeX Live signing key | `extension/packages/texlive.asc` | public key, used only to verify the package list | none required |

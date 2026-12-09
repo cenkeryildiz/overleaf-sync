@@ -40,11 +40,22 @@ export const style = el('style', { textContent: `
 .lan-panel input.lan-code{font:600 16px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase}
 .lan-join{position:fixed;inset:0;z-index:6500;display:grid;place-items:center;padding:16px;background:color-mix(in srgb,var(--olx-bg,#fff) 92%,#7a8599)}
 .lan-join .lan-panel{position:static;width:min(380px,100%);padding:24px}.lan-join .lan-btn.lan-primary{width:100%;height:38px;margin-top:18px}
-.lan-sub{margin:-8px 0 6px;color:var(--lan-muted)}` });
+.lan-sub{margin:-8px 0 6px;color:var(--lan-muted)}
+.lan-gap{margin-top:8px}.lan-qr{display:block;width:176px;max-width:100%;height:auto;margin:10px 0 2px;border:1px solid var(--lan-line);border-radius:10px;background:#fff}
+.lan-step p.lan-note{margin:10px 0 0;color:var(--lan-muted);font-size:12px;font-weight:450}.lan-note+.lan-btn{margin-top:6px;height:auto;min-height:32px;padding:6px 12px;text-align:left;white-space:normal}` });
 export const copyButton = (label, value) => {
   const button = el('button', { type: 'button', className: 'lan-btn lan-primary', textContent: label });
   button.onclick = async () => { try { await navigator.clipboard.writeText(value()); button.textContent = 'Copied ✓'; } catch { button.textContent = 'Select and copy'; } setTimeout(() => { button.textContent = label; }, 1600); };
   return button;
+};
+
+// QR code of the exact link, as SVG (black modules on white, four-module quiet zone). The encoder loads only when the code is shown.
+const qrSvg = async text => {
+  const { default: { QrCode } } = await import('./qrcodegen.mjs'), code = QrCode.encodeText(text, QrCode.Ecc.MEDIUM), n = code.size, ns = 'http://www.w3.org/2000/svg';
+  let d = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (code.getModule(x, y)) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+  const svg = document.createElementNS(ns, 'svg'), part = (tag, attrs) => { const node = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
+  for (const [k, v] of Object.entries({ viewBox: `0 0 ${n + 8} ${n + 8}`, role: 'img', 'aria-label': 'QR code of the join link', 'shape-rendering': 'crispEdges', class: 'lan-qr' })) svg.setAttribute(k, v);
+  svg.append(part('rect', { width: n + 8, height: n + 8, fill: '#fff' }), part('path', { d, fill: '#000' })); return svg;
 };
 
 /** Owner: open the room, show link and passcode, list participants, stop on request. Resolves with the running host. */
@@ -52,10 +63,14 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   const link = el('code'), pass = el('code', { className: 'lan-pass' }), people = el('ul'), note = el('p', { role: 'status' }), count = el('span');
   const close = el('button', { type: 'button', className: 'lan-x', textContent: '✕', ariaLabel: 'Close', title: 'Close (Esc)' });
   const stopButton = el('button', { type: 'button', className: 'lan-stop', textContent: 'Stop sharing' });
+  const qrButton = el('button', { type: 'button', className: 'lan-btn', textContent: 'Show QR code' }), qrBox = el('div', { hidden: true });
+  const internetButton = el('button', { type: 'button', className: 'lan-btn', textContent: 'Use an internet link instead' });
   const panel = el('section', { className: 'lan-panel', role: 'dialog', ariaLabel: 'Share on this network' },
     el('div', { className: 'lan-head' }, el('h2', { textContent: 'Share on this network' }), el('span', { className: 'lan-live', textContent: 'Live' }), close),
     el('div', { className: 'lan-step' }, el('span', { className: 'lan-num', textContent: '1' }), el('div', {}, el('p', { textContent: 'Send this link' }),
-      el('div', { className: 'lan-row' }, link, copyButton('Copy link', () => link.textContent)))),
+      el('div', { className: 'lan-row' }, link, copyButton('Copy link', () => link.textContent)),
+      el('div', { className: 'lan-row lan-gap' }, qrButton), qrBox,
+      el('p', { className: 'lan-note', textContent: 'Campus or dorm Wi-Fi often blocks devices from reaching each other' }), internetButton)),
     el('div', { className: 'lan-step' }, el('span', { className: 'lan-num', textContent: '2' }), el('div', {}, el('p', { textContent: 'Tell them this code separately' }),
       el('div', { className: 'lan-row' }, pass, copyButton('Copy code', () => pass.textContent)), el('p', { className: 'lan-hint', textContent: 'Not in the same message as the link. Anyone with both can edit while sharing is on.' }))),
     el('div', { className: 'lan-section' }, el('h3', {}, 'In this session', count), people,
@@ -109,6 +124,16 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   link.textContent = host.link; link.title = host.link; pass.textContent = host.passcode; render([]); panel.querySelector('.lan-btn').focus();
   close.onclick = () => { panel.hidden = true; };
   stopButton.onclick = async () => { stopButton.disabled = true; await host.stop(); gone(); };
+  qrButton.onclick = async () => {
+    if (!qrBox.hidden) { qrBox.hidden = true; qrButton.textContent = 'Show QR code'; return; }
+    try { qrBox.replaceChildren(await qrSvg(host.link)); qrBox.hidden = false; qrButton.textContent = 'Hide QR code'; } catch { note.textContent = 'The QR code could not be made. Copy the link instead.'; }
+  };
+  // Same road as Stop sharing, then the Share button opens the existing internet-room flow; people already in this session are asked first.
+  let armed; const rest = () => { armed = undefined; internetButton.textContent = 'Use an internet link instead'; };
+  internetButton.onclick = async () => {
+    if (host.participants().length && !armed) { armed = setTimeout(rest, 3000); internetButton.textContent = 'Confirm: this ends the session for people already in it'; return; }
+    clearTimeout(armed); internetButton.disabled = true; await host.stop(); gone(); document.querySelector('#local-share')?.click();
+  };
   host.panel = panel;
   return host;
 }
