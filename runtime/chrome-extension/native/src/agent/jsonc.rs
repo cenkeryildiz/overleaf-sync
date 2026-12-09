@@ -111,7 +111,7 @@ pub fn remove_entry(path: &Path) -> Result<(), String> {
     let meta = match fs::symlink_metadata(path) { Ok(meta) => meta, Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(_) => return Err("The VS Code MCP file is unavailable".into()) };
     if !meta.is_file() || meta.len() > 4 * 1024 * 1024 { return Err("The VS Code MCP file is not an ordinary file; it was left as it was".into()); }
     let old = fs::read(path).map_err(|_| "The VS Code MCP file is unavailable")?;
-    match without(&old)? { Some(new) => crate::socket::replace_file(path, &old, &new), None => Ok(()) }
+    match without(&old)? { Some(new) => super::socket::replace_file(path, &old, &new), None => Ok(()) }
 }
 
 #[cfg(test)]
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn file_is_replaced_whole_or_left_alone() {
         use std::{fs, os::unix::fs::PermissionsExt};
-        let folder = std::env::temp_dir().join(format!("latex-agent-{}", crate::socket::random().unwrap()));
+        let folder = std::env::temp_dir().join(format!("latex-agent-{}", super::super::socket::random().unwrap()));
         fs::create_dir(&folder).unwrap();
         let path = folder.join("mcp.json");
         super::remove_entry(&path).unwrap(); // nothing there

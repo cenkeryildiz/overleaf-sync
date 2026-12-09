@@ -2,13 +2,13 @@
 // DOCEXEC-01 / RESEARCH-RUNTIME-01 in the native editor: "This computer" rows (Python, R, Jupyter kernel, Run cells,
 // Math check), Run cell from the editor (right-click or Cmd/Ctrl+Enter in .py/.R files), and the one results panel under the
 // editor (sharedPanel, also used by research-ui.mjs) with Insert / Stop / Restart / Rerun. Code runs only in the research helper's confined kernel
-// (research-host/src/session.rs), never because a file was opened, imported, synced or joined. Outputs are untrusted:
+// (native/src/research/session.rs), never because a file was opened, imported, synced or joined. Outputs are untrusted:
 // they pass outputs.mjs and are shown as text, <img> blobs and plain tables, never as HTML.
 import { renderOutput, latexText, sha256 } from './research/outputs.mjs';
 import { settingRow } from './this-computer.mjs';
 import { toNotebook, fromNotebook, convertedPath } from './research/notebook.mjs';
 
-export const HOST = 'com.cenker.latex_research';
+export const HOST = 'com.cenker.latex_local'; // the one helper; its research operations are all named research_*
 export const HINT = 'Install the helper once on this computer: in the folder you loaded this extension from, double-click "Install Sharing Helper", then quit and reopen the browser.';
 const TIMEOUT_S = 60;
 // S3-07: the owner while sharing and every participant (the project is the owner's); comes back when sharing stops
@@ -55,7 +55,7 @@ function host() {
     for (const entry of pending.values()) entry.reject(closed); pending.clear(); helper = null; for (const listener of listeners) listener({ ev: 'ended', reason: 'helper' });
   });
   helper = {
-    call: (op, args = {}) => new Promise((resolve, reject) => { if (closed) return reject(closed); const id = next++; pending.set(id, { resolve, reject }); try { port.postMessage({ id, op, ...args }); } catch (error) { pending.delete(id); reject(error); } }),
+    call: (op, args = {}) => new Promise((resolve, reject) => { if (closed) return reject(closed); const id = next++; pending.set(id, { resolve, reject }); try { port.postMessage({ id, op: 'research_' + op, ...args }); } catch (error) { pending.delete(id); reject(error); } }),
     on: listener => listeners.add(listener),
   };
   helper.on(event => { if (event.ev === 'ended') { kernel = null; panelState('Kernel stopped' + (event.reason && event.reason !== 'stopped' && event.reason !== 'helper' ? ` (${event.reason.replace('_', ' ')})` : '')); } });

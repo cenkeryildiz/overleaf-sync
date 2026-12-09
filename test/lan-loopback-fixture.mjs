@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { helperEnv } from './helper-env.mjs';
 
 export const ORIGIN = 'chrome-extension://oekjjadnainlmdbgbdjokegaikafafke';
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -73,7 +74,7 @@ export async function loadEntries(repo = repoRoot) {
 
 // ---- real relay helper (native messaging protocol over stdio), bound to 127.0.0.1 only ------------------------------------------
 export function startHelper(binary) {
-  if (!binary) throw Error('Set LATEX_LAN_HELPER to a built latex-local-lan binary (cargo build --offline --manifest-path runtime/chrome-extension/lan/Cargo.toml)');
+  if (!binary) throw Error('Set LATEX_LOCAL_HELPER to the built latex-local-host binary (cargo build --offline --manifest-path runtime/chrome-extension/native/Cargo.toml)');
   const child = spawn(binary, [`${ORIGIN}/`], { stdio: ['pipe', 'pipe', 'inherit'] });
   let buffer = Buffer.alloc(0), next = 1;
   const pending = new Map(), listeners = new Set();
@@ -96,7 +97,7 @@ export function startHelper(binary) {
  * Owner profile in this process. `project` ({files:[{path,bytes}], main}) is served to {t:'snapshot',req:true}; every other
  * authorized request goes to OwnerSync. `seen` lists what actually reached the application (denied requests never do).
  */
-export async function startOwner(entries, { binary = process.env.LATEX_LAN_HELPER, text = '', project = null } = {}) {
+export async function startOwner(entries, { binary = helperEnv(), text = '', project = null } = {}) {
   const { OwnerRoom } = entries.modules['lan-room'], helper = startHelper(binary), seen = [];
   const sync = entries.modules['lan-sync'] ? new entries.modules['lan-sync'].OwnerSync({ room: null, ot: entries.modules['lan-ot']?.ot ?? ot, text }) : null;   // both sides must use one OT
   const transfer = entries.modules['lan-transfer'];
@@ -140,7 +141,7 @@ function ownerShell(owner) {
  * The native stack (lan-host.mjs startHost) on the real helper, serving `files` ({path: text}) to guests that use lan-guest.mjs joinSession.
  * The owner's own editor is `own(path)`; `persisted` records what the host mirrored back to the source.
  */
-export async function startStack(entries, { files, binary = process.env.LATEX_LAN_HELPER, permission } = {}) {
+export async function startStack(entries, { files, binary = helperEnv(), permission } = {}) {
   const helper = startHelper(binary), store = new Map(Object.entries(files).map(([path, content]) => [path, { content, revision: 3 }])), persisted = [], cursors = [], editors = {};
   const adapter = { call: helper.call, send: message => helper.write(message), subscribe: listener => { helper.listeners.add(listener); return () => helper.listeners.delete(listener); }, close() {} };
   const source = { tree: () => ({ main: Object.keys(files)[0], docs: [...store.keys()], files: [...store].map(([path, f]) => ({ path, bytes: new TextEncoder().encode(f.content) })) }),

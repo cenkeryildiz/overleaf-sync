@@ -4,7 +4,7 @@
 // Project text goes only into an answer: never into storage, settings or logs.
 import { run } from './core.mjs';
 // RC-06: the tool allow-list, the argument checks and the agent's name are latex-core policy (runtime/core/src/policy/agent.rs); the native helper applies the same ones.
-const HOST = 'com.cenker.latex_agent', PAGE = 100_000, MAX_LINES = 2000, SEARCH_MS = 2000, MAX_ACTIVE = 8;
+const HOST = 'com.cenker.latex_local', PAGE = 100_000, MAX_LINES = 2000, SEARCH_MS = 2000, MAX_ACTIVE = 8;
 const HINT = 'Run "Install Sharing Helper" in the extension folder once, then quit and reopen Chrome.';
 const refuse = message => { throw Error(message); };
 
@@ -86,6 +86,7 @@ export function createAgent(context, { blocked, tools = {}, onState = () => {}, 
       if (port) return;
       return new Promise((resolve, reject) => {
         let mine; try { mine = port = connect(HOST); } catch { port = null; return reject(Error('The agent helper is not available. ' + HINT)); }
+        // The one helper serves several purposes: the first message makes this connection the agent bridge (native/src/route.rs).
         mine.onDisconnect.addListener(() => {
           void globalThis.chrome?.runtime?.lastError; // Chrome reports a missing host here; reading it acknowledges it
           const error = state.on ? 'The agent connection ended' : 'The agent helper is not available. ' + HINT;
@@ -99,6 +100,7 @@ export function createAgent(context, { blocked, tools = {}, onState = () => {}, 
           else if (message?.ev === 'cancel') { calls.get(message.id)?.abort(); calls.delete(message.id); set({ ...state, busy: calls.size }); }
           else if (message?.ev === 'call' && Number.isSafeInteger(message.id) && message.args && typeof message.args === 'object') void answer(mine, message);
         });
+        try { mine.postMessage({ op: 'agent_serve' }); } catch { port = null; reject(Error('The agent helper is not available. ' + HINT)); }
       });
     },
     stop: () => { if (port) finish(); },

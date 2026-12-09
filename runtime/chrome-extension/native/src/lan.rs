@@ -10,7 +10,6 @@ use sha1::{Digest, Sha1};
 use std::{collections::{HashMap, VecDeque}, fs::File, io::{self, Read, Write}, net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
-const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
 const WS_ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke";
 const MAX_FRAME: usize = 512 * 1024;
 const MAX_CONNECTIONS: usize = 16;
@@ -211,10 +210,19 @@ pub fn parse_target(url: &str) -> Option<(SocketAddr, String)> {
     let ip: Ipv4Addr = host.parse().ok().filter(|ip| private(*ip))?; let port: u16 = port.parse().ok().filter(|port| *port >= 1024)?;
     valid_room(room).then(|| (SocketAddr::from((ip, port)), room.to_string()))
 }
+/// Why the owner was not reached, as words a person can act on. macOS Local Network privacy refuses a program with EHOSTUNREACH
+/// before any packet leaves, which is also what the other computer being isolated or unreachable looks like.
+fn reach_error(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(libc::EHOSTUNREACH | libc::ENETUNREACH | libc::EPERM | libc::EACCES) => "No route to the owner. If macOS asked to let \"latex-local-host\" find devices on your local network, choose Allow; otherwise open System Settings > Privacy & Security > Local Network and switch it on for latex-local-host and your browser. Networks that isolate devices (guest, hotel) cause this too.".into(),
+        Some(libc::ECONNREFUSED) => "The owner's computer refused the connection: sharing is not running there, or this link is old.".into(),
+        _ => "Cannot reach the owner at this link".into(),
+    }
+}
 /// Participant: connect, upgrade with the extension's Origin, check the owner's accept key; then relay the owner's frames.
 fn connect(value: &Value, output: &Output) -> Result<TcpStream, String> {
     let (address, room) = parse_target(text(value, "url")?).ok_or("This is not a valid join link")?;
-    let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).map_err(|_| "Cannot reach the owner at this link")?;
+    let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).map_err(|error| reach_error(&error))?;
     stream.set_read_timeout(Some(IO_TIMEOUT)).and_then(|_| stream.set_write_timeout(Some(IO_TIMEOUT))).map_err(|_| "Connection setup failed")?;
     let key = STANDARD.encode(random::<16>()?);
     write!(stream, "GET /r/{room} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {WS_ORIGIN}\r\n\r\n")
@@ -235,9 +243,10 @@ fn connect(value: &Value, output: &Output) -> Result<TcpStream, String> {
     });
     Ok(stream)
 }
-fn serve() -> Result<(), String> {
+/// `input`: Chrome's stdin, led by the frame that chose this module (route.rs).
+pub fn serve(mut input: impl Read) -> Result<(), String> {
     let output: Output = Arc::new(Mutex::new(io::stdout()));
-    let mut input = io::stdin().lock(); let mut room: Option<Room> = None; let mut client: Option<TcpStream> = None;
+    let mut room: Option<Room> = None; let mut client: Option<TcpStream> = None;
     loop {
         let mut header = [0; 4];
         match input.read_exact(&mut header) { Ok(()) => (), Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break, Err(_) => return Err("Input closed".into()) }
@@ -286,10 +295,6 @@ fn serve() -> Result<(), String> {
     drop(room); // closing the extension page stops sharing
     if let Some(stream) = client { let _ = stream.shutdown(Shutdown::Both); }
     Ok(())
-}
-fn main() {
-    if std::env::args().nth(1).as_deref() != Some(ORIGIN) { eprintln!("Unrecognized extension origin"); std::process::exit(1); }
-    if serve().is_err() { eprintln!("LAN sharing helper disconnected"); std::process::exit(1); }
 }
 
 #[cfg(test)] mod tests {

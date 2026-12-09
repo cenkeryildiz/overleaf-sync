@@ -14,7 +14,7 @@ const text = value => new TextEncoder().encode(value);
 const b64 = bytes => Buffer.from(bytes).toString('base64');
 const FILES = { 'main.tex': 'Hello Türkçe 😀 world\nline two\n', 'sec/a.tex': 'alpha' };
 
-/** A relay that behaves like latex-local-lan: peers connect, frames are forwarded, admit/drop/close are recorded. */
+/** A relay that behaves like the LAN part of latex-local-host: peers connect, frames are forwarded, admit/drop/close are recorded. */
 function relay() {
   const listeners = new Set(), sockets = new Map(), calls = []; let next = 1;
   const emit = event => setImmediate(() => { for (const listener of listeners) listener(event); });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// LAN room protocol. The relay helper (lan/src/main.rs) only forwards bytes; every participant proves the
+// LAN room protocol. The relay helper (native/src/lan.rs) only forwards bytes; every participant proves the
 // passcode and gets its own keys: P-256 ECDH, HKDF salted with the passcode, AES-GCM with strict counters.
 // The owner authorizes every participant request here, in its own browser; hidden buttons are not the check.
 // RC-05: passcode and link validation, the flood limits and the join/welcome decisions are rules of latex-core (collab.rs); this module keeps

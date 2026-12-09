@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // MATH-CHECK-01 / ANALYSIS-01 browser check: the real native editor, right-click and Ctrl+Alt shortcuts, the results panel,
 // Insert / Stop / Rerun, stale marking and reload without autorun. Execution is real: each run goes through the
-// latex-local-research host (macOS sandbox) reached through the product's native-messaging bridge (cells-ui.mjs), with the
+// latex-local-host research part (macOS sandbox) reached through the product's native-messaging bridge (cells-ui.mjs), with the
 // Python and R selected through the helper's own ops; a page spy only counts runs. Settings go to a temporary file. Synthetic data only.
-//   CARGO_TARGET_DIR=<dir> cargo build --offline --release --manifest-path runtime/chrome-extension/research-host/Cargo.toml
+//   CARGO_TARGET_DIR=<dir> cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chrome for Testing> LATEX_EXTENSION_BASE=<built extension dir> \
-//   LATEX_RESEARCH_HELPER=<latex-local-research> RESEARCH_PYTHON=<python with SymPy and statsmodels> RSCRIPT=<Rscript> \
+//   LATEX_LOCAL_HELPER=<latex-local-host> RESEARCH_PYTHON=<python with SymPy and statsmodels> RSCRIPT=<Rscript> \
 //   [RESEARCH_PYTHON_NO_SYMPY=<a discovered python without SymPy>]  (default: the first one the helper reports without SymPy)
 //   node test/browser/research.browser.mjs
 import assert from 'node:assert/strict';
@@ -14,8 +14,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_RESEARCH_HELPER);
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath();
 const python = realpathSync(process.env.RESEARCH_PYTHON), rscript = realpathSync(process.env.RSCRIPT);
 const work = mkdtempSync(join(tmpdir(), 'latex-research-check-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });   // the base package is this branch's parent build: overlay only what this lane changes
@@ -27,14 +28,14 @@ const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).
 const results = [], timings = {}, note = (name, detail = '') => { results.push(name); console.log('ok -', name, detail); };
 const until = async (check, what, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { try { last = await check(); if (last) return last; } catch (error) { last = error; } await new Promise(r => setTimeout(r, 50)); } throw Error('Timed out: ' + what + (last instanceof Error ? ' (' + last.message + ')' : last ? ' (last: ' + String(last).slice(0, 300) + ')' : '')); };
 
-// ---- the real host: Chromium starts latex-local-research for the extension origin; settings live in a temp file
+// ---- the real host: Chromium starts latex-local-host for the extension origin; settings live in a temp file
 const profile = join(work, 'profile'), calls = []; let inflight = 0;
 mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true });
-writeFileSync(join(profile, 'NativeMessagingHosts', 'com.cenker.latex_research.json'), JSON.stringify({ name: 'com.cenker.latex_research', description: 'Research helper (test)', path: helper, type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] }));
+writeFileSync(join(profile, 'NativeMessagingHosts', HOST_NAME + '.json'), hostManifest(helper, `chrome-extension://${id}`));
 const helperCall = (page, op, args = {}) => page.evaluate(([op, args]) => new Promise((resolve, reject) => {
-  const port = chrome.runtime.connectNative('com.cenker.latex_research');
+  const port = chrome.runtime.connectNative('com.cenker.latex_local');
   port.onMessage.addListener(m => { if (m.id !== 1) return; port.disconnect(); m.error ? reject(Error(m.error)) : resolve(m.result); });
-  port.onDisconnect.addListener(() => reject(Error(chrome.runtime.lastError?.message ?? 'helper closed'))); port.postMessage({ id: 1, op, ...args });
+  port.onDisconnect.addListener(() => reject(Error(chrome.runtime.lastError?.message ?? 'helper closed'))); port.postMessage({ id: 1, op: 'research_' + op, ...args });
 }), [op, args]);
 const pick = (list, path, what) => { const hit = list.find(r => { try { return realpathSync(r.path) === path; } catch { return false; } }); if (!hit) throw Error(`${what} ${path} is not discovered by the helper: ${list.map(r => r.label).join(', ')}`); return hit.path; };
 

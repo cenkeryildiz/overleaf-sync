@@ -24,6 +24,12 @@ export const LOOPBACK = '127.0.0.1';
 
 /** Shown wherever the helper is missing: the one install step, in the words the package uses. */
 export const HELPER_HINT = 'Install the sharing helper once on this computer: in the folder you loaded this extension from, double-click "Install Sharing Helper", then quit and reopen the browser.';
+/** Where a failed same-network join points the person. `fast` = Chrome's own connection failed within seconds; a refusal or a dropped packet cannot be told apart from the page, so the macOS cause is named as a likely one, not the only one. */
+export function joinFailure(message, { viaHelper, fast, loopback }) {
+  if (viaHelper) return message; // the helper's own message already names the cause
+  const macos = fast && !loopback && message.startsWith('Cannot reach the owner') ? ' If the owner is sharing, macOS may be blocking your browser from the local network: open System Settings > Privacy & Security > Local Network, switch the browser off and on (if it is listed twice, switch every row off and on), then quit and reopen the browser. The sharing helper below does not depend on that entry.' : '';
+  return `${message}${macos} ${HELPER_HINT}`;
+}
 /** True when the helper answers within 3 s; it is closed again either way. */
 export async function helperAvailable(connectNative = chrome.runtime.connectNative.bind(chrome.runtime)) {
   let helper; try { helper = nativeHelper(connectNative); } catch { return false; }
@@ -31,7 +37,7 @@ export async function helperAvailable(connectNative = chrome.runtime.connectNati
   try { await Promise.race([helper.call('addresses'), late]); return true; } catch { return false; } finally { clearTimeout(clock); helper.close(); }
 }
 /** Native-messaging helper client with the same shape the tests use for a child process. */
-export function nativeHelper(connectNative = chrome.runtime.connectNative.bind(chrome.runtime), name = 'com.cenker.latex_lan') {
+export function nativeHelper(connectNative = chrome.runtime.connectNative.bind(chrome.runtime), name = 'com.cenker.latex_local') {
   const port = connectNative(name), pending = new Map(), listeners = new Set(); let next = 1, closed = null;
   port.onMessage.addListener(message => {
     if (message?.id) { const entry = pending.get(message.id); pending.delete(message.id); if (entry) message.error ? entry.reject(Error(message.error)) : entry.resolve(message.result); }

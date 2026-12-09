@@ -2,7 +2,7 @@
 """Jupyter kernel adapter (DOCEXEC-01 kernel layer): one kernel, explicit cells, bounded safe outputs, provenance.
 
 Run directly, this layer is UNCONFINED: only an environment allowlist, a private working directory, wall-clock and
-output bounds and child cleanup apply. The editor reaches it only through the research host (research-host/src/session.rs),
+output bounds and child cleanup apply. The editor reaches it only through the research host (native/src/research/session.rs),
 which runs this file and the kernel under a deny-default sandbox with no home/network access and memory limits.
 
 Uses installed jupyter_client only for protocol operations (no server, no notebook UI). The kernel is launched by

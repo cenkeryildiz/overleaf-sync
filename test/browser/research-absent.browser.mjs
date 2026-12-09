@@ -6,7 +6,7 @@
 //             no script, kernel or cell is started (only `status`, `select` and the probe reach the helper).
 // No profile makes a request outside the extension. Synthetic project; settings in a temporary file.
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium that honours --load-extension> LATEX_EXTENSION_BASE=<built extension dir> \
-//   LATEX_RESEARCH_HELPER=<latex-local-research> RESEARCH_PYTHON=<a discovered python> node test/browser/research-absent.browser.mjs
+//   LATEX_LOCAL_HELPER=<latex-local-host> RESEARCH_PYTHON=<a discovered python> node test/browser/research-absent.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
@@ -14,8 +14,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_RESEARCH_HELPER), python = process.env.RESEARCH_PYTHON;
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath(), python = process.env.RESEARCH_PYTHON;
 const work = mkdtempSync(join(tmpdir(), 'latex-absent-check-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });
 cpSync(join(repository, 'runtime/browser-recovery/native-workspace.mjs'), join(extension, 'recovery/native-workspace.mjs'));
@@ -56,11 +57,11 @@ const code = '# %% one\nprint(1 + 1)\n';
 async function profileRun(name, { installed }) {
   const dir = join(work, name), requests = [], ops = [];
   if (installed) { mkdirSync(join(dir, 'NativeMessagingHosts'), { recursive: true });
-    writeFileSync(join(dir, 'NativeMessagingHosts', 'com.cenker.latex_research.json'), JSON.stringify({ name: 'com.cenker.latex_research', description: 'Research helper (test)', path: helper, type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] })); }
+    writeFileSync(join(dir, 'NativeMessagingHosts', HOST_NAME + '.json'), hostManifest(helper, `chrome-extension://${id}`)); }
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'], offline: true,
     env: { ...process.env, LATEX_LOCAL_RESEARCH_SETTINGS: join(work, name + '-research.json') }, viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
   context.setDefaultTimeout(30000); context.on('request', request => requests.push(request.url()));
-  await context.exposeBinding('__hostOp', (_, host, op) => { if (host === 'com.cenker.latex_research') ops.push(op); });
+  await context.exposeBinding('__hostOp', (_, host, op) => { if (host === HOST_NAME && op?.startsWith('research_')) ops.push(op.slice(9)); });
   await context.addInitScript(() => { const rt = globalThis.chrome?.runtime; if (!rt?.connectNative) return; const connect = rt.connectNative.bind(rt);
     rt.connectNative = host => { const port = connect(host), post = port.postMessage.bind(port); port.postMessage = message => { globalThis.__hostOp(host, message?.op); return post(message); }; return port; }; });
   const page = await context.newPage(); page.on('pageerror', error => errors.push(name + ': ' + error.message.slice(0, 200)));
@@ -111,8 +112,8 @@ try {
     const started = ops.filter(op => ['script', 'start', 'run', 'consent'].includes(op)); assert.deepEqual(started, [], 'nothing started: ' + ops.join(','));
     assert.equal(await page.locator('dialog.olx-consent').count(), 0, 'no consent asked while features are off');
     // helper round trip for the readiness status (one native-messaging launch + discovery)
-    measures.statusMs = await page.evaluate(() => new Promise((resolve, reject) => { const t = performance.now(), port = chrome.runtime.connectNative('com.cenker.latex_research');
-      port.onMessage.addListener(m => { if (m.id === 9) { port.disconnect(); resolve(Math.round(performance.now() - t)); } }); port.onDisconnect.addListener(() => reject(Error('helper closed'))); port.postMessage({ id: 9, op: 'status' }); }));
+    measures.statusMs = await page.evaluate(() => new Promise((resolve, reject) => { const t = performance.now(), port = chrome.runtime.connectNative('com.cenker.latex_local');
+      port.onMessage.addListener(m => { if (m.id === 9) { port.disconnect(); resolve(Math.round(performance.now() - t)); } }); port.onDisconnect.addListener(() => reject(Error('helper closed'))); port.postMessage({ id: 9, op: 'research_status' }); }));
     const outside = requests.filter(url => !/^(chrome-extension|blob|data):/.test(url)); assert.deepEqual(outside, [], 'requests outside the extension');
     note('off: only status/select reached the helper; no request left the extension', `ops ${[...new Set(ops)].join(',')}; status round trip ${measures.statusMs} ms`);
     await context.close(); contexts.pop(); }

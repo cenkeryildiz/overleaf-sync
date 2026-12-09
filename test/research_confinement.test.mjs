@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Qualification of runtime/chrome-extension/research-host (latex-local-research) with hostile, synthetic scripts run by the
+// Qualification of the research part of runtime/chrome-extension/native (latex-local-host research-run) with hostile, synthetic scripts run by the
 // user's real interpreters. Build first, then run:
-//   cargo build --offline --release --manifest-path runtime/chrome-extension/research-host/Cargo.toml
+//   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml
 //   node --test test/research_confinement.test.mjs
 // Canaries live in a fake home under the temp directory; nothing here reads or writes a real user file. Each attack is
 // recorded as BLOCKED or NOT BLOCKED in the final table; NOT BLOCKED rows that are by design are asserted as findings so a change is noticed.
@@ -14,9 +14,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { helperEnv } from './helper-env.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const HELPER = process.env.LATEX_RESEARCH_HELPER ?? join(ROOT, 'runtime/chrome-extension/research-host/target/release/latex-local-research');
+const HELPER = helperEnv() ?? join(ROOT, 'runtime/chrome-extension/native/target/release/latex-local-host');
 const PY = process.env.RESEARCH_PYTHON ?? '/Users/macc/miniforge3/envs/myproject/bin/python', RS = process.env.RESEARCH_RSCRIPT ?? '/usr/local/bin/Rscript';
 const IMAGE_ENV_PYTHON = '/Users/macc/miniforge3/envs/image_resizer/bin/python';
 const TEMP = realpathSync(tmpdir()), work = mkdtempSync(join(TEMP, 'lr-test-'));
@@ -35,7 +36,7 @@ const script = (name, text) => { const p = join(scripts, name); writeFileSync(p,
 
 // ---- helper driver ------------------------------------------------------------------------------------------------
 function start(request, { env = hostEnv } = {}) {
-  const child = spawn(HELPER, [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(HELPER, ['research-run'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let buffer = '', resolveStarted, resolveResult; const events = [];
   const started = new Promise(r => { resolveStarted = r; }), result = new Promise(r => { resolveResult = r; });
   child.stdout.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.indexOf('\n')) >= 0) { const e = JSON.parse(buffer.slice(0, i)); buffer = buffer.slice(i + 1); events.push(e); if (e.ev === 'started') resolveStarted(e.pid); else resolveResult(e); } });
@@ -299,7 +300,7 @@ test('request validation: only python/Rscript by absolute path, bounded numbers,
   const bad = [['/bin/sh', ok], ['python', ok], ['/usr/bin/perl', ok], ['/nonexistent/bin/python', ok], [PY, 'relative.py'], [PY, join(scripts, 'missing.py')]];
   for (const [interpreter, scriptPath] of bad) { const r = await run({ interpreter, script: scriptPath }); record('helper', `request: interpreter=${interpreter} script=${scriptPath.slice(-12)}`, r.status === 'error', r.reason); assert.equal(r.status, 'error', `${interpreter} ${scriptPath}`); }
   for (const limits of [{ timeout_s: 0 }, { timeout_s: 9999 }, { max_memory_mb: 99999 }, { max_output: -1 }]) { const r = await run({ interpreter: PY, script: ok, ...limits }); assert.equal(r.status, 'error', JSON.stringify(limits)); }
-  const garbage = spawn(HELPER, [], { env: hostEnv }); let out = ''; garbage.stdout.on('data', c => { out += c; }); garbage.stdin.write('not json\n'); await new Promise(r => garbage.on('exit', r));
+  const garbage = spawn(HELPER, ['research-run'], { env: hostEnv }); let out = ''; garbage.stdout.on('data', c => { out += c; }); garbage.stdin.write('not json\n'); await new Promise(r => garbage.on('exit', r));
   assert.equal(JSON.parse(out).status, 'error'); assert.deepEqual(leftovers(), []);
 });
 

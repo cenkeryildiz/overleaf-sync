@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-mod tex;
+mod agent;
 mod github;
+mod lan;
+mod research;
+mod route;
+mod tex;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
+pub(crate) const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
 const HOST: &str = "com.cenker.latex_local";
 const MAX: usize = 64 * 1024 * 1024;
 /// TEX-PKG-03: the browser package store's installed files for this compile, a TDS tree used as TEXMFHOME (tex.rs) and
@@ -136,13 +140,20 @@ fn install(args: &[String]) -> Result<(), String> {
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--install") { if install(&args).is_err() { eprintln!("Helper registration failed; existing files were preserved"); std::process::exit(1); } return; }
-    if args.first().map(String::as_str) != Some(ORIGIN) { eprintln!("Unrecognized extension origin"); std::process::exit(1); }
-    if serve().is_err() { eprintln!("Local TeX helper disconnected"); std::process::exit(1); }
+    let result = match args.first().map(String::as_str) {
+        Some("--install") => { if install(&args).is_err() { eprintln!("Helper registration failed; existing files were preserved"); std::process::exit(1); } return; },
+        Some(ORIGIN) => { route::connection(); return; },
+        Some("mcp") if args.len() == 1 => agent::serve_mcp(),                                                         // started by an AI agent
+        Some("remove-vscode") if args.len() == 2 => agent::remove_entry(Path::new(&args[1])),                          // uninstall
+        Some("research-run") if args.len() == 1 => { research::run_once(); return; },                                  // one confined script
+        _ => { eprintln!("Unrecognized extension origin"); std::process::exit(1); }
+    };
+    if let Err(error) = result { eprintln!("LaTeX Local helper: {error}"); std::process::exit(1); }
 }
-fn serve() -> Result<(), String> {
+/// The TeX and GitHub operations. `input`: Chrome's stdin, led by the frame that chose this module (route.rs).
+pub fn serve(mut input: impl Read) -> Result<(), String> {
     let output: Output = Arc::new(Mutex::new(io::stdout()));
-    let mut input = io::stdin().lock(); let mut stage: Option<Job> = None;
+    let mut stage: Option<Job> = None;
     let mut running: Option<Running> = None;
     let mut github = github::Github::production(settings_path().with_file_name("github.json"));
     loop {

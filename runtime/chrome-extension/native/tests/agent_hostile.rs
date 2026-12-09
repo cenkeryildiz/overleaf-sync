@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{fs, io::{BufRead, BufReader, Read, Write}, os::unix::{fs::{symlink, PermissionsExt}, net::{UnixListener, UnixStream}},
     path::PathBuf, process::{Child, ChildStdin, Command, Stdio}, sync::{atomic::{AtomicUsize, Ordering}, mpsc::{self, Receiver}}, thread, time::{Duration, Instant}};
 
-const BIN: &str = env!("CARGO_BIN_EXE_latex-local-agent");
+const BIN: &str = env!("CARGO_BIN_EXE_latex-local-host");
 const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
 const CLIENT: &str = "0123456789abcdef0123456789abcdef";
 
@@ -27,7 +27,9 @@ impl Drop for Home { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 /// The native-messaging host as Chrome runs it: framed JSON on stdin and stdout.
 struct Tab { child: Child, stdin: Option<ChildStdin>, frames: Receiver<Value> }
 impl Tab {
-    fn start(home: &Home, origin: &str) -> Tab {
+    fn start(home: &Home, origin: &str) -> Tab { Tab::start_with(home, origin, &json!({"op": "agent_serve"})) }
+    /// `first` chooses the part of the one helper this connection is for.
+    fn start_with(home: &Home, origin: &str, first: &Value) -> Tab {
         let mut child = Command::new(BIN).arg(origin).env("HOME", &home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let (stdin, mut out, (send, frames)) = (child.stdin.take(), child.stdout.take().unwrap(), mpsc::channel());
         thread::spawn(move || loop {
@@ -37,7 +39,9 @@ impl Tab {
             if out.read_exact(&mut bytes).is_err() { return; }
             if send.send(serde_json::from_slice(&bytes).unwrap()).is_err() { return; }
         });
-        Tab { child, stdin, frames }
+        let mut tab = Tab { child, stdin, frames };
+        tab.send(first);
+        tab
     }
     fn next(&self, ms: u64) -> Option<Value> { self.frames.recv_timeout(Duration::from_millis(ms)).ok() }
     fn ready(home: &Home) -> Tab { let tab = Tab::start(home, ORIGIN); assert_eq!(tab.next(5000).unwrap()["ev"], "ready"); tab }
@@ -173,4 +177,14 @@ fn the_agent_side_refuses_a_folder_that_is_not_ours_and_says_so_without_hanging(
     symlink(&elsewhere, home.agents()).unwrap();
     let answers = mcp(&home, &[LIST]); let result = &answers[0]["result"];
     assert_eq!(result["isError"], true, "{result}"); assert!(result["content"][0]["text"].as_str().unwrap().contains("not private"), "{result}");
+}
+
+#[test]
+fn a_connection_for_another_part_neither_binds_the_agent_socket_nor_serves_agents() {
+    let home = Home::new("route"); let mut tab = Tab::start_with(&home, ORIGIN, &json!({"id": 1, "op": "addresses"}));
+    assert!(tab.next(5000).unwrap()["result"]["addresses"].is_array(), "the first frame chose the LAN part");
+    assert!(!home.agents().exists(), "no agent socket folder was made");
+    tab.send(&json!({"op": "agent_serve"})); // a part cannot be changed afterwards
+    assert!(tab.next(1000).is_none() || tab.next(1000).is_some_and(|frame| frame["ev"] != "ready"));
+    assert!(!home.agents().exists());
 }

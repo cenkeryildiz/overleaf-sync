@@ -3,7 +3,7 @@
 // requester Bea without TeX. Covers what lan-compile.browser.mjs does not: a second contributor joining distribution, four
 // concurrent requesters over two workers, a multi-file project with a BibTeX bibliography and exact SyncTeX mapping both ways,
 // and repeated shared compiles with per-run timing, bytes and native-helper memory. Loopback only; synthetic project.
-//   PLAYWRIGHT_MODULE EXTENSION_CHROME_PATH LATEX_EXTENSION_BASE LATEX_LAN_HELPER LATEX_TEX_HELPER LATEX_TEX_DIR [LAN_RUNS=10]
+//   PLAYWRIGHT_MODULE EXTENSION_CHROME_PATH LATEX_EXTENSION_BASE LATEX_LOCAL_HELPER LATEX_TEX_DIR [LAN_RUNS=10]
 //   node test/browser/lan-compile-share.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -13,11 +13,12 @@ import { promisify } from 'node:util';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 import { assetName, patchEditorUnicode, pathnameAssets, patchPathnameUnicode } from '../../runtime/browser-recovery/apply.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const RUNS = Number(process.env.LAN_RUNS || 10);
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_LAN_HELPER);
-const texHelper = resolve(process.env.LATEX_TEX_HELPER), texDir = resolve(process.env.LATEX_TEX_DIR);
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath();
+const texHelper = helper, texDir = resolve(process.env.LATEX_TEX_DIR);
 const work = mkdtempSync(join(tmpdir(), 'latex-group-share-')), extension = join(work, 'extension');
 // extension assembly: same as lan-compile.browser.mjs
 cpSync(base, extension, { recursive: true });
@@ -38,8 +39,7 @@ const root = `chrome-extension://${id}`, results = [], note = (name, detail = ''
 
 async function profile(name, { tex = false } = {}) {
   const dir = join(work, name), hosts = join(dir, 'NativeMessagingHosts'); mkdirSync(hosts, { recursive: true });
-  writeFileSync(join(hosts, 'com.cenker.latex_lan.json'), JSON.stringify({ name: 'com.cenker.latex_lan', description: 'LAN sharing helper (test)', path: helper, type: 'stdio', allowed_origins: [root + '/'] }));
-  if (tex) writeFileSync(join(hosts, 'com.cenker.latex_local.json'), JSON.stringify({ name: 'com.cenker.latex_local', description: 'TeX helper (test)', path: texHelper, type: 'stdio', allowed_origins: [root + '/'] }));
+  writeFileSync(join(hosts, HOST_NAME + '.json'), hostManifest(helper, root)); // one helper: sharing and TeX; `tex` profiles also choose a TeX installation in the page
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
     env: { ...process.env, LATEX_LOCAL_SETTINGS: join(work, name + '-tex-settings.json') }, viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
   await context.addInitScript(() => { globalThis.LATEX_LAN_LOOPBACK = true; });

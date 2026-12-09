@@ -65,7 +65,7 @@ test('nothing outside GitHub and the signed room list can promote anyone: forged
   assert.equal(forged.can_invite, false); assert.deepEqual(forged.rows.map(r => r.login), ['ada', 'grace']); assert.ok(forged.rows.every(r => r.action === null));
   // agents have no tool that reaches people, invitations or removals
   const { readFileSync } = await import('node:fs');
-  const names = [...readFileSync('runtime/chrome-extension/agent/src/mcp.rs', 'utf8').matchAll(/(?:tool|suggest)\(\s*"([a-z_]+)"/g)].map(m => m[1]);
+  const names = [...readFileSync('runtime/chrome-extension/native/src/agent/mcp.rs', 'utf8').matchAll(/(?:tool|suggest)\(\s*"([a-z_]+)"/g)].map(m => m[1]);
   assert.ok(names.length >= 5, `agent tools found: ${names}`);
   for (const name of names) assert.ok(!/invite|collaborator|people|accept|permission|member|owner/.test(name), name);
 });

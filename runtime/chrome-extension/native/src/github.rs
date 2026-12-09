@@ -357,7 +357,12 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     }
     fn setup() -> (Github, Rc<Fake>, Rc<RefCell<Option<String>>>, PathBuf) {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("latex-local-gh-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        // Every test folder of this run lives under one parent that is removed when the test program exits (pass or fail); the
+        // name differs from the spool's "latex-local-gh-" so the spool test still sees only its own folders.
+        let parent = std::env::temp_dir().join(format!("latex-local-ghtest-{}", std::process::id()));
+        extern "C" fn remove_parent() { let _ = fs::remove_dir_all(std::env::temp_dir().join(format!("latex-local-ghtest-{}", std::process::id()))); }
+        static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| unsafe { libc::atexit(remove_parent); });
+        let dir = parent.join(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
         let (fake, store) = (Rc::new(Fake::default()), Rc::new(RefCell::new(None)));
         (Github { http: Box::new(H(fake.clone())), store: Box::new(S(store.clone())), journal: dir.join("github.json"), client_id: "Iv1.test".into(),
             web: "https://fake".into(), api: "https://fake/api".into(), device: None, push: None, pulled: None, offers: Vec::new(), failure: Cell::new(None) }, fake, store, dir)

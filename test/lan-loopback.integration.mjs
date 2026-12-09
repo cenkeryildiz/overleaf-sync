@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // CEX-LAN-01 / CEX-LAN-PERM-01 loopback checks: the real relay helper on 127.0.0.1, an owner in this process, and participants in
 // separate isolated profile processes (test/lan-loopback-fixture.mjs). Loopback only: this does NOT establish two-device acceptance.
-//   cargo build --offline --manifest-path runtime/chrome-extension/lan/Cargo.toml
-//   LATEX_LAN_HELPER=<target>/debug/latex-local-lan [LAN_REPO=<worktree to test>] node --test test/lan-loopback.integration.mjs
+//   cargo build --offline --manifest-path runtime/chrome-extension/native/Cargo.toml
+//   LATEX_LOCAL_HELPER=<target>/debug/latex-local-host [LAN_REPO=<worktree to test>] node --test test/lan-loopback.integration.mjs
 // A check whose entry point does not exist in LAN_REPO is reported as BLOCKED (node:test "todo" plus a summary), never as a pass.
 // LAN_STRICT=1 turns every blocked check into a failure.
 import test, { after } from 'node:test';

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // End-to-end check of the LAN relay helper on loopback only. Build it first, then run:
-//   cargo build --offline --release --manifest-path runtime/chrome-extension/lan/Cargo.toml
-//   LATEX_LAN_HELPER=runtime/chrome-extension/lan/target/release/latex-local-lan node --test test/lan-helper.integration.mjs
+//   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml
+//   LATEX_LOCAL_HELPER=<target>/release/latex-local-host node --test test/lan-helper.integration.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { OwnerRoom, joinRoom } from '../runtime/chrome-extension/lan-room.mjs';
+import { helperPath } from './helper-env.mjs';
 
-const HELPER = process.env.LATEX_LAN_HELPER;
-if (!HELPER) throw Error('Set LATEX_LAN_HELPER to the built latex-local-lan binary');
+const HELPER = helperPath();
 const ORIGIN = 'chrome-extension://oekjjadnainlmdbgbdjokegaikafafke';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (check, ms = 3000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw Error('Timed out'); await wait(10); } };

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOCEXEC-01 / RESEARCH-RUNTIME-01 browser check: Settings › This computer rows, consent, Run cell in .py and .R with the
 // user's real Jupyter kernels (python3 in the selected env, ir), inert outputs, Insert with stale refusal, Stop, Restart,
-// fresh ordered Rerun, kernel/language mismatch, nothing run on open or reload. The latex-local-research helper is Chromium's
+// fresh ordered Rerun, kernel/language mismatch, nothing run on open or reload. The latex-local-host helper is Chromium's
 // native-messaging host; a spy around chrome.runtime.connectNative only records which ops the page sends. Settings go to a
 // temporary file, never the user's. Synthetic code only.
-//   cargo build --offline --release --manifest-path runtime/chrome-extension/research-host/Cargo.toml   (CARGO_TARGET_DIR outside the repo)
+//   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml   (CARGO_TARGET_DIR outside the repo)
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium that honours --load-extension> LATEX_EXTENSION_BASE=<built extension dir> \
-//   LATEX_RESEARCH_HELPER=<latex-local-research> RESEARCH_PYTHON=<python with ipykernel+pandas+matplotlib> node test/browser/cells.browser.mjs
+//   LATEX_LOCAL_HELPER=<latex-local-host> RESEARCH_PYTHON=<python with ipykernel+pandas+matplotlib> node test/browser/cells.browser.mjs
 import assert from 'node:assert/strict';
 import { downloadProjectFile } from './offline-controls.mjs';
 import { createRequire } from 'node:module';
@@ -15,8 +15,9 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSyn
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_RESEARCH_HELPER), python = process.env.RESEARCH_PYTHON;
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath(), python = process.env.RESEARCH_PYTHON;
 const work = mkdtempSync(join(tmpdir(), 'latex-cells-check-')), extension = join(work, 'extension'), profile = join(work, 'profile');
 cpSync(base, extension, { recursive: true });   // the base package is the parent build: overlay this branch's editor modules
 cpSync(join(repository, 'runtime/browser-recovery/native-workspace.mjs'), join(extension, 'recovery/native-workspace.mjs'));
@@ -25,7 +26,7 @@ mkdirSync(join(extension, 'extension/research'), { recursive: true }); for (cons
 const manifest = JSON.parse(readFileSync(join(extension, 'manifest.json'), 'utf8'));
 const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)].map(byte => String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
 mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true });
-writeFileSync(join(profile, 'NativeMessagingHosts', 'com.cenker.latex_research.json'), JSON.stringify({ name: 'com.cenker.latex_research', description: 'Research helper (test)', path: helper, type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] }));
+writeFileSync(join(profile, 'NativeMessagingHosts', HOST_NAME + '.json'), hostManifest(helper, `chrome-extension://${id}`));
 const results = [], timings = {}, ops = [], errors = [], note = (name, detail = '') => { results.push(name); console.log('ok -', name, detail); };
 const until = async (check, what, ms = 30000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { try { last = await check(); if (last) return last; } catch (error) { last = error; } await new Promise(r => setTimeout(r, 50)); } throw Error('Timed out: ' + what + (last instanceof Error ? ' (' + last.message + ')' : last ? ' (last: ' + String(last).slice(0, 300) + ')' : '')); };
 
@@ -87,7 +88,7 @@ try {
   context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
     env: { ...process.env, LATEX_LOCAL_RESEARCH_SETTINGS: join(work, 'research.json') }, viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
   context.setDefaultTimeout(30000);
-  await context.exposeBinding('__hostOp', (_, name, op) => { if (name === 'com.cenker.latex_research') ops.push(op); });
+  await context.exposeBinding('__hostOp', (_, name, op) => { if (name === HOST_NAME && op?.startsWith('research_')) ops.push(op.slice(9)); });
   await context.addInitScript(() => { const rt = globalThis.chrome?.runtime; if (!rt?.connectNative) return; const connect = rt.connectNative.bind(rt);
     rt.connectNative = name => { const port = connect(name), post = port.postMessage.bind(port); port.postMessage = message => { globalThis.__hostOp(name, message?.op); return post(message); }; return port; }; });
   const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message.slice(0, 200)));

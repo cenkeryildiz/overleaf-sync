@@ -30,7 +30,7 @@ test('access off, refused or ended answers nothing', async () => {
   const port = () => { const on = []; return { sent: [], on, onMessage: { addListener: f => on.push(f) }, onDisconnect: { addListener() {} }, disconnect() { this.closed = true; }, postMessage(m) { this.sent.push(m); } }; };
   let reason = 'no', p = port(); const agent = createAgent({ info: () => ({ id: 1 }) }, { blocked: async () => reason, connect: () => p });
   await assert.rejects(agent.start(), /no/); reason = '';
-  const starting = agent.start(); await new Promise(r => setTimeout(r)); p.on[0]({ ev: 'ready' }); await starting; assert.equal(agent.state.on, true);
+  const starting = agent.start(); await new Promise(r => setTimeout(r)); p.on[0]({ ev: 'ready' }); await starting; assert.equal(agent.state.on, true); assert.deepEqual(p.sent.splice(0), [{ op: 'agent_serve' }]);
   const call = (id, tool, args = {}) => p.on[0]({ ev: 'call', id, client: 'c', agent: 'A', tool, args }); const wait = () => new Promise(r => setTimeout(r, 5));
   call(1, 'list_projects'); call(2, 'constructor'); call(3, 'list_projects', { x: 1 }); await wait();
   assert.deepEqual(p.sent, [{ id: 1, result: { id: 1 } }, { id: 2, error: 'Unknown tool' }, { id: 3, error: 'Unknown argument' }].sort((a, b) => p.sent.findIndex(m => m.id === a.id) - p.sent.findIndex(m => m.id === b.id)));

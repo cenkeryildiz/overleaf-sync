@@ -2,7 +2,7 @@
 // AG-01..AG-04 and AG-07 (including reload mid-approval, one autosave/autocompile per approval, undo steps, compile cancel,
 // nested-file errors and typing latency with access off vs on) for a project nobody shares: the real agent helper (MCP over stdio, socket, native messaging) and the real
 // editor, offline, in a disposable profile and home. Synthetic project only.
-//   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium> LATEX_EXTENSION_PATH=<built extension> LATEX_AGENT_HELPER=<latex-local-agent>
+//   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium> LATEX_EXTENSION_PATH=<built extension> LATEX_LOCAL_HELPER=<latex-local-host>
 //   [LATEX_PREVIOUS_EXTENSION=<older build>] node test/browser/agents.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -11,12 +11,13 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const extension = resolve(process.env.LATEX_EXTENSION_PATH), helper = resolve(process.env.LATEX_AGENT_HELPER), previous = process.env.LATEX_PREVIOUS_EXTENSION;
+const extension = resolve(process.env.LATEX_EXTENSION_PATH), helper = helperPath(), previous = process.env.LATEX_PREVIOUS_EXTENSION;
 const id = [...createHash('sha256').update(Buffer.from(JSON.parse(readFileSync(join(extension, 'manifest.json'))).key, 'base64')).digest().subarray(0, 16)].map(b => String.fromCharCode(97 + (b >> 4), 97 + (b & 15))).join('');
 const root = `chrome-extension://${id}`, work = mkdtempSync('/tmp/lla-'), sockets = join(work, 'Library/Application Support/LaTeX Local/agent'); // short: a socket path has at most 103 bytes
 mkdirSync(join(work, 'profile/NativeMessagingHosts'), { recursive: true });
-writeFileSync(join(work, 'profile/NativeMessagingHosts/com.cenker.latex_agent.json'), JSON.stringify({ name: 'com.cenker.latex_agent', description: 'test', path: helper, type: 'stdio', allowed_origins: [root + '/'] }));
+writeFileSync(join(work, 'profile/NativeMessagingHosts/' + HOST_NAME + '.json'), hostManifest(helper, root));
 const launch = path => chromium.launchPersistentContext(join(work, 'profile'), { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'], env: { ...process.env, HOME: work },
   viewport: { width: 1500, height: 900 }, args: ['--disable-extensions-except=' + path, '--load-extension=' + path] });
 
