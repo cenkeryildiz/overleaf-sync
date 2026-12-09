@@ -180,9 +180,7 @@ export function joinForm(hash, events) {
         if (internet) {
           const { joinInternet } = await import('./p2p-ui.mjs');
           const joined = await joinInternet({ link: link.value.trim(), passcode, username: name.value, events, onStatus: text => { note.textContent = text; },
-            offerReopen: () => new Promise(resolve => { note.textContent = 'Nobody is online. A permitted copy of this room is saved here.';
-              const reopen = el('button', { type: 'button', className: 'lan-btn', textContent: 'Reopen saved room', onclick: () => { reopen.remove(); cancel.remove(); resolve(true); } });
-              const cancel = el('button', { type: 'button', className: 'lan-btn', textContent: 'Cancel', onclick: () => { reopen.remove(); cancel.remove(); resolve(false); } }); note.append(reopen, cancel); }) });
+            offerReopen: async () => { note.textContent = 'Nobody is online. Opening your saved copy…'; return true; } }); // S4-07: no dialog; the Share pill says so once the project is open
           screen.remove(); resolve(joined); return;
         }
         const shared = await joinSession({ link: link.value.trim(), passcode, username: name.value, onRemote: (...a) => events.onRemote?.(...a),

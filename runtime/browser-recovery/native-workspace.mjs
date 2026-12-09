@@ -881,6 +881,17 @@ try {
       savedCopyAt = new Date(); status('A standalone copy was saved in Saved projects.');
     } catch (error) { status(error.message, true); }
   };
+  // S4-07: an internet room with nobody else online shows only in the Share pill; the person edits this copy and it syncs at the next meeting.
+  const sharePill = () => {
+    const room = joined?.room ?? lan?.internetRoom, label = document.querySelector('#local-share .olx-button-label'), button = label?.closest('button'); if (!label) return;
+    const alone = !!room && !!lan && room.role !== 'none' && [...room.online].every(name => name === room.members.find(member => member.key === room.me)?.name);
+    label.textContent = alone ? 'Offline · syncs when someone joins' : 'Share';
+    button.title = alone ? 'Nobody else is online. You are editing your own copy; it syncs at the next meeting, when someone joins this room.' : '';
+  };
+  if (document.querySelector('#local-share')) {
+    for (const name of ['onPeers', 'onRole', 'onMembers', 'onSharing', 'onLost', 'onResumed', 'onStopped', 'onEnd']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sharePill(); return r; }; }
+    sharePill();
+  }
   document.querySelector('#local-projects').onclick = () => location.assign('/recovery/project-workspace.html');
   addEventListener('beforeunload', event => { if ([...editors.values()].some(editor => editor.container.doc?.hasBufferedOps())) { event.preventDefault(); event.returnValue = ''; } });
   addEventListener('pagehide', () => compiler?.stop());

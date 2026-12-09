@@ -173,6 +173,8 @@ function facade(ctx) {
     get epoch() { return ctx.epoch; },
     get members() { return ctx.membership?.members ?? []; },
     get me() { return ctx.identity.key; },
+    /** Names of the members online now, this computer's own included (S4-07 and the People list); empty-handed once the coordinator is lost. */
+    get online() { return new Set(coord ? [ctx.username, ...coord.host.participants().map(p => p.name)] : ctl?.state === 'live' ? [ctx.username, ...presenceNames] : []); },
     get owner() { return ctx.membership?.owner === ctx.identity.key; },
     /** GH-03: what the GitHub saving rule needs (github.sync_publisher): who coordinates, each member's role and the take-over order of those present. */
     get publishView() { return { me: ctx.identity.key, coordinator: coord ? ctx.identity.key : ctx.claim?.key ?? null, roles: Object.fromEntries((ctx.membership?.members ?? []).map(m => [m.key, m.role])), succession: coord ? coord.succession() : ctx.succession ?? [] }; },
