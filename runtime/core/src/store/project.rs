@@ -146,7 +146,7 @@ fn files_match(a: &Value) -> R {
 }
 
 fn meta_check(a: &Value) -> R {
-    let limit = match a["key"].as_str() { Some("review") => 2.5 * 1024.0 * 1024.0, Some("github") => 64.0 * 1024.0, _ => -1.0 };
+    let limit = match a["key"].as_str() { Some("review") => 2.5 * 1024.0 * 1024.0, Some("github") => 64.0 * 1024.0, Some("room") => 12.0 * 1024.0 * 1024.0, _ => -1.0 };
     if limit < 0.0 || !a["workspace"].as_str().is_some_and(|w| is_uuid(w) || is_id(&a["workspace"])) { return fail("Invalid local project record"); }
     if a["value"] != "null" && (a["value"] != "object" || a["size"].as_f64().is_none_or(|s| s > limit)) { return fail("The record is too large to keep with the project"); }
     Ok(Value::Null)

@@ -7,6 +7,8 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+mod copy; // SU-11 copy merge-back
+
 const SAFE: u64 = (1 << 53) - 1; // Number.isSafeInteger bound for positions
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +167,8 @@ pub fn call(name: &str, args: &Value, bytes: &[u8]) -> crate::Output {
             json!(keep_name(args["path"].as_str().ok_or("Invalid core frame")?, &taken, args["label"].as_str().ok_or("Invalid core frame")?))
         }
         "plan_merge" => plan_merge(args)?,
+        "copy_changes" => copy::changes(args)?,
+        "copy_merge" => copy::merge(args)?,
         _ => return Err(format!("Unknown ot operation: {name}")),
     };
     Ok((value, out))
