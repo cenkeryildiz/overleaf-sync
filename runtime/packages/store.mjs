@@ -2,7 +2,7 @@
 // TEX-PKG-01/02 in the browser: the signed TeX Live catalog, an app-owned package store (IndexedDB) and the install flow
 // fetch -> SHA-512 from the signed catalog -> xz -> bounded tar -> exact runfiles -> one atomic activation. Nothing here
 // runs TeX code or is called on open/import/join; every network request is a user's Refresh or Install.
-import { parseTlpdb, closure, fileIndex, unsupported, fontMaps } from './tlpdb.mjs';
+import { parseTlpdb, dropTlpdb, closure, fileIndex, unsupported, fontMaps } from './tlpdb.mjs';
 import { readTar } from './tar.mjs';
 import { rsaKeys, verifyDetached } from './openpgp.mjs';
 
@@ -78,11 +78,13 @@ export async function refreshCatalog({ signal, progress = () => {} } = {}) {
   const text = await unxz((await get(`${mirror}/tlpkg/texlive.tlpdb.xz`, LIMIT.catalogXz, signal)).bytes, LIMIT.catalog);
   if (await sha512(text) !== expected) throw Error('The package list does not match its signed checksum (the mirror may be updating); nothing was changed');
   progress('Checking which packages the compiler already has…');
-  const parsed = parseTlpdb(new TextDecoder().decode(text)), { paths } = await bundledFiles();
+  const parsed = parseTlpdb(text), { paths } = await bundledFiles();
   const bundled = [...parsed.values()].filter(p => p.runfiles.some(f => paths.has(f))).map(p => p.name);
   const record = { fetchedAt: Date.now(), mirror, packages: [...parsed.values()], bundled };
   const tx = (await db()).transaction('catalog', 'readwrite'); tx.objectStore('catalog').put(record, 'current'); await done(tx);
-  catalogCache = null; return catalog();
+  const old = catalogCache; catalogCache = { fetchedAt: record.fetchedAt, mirror, db: parsed, index: fileIndex(parsed), bundled: new Set(bundled), bundledFiles: await bundledFiles() };   // the parsed database is the one the core holds
+  if (old) dropTlpdb(old.db);
+  return catalogCache;
 }
 
 // ---------------------------------------------------------------- status of what a project needs

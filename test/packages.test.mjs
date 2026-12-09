@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { rsaKeys, verifyDetached, dearmor } from '../runtime/packages/openpgp.mjs';
-import { parseTlpdb, closure, unsupported, fileIndex, fontMaps } from '../runtime/packages/tlpdb.mjs';
+import { parseTlpdb, dropTlpdb, closure, unsupported, fileIndex, fontMaps } from '../runtime/packages/tlpdb.mjs';
 import { readTar } from '../runtime/packages/tar.mjs';
 import { lsR, MIRRORS } from '../runtime/packages/store.mjs';
 import { fromSources, fromLog, hintText } from '../runtime/packages/detect.mjs';
@@ -36,6 +36,15 @@ test('tlpdb records, transitive closure with a cycle, and what the browser compi
   assert.match(unsupported(db.get('nosum')), /checksum/); assert.match(unsupported(db.get('coll')), /Collection/); assert.match(unsupported(undefined), /not in TeX Live/);
   assert.deepEqual(closure(db, ['font', 'missing'], () => false).blocked.map(b => b.name), ['font', 'missing']);
   assert.equal(fileIndex(db).get('b.sty'), 'b');
+});
+
+test('a database read back from storage is sent to the core on first use, again after eviction, and after an explicit drop', () => {
+  const stored = new Map([...db].map(([name, record]) => [name, structuredClone(record)])), names = plan => plan.install.map(p => p.name);
+  assert.deepEqual(names(closure(stored, ['a'], name => name === 'c')), ['a', 'b']); assert.equal(fileIndex(stored).get('b.sty'), 'b');
+  for (let i = 0; i < 4; i++) parseTlpdb(new TextEncoder().encode(entry('x' + i)));   // more than the core keeps: the oldest handles are evicted
+  assert.deepEqual(names(closure(stored, ['a'], name => name === 'c')), ['a', 'b']); assert.deepEqual(names(closure(db, ['b'], () => false)), ['b', 'c', 'a']);
+  dropTlpdb(stored); assert.deepEqual(names(closure(stored, ['c'], () => false)), ['c']); dropTlpdb(stored); dropTlpdb(stored);
+  assert.equal(closure(db, ['a'], () => false).install[0], db.get('a'), 'records are the Map\'s own objects');
 });
 
 test('font maps must belong to the verified package; malformed or external map declarations are refused', () => {
