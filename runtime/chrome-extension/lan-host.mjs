@@ -13,7 +13,8 @@ import { encode, decode, handleSnapshotRequest, offerSnapshot, servePart, dropOf
 import { ot } from './lan-ot.mjs';
 import { ownerGroup } from './lan-compile.mjs';
 import { validSource, portable } from './authorship.mjs';
-import { ReviewLog, ID as REVIEW_ID, fold } from './review.mjs';
+import { ReviewLog, fold } from './review.mjs';
+import { run as rule } from './core.mjs'; // RC-05: the typed checks on participant requests (collab.rs)
 import { validEnvelope } from './private-chat.mjs';
 import { run } from './core.mjs';
 
@@ -99,16 +100,12 @@ export async function startHost({ helper, source, permission = () => true, onRem
   const shown = () => { const live = names(); return [...live, ...[...grace.keys()].filter(n => !live.includes(n))]; };
   const commit = (by, id, item) => { const entry = reviewLog.add(by, id, item); if (entry) { onReview(entry); room.broadcast({ t: 'review', k: 'entry', entry }).catch(() => {}); } return entry; };
   const reviewRequest = (peer, m, name) => {
-    if (m.k === 'sync') {
-      if (!Number.isSafeInteger(m.have) || m.have < 0 || (m.at !== null && typeof m.at !== 'string')) throw Error('Malformed review sync');
-      return (async () => { for (const page of reviewLog.pages(m.have, m.at)) await room.sendTo(peer, page); })();
-    }
-    if (m.k !== 'add' || typeof m.id !== 'string' || !REVIEW_ID.test(m.id)) throw Error('Malformed review request');
+    if (rule('collab.host_review', { k: m.k, have: m.have, at: m.at, id: m.id }) === 'sync') return (async () => { for (const page of reviewLog.pages(m.have, m.at)) await room.sendTo(peer, page); })();
     try { commit(name, m.id, m.item); } catch (error) { if (error.code !== 'full') throw error; return room.sendTo(peer, { t: 'review', k: 'refused', id: m.id, reason: 'full' }); }
   };
   // Private chat (private-chat.mjs): forwarded to the named member's connection only and never kept here; the envelope stays sealed.
   const forwardDm = (from, to, env, peer = null) => {
-    if (typeof to !== 'string' || to.length > 64 || !validEnvelope(env)) throw Error('Malformed private message');
+    rule('collab.host_dm', { to }); if (!validEnvelope(env)) throw Error('Malformed private message');
     const targets = room.participants.filter(p => p.name === to);
     if (targets.length) { for (const p of targets) room.sendTo(p.peer, { t: 'dm', from, env }).catch(() => {}); return; }
     if (to === NAME && from !== NAME) return onDm(from, env); // this coordinator's own editor (no local participant connection)
@@ -172,7 +169,7 @@ export async function startHost({ helper, source, permission = () => true, onRem
     if (!lane) uploads.set(peer, lane = { receiver: new SnapshotReceiver(), tail: Promise.resolve(), blob: null });
     const run = lane.tail.then(async () => {
       if (m.k === 'blob') { lane.blob = null; lane.blob = await lane.receiver.accept(m.m).catch(() => null); return; } // a bad chunk discards the upload
-      if (m.k !== 'op' || typeof m.ref !== 'string' || !/^[0-9a-f]{1,64}$/.test(m.ref)) throw Error('Malformed file change');
+      rule('collab.host_fs', { k: m.k, ref: m.ref });
       const blob = lane.blob; lane.blob = null;
       let bytes;
       if (m.op?.kind === 'put') {
@@ -192,15 +189,14 @@ export async function startHost({ helper, source, permission = () => true, onRem
     const action = actionOf(m);
     if (!action || permission({ peer, name, action, message: m }) === false) return deny(peer, m);
     if (m.t === 'cursor') {
-      if (typeof m.path !== 'string' || m.path.length > 1024 || !Number.isSafeInteger(m.row) || !Number.isSafeInteger(m.column) || m.row < 0 || m.column < 0) throw Error('Malformed cursor');
+      rule('collab.host_cursor', { path: m.path, row: m.row, column: m.column });
       const cursor = { name, path: m.path, row: m.row, column: m.column };
       onCursor(cursor); return room.broadcast({ t: 'cursor', ...cursor }, peer);
     }
     if (m.t === 'review') return reviewRequest(peer, m, name);
     if (m.t === 'dm') return forwardDm(name, m.to, m.env, peer);
     if (m.t === 'snapshot') {
-      if (m.req !== true) throw Error('Unknown snapshot request');
-      if ((asked.get(peer) ?? 0) >= 3) throw Error('Repeated snapshot request'); // a join asks once; each request hashes the whole project
+      rule('collab.host_snapshot', { req: m.req, asked: asked.get(peer) ?? 0 }); // a join asks once; each request hashes the whole project
       asked.set(peer, (asked.get(peer) ?? 0) + 1);
       return queue(async () => { // the tree, its change number and the bytes are taken together; later changes follow in order
         const { docs, folders, ...project } = source.tree();

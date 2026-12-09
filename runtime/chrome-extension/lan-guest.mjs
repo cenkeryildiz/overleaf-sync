@@ -11,6 +11,8 @@ import { apply, invert, diff } from './lan-ot.mjs';
 import { ProjectTree, SnapshotReceiver, streamFiles, rekey, within, pathKey, encode } from './lan-transfer.mjs';
 import { keepName } from './p2p-reconcile.mjs';
 import { ReviewReplica } from './review.mjs';
+import { run } from './core.mjs'; // RC-05: whether a log entry continues this copy, and the shape of tree and presence messages (collab.rs)
+const quietly = (op, args) => { try { return run(op, args); } catch { return null; } }; // a message the wasm boundary cannot carry is ignored, as a malformed one is
 
 const randomHex = bytes => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, '0')).join('');
 const TIMEOUT = 15000, HOLD = 5000;
@@ -72,9 +74,11 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   };
   const entry = (path, e) => {
     const f = files.get(path);
-    if (!f || f.stale || !Number.isSafeInteger(e.v) || e.v <= f.known) return;
+    if (!f || f.stale) return;
+    const kind = run('collab.log_classify', { v: e.v, id: e.id, known: f.known });
+    if (kind === 'malformed' || kind === 'old') return;
     if (f.hold) { if (f.hold.length < HOLD) f.hold.push(e); else f.overflow = true; return; }
-    if (e.v !== f.known + 1) { f.hold = [e]; sync(path); return; } // a gap: catch up from the log
+    if (kind === 'gap') { f.hold = [e]; sync(path); return; } // a gap: catch up from the log
     step(path, f, e);
   };
   const release = (path, f) => { const held = f.hold ?? []; f.hold = null; for (const e of held) entry(path, e); for (const o of f.out) transmit(o); };
@@ -91,9 +95,9 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
     f.replay = f.replay.then(async () => {
       for (const e of m.entries) {
         if (!f.syncing) return;
-        if (!e || !Number.isSafeInteger(e.v) || typeof e.id !== 'string' || (!e.id.startsWith(cid + '.') && !Array.isArray(e.ops))) return conflict(m.path);
-        if (e.v <= f.known) continue;
-        if (e.v !== f.known + 1) return conflict(m.path);
+        const kind = run('collab.log_classify', { v: e?.v, id: e?.id, known: f.known, cid, hasOps: Array.isArray(e?.ops), strict: true });
+        if (kind === 'malformed' || kind === 'noops' || kind === 'gap') return conflict(m.path);
+        if (kind === 'old') continue;
         if (step(m.path, f, e)) await macrotask(); // the editor takes the acknowledgement before the next remote edit
       }
       if (m.done && f.syncing) { f.syncing = false; release(m.path, f); resumed(); }
@@ -139,14 +143,12 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
   const handle = async (c, m) => {
     if (c.dead) return;
     try { onTap(m, c.session); } catch {} // the tap only observes
-    if (m.t === 'presence' && Array.isArray(m.names) && m.names.length <= 64) c.presence = m.names; // sent right after the welcome: shown once this connection is adopted
+    const people = m.t === 'presence' ? quietly('collab.guest_presence', { names: m.names, me: name }) : null;
+    if (people) c.presence = people.names; // sent right after the welcome: shown once this connection is adopted
     if (c.gate.receive(m)) return; // grant key, tickets and the denials that answer a ticket request
     if (m.t === 'tree') {
-      if (!c.treeSeen && Array.isArray(m.docs) && m.docs.length <= 1000 && m.docs.every(p => typeof p === 'string') && Number.isSafeInteger(m.seq)) {
-        c.treeSeen = true; c.docs = new Set(m.docs); c.seq = m.seq; c.folders = Array.isArray(m.folders) && m.folders.length <= 1000 ? m.folders.filter(p => typeof p === 'string') : [];
-        const moved = m.moved && typeof m.moved === 'object' ? Object.entries(m.moved) : []; // earlier names of renamed files (SU-05); only paths of both trees are used
-        c.moved = new Map(moved.length <= 1000 ? moved.filter(([from, to]) => typeof to === 'string' && from !== to) : []);
-      }
+      const tree = c.treeSeen ? null : quietly('collab.guest_tree', { docs: m.docs, seq: m.seq, folders: m.folders, moved: m.moved });
+      if (tree) { c.treeSeen = true; c.docs = new Set(tree.docs); c.seq = tree.seq; c.folders = tree.folders; c.moved = new Map(tree.moved); } // moved: earlier names of renamed files (SU-05); only paths of both trees are used
       return;
     }
     if (m.t === 'fs') return fsMessage(c, m);
@@ -167,7 +169,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       case 'sync': page(m); break;
       case 'review': review.receive(m); break;
       case 'dm': if (typeof m.from === 'string' && m.env && typeof m.env === 'object') onDm(m.from, m.env); break; // sealed private message (private-chat.mjs)
-      case 'presence': if (Array.isArray(m.names) && m.names.length <= 64) onPresence(m.names.filter(n => typeof n === 'string' && n !== name)); break;
+      case 'presence': if (people) onPresence(people.others); break;
       case 'cursor': if (typeof m.name === 'string' && typeof m.path === 'string') { const c = { name: m.name, path: m.path, row: m.row, column: m.column }; cursors.set(m.name, c); onCursor(c); } break;
     }
   };

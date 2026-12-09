@@ -14,6 +14,9 @@
 // Honest limits: the coordinator sees every edit (it is a member); a malicious coordinator can withhold or reorder edits and grant
 // copy tickets it should not (application permissions, as in stage 2), but it cannot forge membership, ownership or another
 // member's identity. Unsent text in a coordinator that steps down after a split is rejected back to its editor (rare: split brain).
+// RC-05: succession order, epoch precedence, join verdicts, election timing and message shapes are rules of latex-core (collab.rs); this
+// module keeps the timers, the transport and the sessions. Electing a coordinator never grants ownership: only the signed member list does.
+import { run } from './core.mjs';
 import { startHost } from './lan-host.mjs';
 import { sha256 } from './lan-transfer.mjs';
 import { joinSession } from './lan-guest.mjs';
@@ -28,8 +31,9 @@ import { PrivateChat, chatPair, keyBytes } from './private-chat.mjs';
 
 // SU-04: the coordinator beats every HEARTBEAT ms; a member that hears nothing for LOSS ms treats it as gone (a crashed
 // computer whose WebRTC connection has not noticed yet). LOSS tolerates Chrome's 1 s timer alignment in a hidden tab.
-export const STEP = 1500, FILL_WINDOW = 10_000, GIVE_UP = 30_000, HEARTBEAT = 500, LOSS = 2000;
+export const { step: STEP, fillWindow: FILL_WINDOW, giveUp: GIVE_UP, heartbeat: HEARTBEAT, loss: LOSS } = run('collab.constants').p2p;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+const quiet = (op, args) => { try { return run(op, args); } catch { return null; } }; // a message the wasm boundary cannot carry is ignored, as a malformed one is
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const randomHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
 const epochBytes = (room, epoch, key) => encoder.encode(JSON.stringify(['latex-p2p-epoch-v1', room, epoch, key]));
@@ -64,10 +68,7 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
   const fillUntil = Date.now() + FILL_WINDOW;
   const signaling = standby ? { open: o => ctx.net.signaling.open({ ...o, standby }) } : ctx.net.signaling; // SU-04: no fresh listen
   let host; const helper = p2pHelper({ ...ctx.net, signaling, passcodes: () => [ctx.passcode, ...ctx.retired] });
-  const succession = () => {
-    const rank = r => r === ctx.membership.owner ? 0 : ctx.membership.member(r)?.role === 'copy' ? 1 : 2;
-    return host.participants().filter(p => p.id && p.id !== ctx.identity.key).map(p => p.id).sort((a, b) => rank(a) - rank(b) || order.get(a) - order.get(b));
-  };
+  const succession = () => run('collab.p2p_succession', { me: ctx.identity.key, owner: ctx.membership.owner, entries: host.participants().map(p => ({ id: p.id, role: ctx.membership.member(p.id)?.role ?? null, order: order.get(p.id) })) });
   const announce = () => host.room.broadcast({ t: 'succession', keys: succession() }).catch(() => {});
   const passcodes = () => ({ t: 'passcodes', current: ctx.passcode, retired: ctx.retired });
   /** After any member-list change: apply roles to connected peers; a removal rotates the passcode for new joins. */
@@ -88,11 +89,9 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
   };
   const checkJoin = async ({ name, id, proof, roomId, binding, retired }) => {
     if (typeof id !== 'string' || !KEY.test(id) || !await verify(id, proof, joinBinding(roomId, binding.owner, binding.nonce, name))) return { refuse: 'This room needs the current version of the extension' };
-    const m = ctx.membership.member(id);
-    if (m) return m.name === name ? { grant: m.role } : { refuse: `Join with the name you have in this room (${m.name})` };
-    if (ctx.membership.removed(id)) return { refuse: 'The owner removed you from this room' };
-    if (retired) return { refuse: 'This passcode was replaced. Ask the owner for the current one' };
-    if (ctx.identity.key !== ctx.membership.owner) return { refuse: 'The owner must be online to let someone new in' };
+    const m = ctx.membership.member(id), verdict = run('collab.p2p_join', { member: m ? { name: m.name, role: m.role } : null, name, removed: !m && ctx.membership.removed(id), retired, owner: ctx.identity.key === ctx.membership.owner });
+    if (verdict.grant) return { grant: verdict.grant };
+    if (verdict.refuse) return { refuse: verdict.refuse };
     try { await apply(await ctx.membership.setMember(ctx.identity, id, name, 'online')); }
     catch (error) { return { refuse: /Duplicate member name/.test(error.message) ? 'That name is already used in this room' : 'The member list cannot change right now' }; }
     return { grant: 'online' };
@@ -112,14 +111,14 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
       else if (m.to === ctx.identity.key && from.id === ctx.membership.owner) events.onTransferOffer?.(m.offer);
     } else if (m.epoch && typeof m.epoch === 'object') { // a member reports a newer coordinator: verify it, then step down
       const c = m.epoch;
-      if (Number.isSafeInteger(c.epoch) && (c.epoch > ctx.epoch || (c.epoch === ctx.epoch && c.key < ctx.identity.key)) && ctx.membership.member(c.key) &&
+      if (run('collab.p2p_supersedes', { epoch: c.epoch, key: c.key, ctxEpoch: ctx.epoch, me: ctx.identity.key, isMember: !!ctx.membership.member(c.key) }) &&
         await verify(c.key, c.sig, epochBytes(ctx.roomId, c.epoch, c.key))) ctx.stepDown?.(c);
     }
   })().catch(() => {});
   host = await startHost({
     compile: false, helper, source, secrets: { roomId: ctx.roomId, passcode: ctx.passcode, retired: ctx.retired }, client, seed, checkJoin, onMember, review, expect, onReview: (...a) => { if (!ctx.localParticipant) events.onReview?.(...a); }, onDm: (...a) => { if (!ctx.localParticipant) { ctx.dmChat?.receive(...a); events.onDm?.(...a); } },
     // Catch-up window: copy members may fill anyone's entries, other members only their own. shortcut: copy members are trusted; signed entries would remove that trust
-    fillable: (peer) => { const role = Date.now() < fillUntil && ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role; return role === 'copy' ? 'all' : role === 'online' ? 'own' : false; },
+    fillable: (peer) => run('collab.p2p_fill', { inWindow: Date.now() < fillUntil, role: ctx.membership.member(host.participants().find(p => p.peer === peer)?.id)?.role ?? null }),
     // A successor's editor is still a participant; its local connection delivers these events once.
     onEntry: (...a) => { if (!ctx.localParticipant) events.onEntry?.(...a); },
     onRemote: (...a) => { if (!ctx.localParticipant) events.onRemote?.(...a); }, onCursor: (...a) => { if (!ctx.localParticipant) events.onCursor?.(...a); }, onPool: () => {}, onLost: () => events.onLost?.('The room finder connection was lost', { retrying: false }),
@@ -248,13 +247,13 @@ function facade(ctx) {
     let heard = Date.now(), watched = null;
     presenceNames = [];
     const tap = (m, session) => {
-      heard = Date.now(); // any message of the session proves the coordinator alive (a large transfer delays its beats)
+      let codes; heard = Date.now(); // any message of the session proves the coordinator alive (a large transfer delays its beats)
       replica.tap(m, session);
       if (m.t === 'presence' && Array.isArray(m.names)) presenceNames = m.names.filter(n => typeof n === 'string').slice(0, 64);
       if (m.t === 'members' && Array.isArray(m.docs) && m.docs.length <= 1000) members(m.docs, session).catch(() => {});
       else if (m.t === 'epoch') claim(m, session).catch(() => {});
-      else if (m.t === 'passcodes' && normalizePasscode(m.current) && Array.isArray(m.retired)) { ctx.passcode = m.current; ctx.retired = m.retired.filter(normalizePasscode).slice(0, 8); standby?.then(s => s?.rekey([ctx.passcode, ...ctx.retired])).catch(() => {}); }
-      else if (m.t === 'succession' && Array.isArray(m.keys) && m.keys.length <= 64 && m.keys.every(k => KEY.test(k))) { ctx.succession = m.keys; syncStandby(); }
+      else if (m.t === 'passcodes' && (codes = quiet('collab.p2p_passcodes', { current: m.current, retired: m.retired }))) { ctx.passcode = codes.current; ctx.retired = codes.retired; standby?.then(s => s?.rekey([ctx.passcode, ...ctx.retired])).catch(() => {}); }
+      else if (m.t === 'succession' && quiet('collab.p2p_keys', { keys: m.keys })) { ctx.succession = m.keys; syncStandby(); }
       else if (m.t === 'offer' && m.doc) events.onTransferOffer?.(m.doc);
     };
     let tail = Promise.resolve();
@@ -269,15 +268,14 @@ function facade(ctx) {
       if (!ctx.membership.member(ctx.identity.key)) events.onRemoved?.();
     }));
     const claim = (m, session) => (tail = tail.then(async () => {
-      if (m.room !== ctx.roomId || !Number.isSafeInteger(m.epoch) || !ctx.membership?.member(m.key) || !await verify(m.key, m.sig, epochBytes(ctx.roomId, m.epoch, m.key))) return;
+      if (!run('collab.p2p_claim', { room: m.room, roomId: ctx.roomId, epoch: m.epoch, isMember: !!ctx.membership?.member(m.key) }) || !await verify(m.key, m.sig, epochBytes(ctx.roomId, m.epoch, m.key))) return;
       epochs.set(session, m);
     }));
     const beforeAdopt = async (session, { docs }) => {
       for (let i = 0; i < 50 && !epochs.has(session); i++) { await sleep(100); await tail; }
-      const c = epochs.get(session);
-      if (!c) throw Error('The room did not prove who coordinates it');
-      if (c.epoch < ctx.epoch) { await session.send({ t: 'member', epoch: ctx.claim }).catch(() => {}); throw Error('That computer coordinated an older session of this room'); }
-      if (replica.docs.size && c.key !== ctx.identity.key) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged); }
+      const c = epochs.get(session), adopt = run('collab.p2p_adopt', { hasClaim: !!c, epoch: c?.epoch, ctxEpoch: ctx.epoch, key: c?.key, me: ctx.identity.key, replicaDocs: replica.docs.size }); // throws when the coordinator proved nothing
+      if (adopt.refuse) { await session.send({ t: 'member', epoch: ctx.claim }).catch(() => {}); throw Error(adopt.refuse); }
+      if (adopt.catchUp) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged); }
       ctx.epoch = c.epoch; ctx.claim = c;
       replica.track(session, docs);
     };
@@ -301,9 +299,9 @@ function facade(ctx) {
   const elect = async () => {
     const rank = (ctx.succession ?? []).indexOf(ctx.identity.key), started = Date.now();
     while (ctl?.state === 'lost' && !leaving) {
-      if (!coord && rank >= 0 && Date.now() - started >= rank * STEP) await takeover().catch(() => false);
+      if (run('collab.p2p_elect', { rank, elapsed: Date.now() - started, hasCoord: !!coord }).takeover) await takeover().catch(() => false);
       try { await ctl.rejoin({ passcode: ctx.passcode }); events.onRole?.(coord ? 'coordinator' : 'participant'); return; } catch { if (ctl.state === 'ended') return; }
-      if (Date.now() - started > Math.max(rank, 0) * STEP + GIVE_UP) {
+      if (run('collab.p2p_elect', { rank, elapsed: Date.now() - started, hasCoord: !!coord }).giveUp) {
         const copy = ctx.membership?.member(ctx.identity.key)?.role === 'copy';
         if (!copy) { leaving = true; ctl.leave(); } // restricted members keep nothing once the room is gone
         events.onLost?.('Nobody is online in this room', { retrying: false, reopen: copy }); return;

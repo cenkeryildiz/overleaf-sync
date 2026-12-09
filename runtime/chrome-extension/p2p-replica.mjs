@@ -4,9 +4,10 @@
 // onTap; it only reads messages and sends its own 'join' requests and handover catch-up ('fill'). Memory only.
 import { ot } from './lan-ot.mjs';
 import { validKey, applyOps, checked, whole } from './authorship.mjs';
-export const LIMITS = Object.freeze({ entries: 2000, bytes: 2 * 1024 * 1024, docs: 1000, wait: 5_000, settle: 2_000 }); // settle: how long a refused fill waits for the entries' authors to fill them
+// RC-05: whether an entry continues a document, how a tree change moves documents and what a handover catch-up must send are rules of latex-core (collab.rs).
+import { run } from './core.mjs';
+export const LIMITS = Object.freeze({ ...run('collab.constants').replica }); // settle: how long a refused fill waits for the entries' authors to fill them
 const isInt = n => Number.isSafeInteger(n) && n >= 0, size = v => JSON.stringify(v).length;
-const within = (path, root) => path === root || path.startsWith(root + '/');
 
 export class Replica {
   docs = new Map(); // path -> { text, v, at, spans, log: [{v,id,by,src,ops,len}], bytes }
@@ -37,20 +38,20 @@ export class Replica {
   }
   #entry(path, e, session) {
     if (session !== this.#session) return;
-    const d = this.docs.get(path);
-    if (!d || !isInt(e?.v) || e.v <= d.v || typeof e.id !== 'string') return;
+    const d = this.docs.get(path), kind = d ? run('collab.log_classify', { v: e?.v, id: e?.id, known: d.v }) : 'malformed';
+    if (kind === 'malformed' || kind === 'old') return;
     try {
-      if (e.v !== d.v + 1 || !validKey(e.src)) throw Error('gap');
+      if (kind === 'gap' || !validKey(e.src)) throw Error('gap');
       const text = ot.apply(d.text, e.ops), entry = { v: e.v, id: e.id, by: String(e.by ?? ''), src: e.src, ops: e.ops, len: text.length };
       Object.assign(d, { text, v: e.v, at: e.id, spans: applyOps(d.spans, e.ops, e.src) }); d.log.push(entry); d.bytes += size(entry);
       while (d.log.length > this.limits.entries || d.bytes > this.limits.bytes) { const old = d.log.shift(); d.bytes -= size(old); d.base = old.id; }
     } catch { this.docs.delete(path); session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); }
   }
   #tree(op, session) {
-    if (op.kind === 'relocate' && typeof op.from === 'string' && typeof op.to === 'string') {
-      for (const [path, d] of [...this.docs]) if (within(path, op.from)) { this.docs.delete(path); this.docs.set(op.to + path.slice(op.from.length), d); }
-    } else if (op.kind === 'remove' && typeof op.from === 'string') { for (const path of [...this.docs.keys()]) if (within(path, op.from)) this.docs.delete(path); }
-    else if ((op.kind === 'doc' || (op.kind === 'put' && op.doc)) && typeof op.path === 'string') session.send({ t: 'update', k: 'join', path: op.path, ref: 'replica' }).catch(() => {});
+    const r = run('collab.replica_tree', { op: { kind: op.kind, from: op.from, to: op.to, path: op.path, doc: !!op.doc }, docs: [...this.docs.keys()] }), held = new Map(this.docs);
+    for (const [from, to] of r.relocate) { this.docs.delete(from); this.docs.set(to, held.get(from)); }
+    for (const path of r.remove) this.docs.delete(path);
+    if (r.join !== null) session.send({ t: 'update', k: 'join', path: r.join, ref: 'replica' }).catch(() => {});
   }
   #wait(key) {
     return new Promise(resolve => { const clock = setTimeout(() => { this.#waits.delete(key); resolve(null); }, this.limits.wait); this.#waits.set(key, value => { clearTimeout(clock); this.#waits.delete(key); resolve(value); }); });
@@ -69,11 +70,12 @@ export class Replica {
     const ask = async path => { const reply = this.#wait(`doc\0${path}`); await session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); return reply; };
     await Promise.all([...this.docs].map(async ([path, d]) => {
       const theirs = await ask(path);
-      if (!theirs || theirs.v >= d.v) return;
-      const first = d.log[0]?.v ?? d.v + 1, i = theirs.v - first + 1; // index of our entry right after their head
-      if (i < 0) { out.refused.push(path); return; } // our log no longer reaches back to their head
-      const ours = i === 0 ? d.base : d.log[i - 1].id;
-      if (theirs.v > 0 && ours !== theirs.at) { out.diverged.push(path); return; }
+      if (!theirs) return;
+      const plan = run('collab.replica_plan', { theirs: { v: theirs.v, at: theirs.at }, v: d.v, first: d.log[0]?.v ?? null, base: d.base ?? null, ids: d.log.map(e => e.id) });
+      if (plan.action === 'skip') return;
+      if (plan.action === 'refused') { out.refused.push(path); return; } // our log no longer reaches back to their head
+      if (plan.action === 'diverged') { out.diverged.push(path); return; } // their head is not an entry of ours: a fork
+      const i = plan.from; // index of our entry right after their head
       const filled = this.#wait(`fill\0${path}`);
       await session.send({ t: 'update', k: 'fill', path, entries: d.log.slice(i) }).catch(() => {});
       if ((await filled)?.t === 'filled') { out.filled.push(path); return; }

@@ -13,10 +13,13 @@
 //            partition or an absent owner is not evidence of key loss and does not trigger one. Without a backup permissions freeze.
 // Signatures of a superseded owner fail the signer rule. A second, different valid document for a sequence number already held
 // (two competing transfers, a fork) freezes permission changes under the last verified list; editing continues.
-import { verify, KEY } from './p2p-identity.mjs';
+// RC-05: the shape of a document and which signatures each kind of document needs (collab.rs) are rules of latex-core; signatures and digests
+// (crypto.subtle) stay here. Coordinating a room never makes anyone owner: this chain is the only source of ownership.
+import { run } from './core.mjs';
+import { verify } from './p2p-identity.mjs';
 import { validUsername, GRANTS } from './lan-room.mjs';
-const VERSION = 'latex-p2p-members-v1', OPS = ['create', 'update', 'transfer', 'claim'], encoder = new TextEncoder();
-export const MAX_MEMBERS = 64, MAX_CHAIN = 1000;
+const VERSION = 'latex-p2p-members-v1', encoder = new TextEncoder(), C = run('collab.constants').membership;
+export const MAX_MEMBERS = C.maxMembers, MAX_CHAIN = C.maxChain;
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
 const digest = async body => hex(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(body))));
 const fields = b => ({ room: b[1], seq: b[2], prev: b[3], op: b[4], owner: b[5], backup: b[6], members: b[7] });
@@ -24,20 +27,11 @@ const signedBytes = (body, what) => encoder.encode(JSON.stringify([what, body]))
 
 /** Throws unless the body is well formed on its own (types, bounds, unique keys and names, owner and backup are members). */
 function checkBody(b) {
-  if (!Array.isArray(b) || b.length !== 8 || b[0] !== VERSION) throw Error('Malformed member list');
-  const { room, seq, prev, op, owner, backup, members } = fields(b);
-  if (typeof room !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(room) || !Number.isSafeInteger(seq) || seq < 0 || typeof prev !== 'string' || !(seq === 0 ? prev === '' : /^[0-9a-f]{64}$/.test(prev))) throw Error('Malformed member list');
-  if (!OPS.includes(op) || (op === 'create') !== (seq === 0) || !KEY.test(owner) || (backup !== null && (!KEY.test(backup) || backup === owner))) throw Error('Malformed member list');
-  if (!Array.isArray(members) || members.length < 1 || members.length > MAX_MEMBERS) throw Error('Malformed member list');
-  const names = new Set(); let last = '';
-  for (const m of members) {
-    if (!Array.isArray(m) || m.length !== 3 || !KEY.test(m[0]) || m[0] <= last || validUsername(m[1]) !== m[1] || !GRANTS.includes(m[2])) throw Error('Malformed member');
-    const folded = m[1].toLowerCase(); if (names.has(folded)) throw Error('Duplicate member name');
-    names.add(folded); last = m[0];
-  }
-  const role = key => members.find(m => m[0] === key)?.[2];
-  if (role(owner) !== 'copy' || (backup !== null && !role(backup))) throw Error('Owner or backup is not a member');
+  const members = Array.isArray(b) && Array.isArray(b[7]) ? b[7] : [];
+  try { run('collab.membership_body', { body: b, grants: GRANTS, nameOk: members.map(m => Array.isArray(m) && validUsername(m[1]) === m[1]) }); }
+  catch (error) { throw Error(/^(Malformed member list|Malformed member|Duplicate member name|Owner or backup is not a member)$/.test(error.message) ? error.message : 'Malformed member list'); }
 }
+const allow = args => run('collab.membership_allow', args);
 
 export class Membership {
   #docs = []; #digests = []; frozen = false;
@@ -77,44 +71,37 @@ export class Membership {
     checkBody(doc.b);
     const next = fields(doc.b);
     if (next.room !== this.roomId) throw Error('Member list of another room');
-    const held = this.#docs.length;
-    if (next.seq > held) return 'gap';
-    if (next.seq < held) {
+    const held = this.#docs.length, plan = run('collab.membership_plan', { seq: next.seq, held, frozen: this.frozen });
+    if (plan === 'gap') return 'gap';
+    if (plan === 'compare') {
       if (await digest(doc.b) === this.#digests[next.seq]) return 'known';
       if (await this.#valid(doc, next.seq ? fields(this.#docs[next.seq - 1].b) : null, next.seq ? this.#digests[next.seq - 1] : '')) { this.frozen = true; return 'conflict'; }
       throw Error('Forged member list');
     }
-    if (this.frozen) return 'conflict'; // no further permission changes until the owner resolves the competing lists
+    if (plan === 'conflict') return 'conflict'; // no further permission changes until the owner resolves the competing lists
     if (!await this.#valid(doc, held ? this.head : null, held ? this.#digests[held - 1] : '')) throw Error('Forged member list');
     await this.#append(structuredClone(doc)); return 'applied';
   }
   async #valid(doc, prev, prevDigest) {
-    const next = fields(doc.b), bytes = signedBytes(doc.b, 'owner');
-    if (!prev) return next.op === 'create' && await verify(next.owner, doc.s, bytes);
-    if (next.prev !== prevDigest || next.seq !== prev.seq + 1) return false;
-    if (next.op === 'update') return next.owner === prev.owner && await verify(prev.owner, doc.s, bytes);
-    if (next.op === 'transfer') return next.owner !== prev.owner && prev.members.some(m => m[0] === next.owner) && await verify(prev.owner, doc.s, bytes) && await verify(next.owner, doc.a, signedBytes(doc.b, 'accept'));
-    if (next.op === 'claim') return prev.backup !== null && next.owner === prev.backup && next.backup === null && await verify(prev.backup, doc.s, bytes);
-    return false;
+    const need = run('collab.membership_step', { prev, next: fields(doc.b), prevDigest });
+    return !!need && await verify(need.signer, doc.s, signedBytes(doc.b, 'owner')) && (!need.accept || await verify(need.accept, doc.a, signedBytes(doc.b, 'accept')));
   }
   async #next(op, { owner = this.owner, backup = this.backup, members = this.head.members }) {
     const body = [VERSION, this.roomId, this.seq + 1, this.#digests.at(-1), op, owner, backup, [...members].sort((x, y) => x[0] < y[0] ? -1 : 1)];
     checkBody(body); return body;
   }
-  #owner(identity) { if (identity.key !== this.owner) throw Error('Only the owner can change members'); if (this.frozen) throw Error('Permission changes are frozen: two different member lists exist'); }
+  #owner(identity) { allow({ action: 'owner', me: identity.key, owner: this.owner, frozen: this.frozen }); }
 
   // ---- documents the owner (or the backup / the new owner) signs; each returns the document to apply and send -------------------
   /** Add a member or change a role ('online' | 'copy'). */
   async setMember(identity, key, name, role) {
-    this.#owner(identity);
-    if (key === this.owner && role !== 'copy') throw Error('The owner keeps the copy permission');
+    allow({ action: 'set_member', me: identity.key, owner: this.owner, frozen: this.frozen, key, role });
     const members = this.head.members.filter(m => m[0] !== key).concat([[key, validUsername(name) ?? '', role]]);
     const b = await this.#next('update', { members }); return { b, s: await identity.sign(signedBytes(b, 'owner')) };
   }
   /** Remove a member (and the backup slot, if it was theirs). The caller rotates the passcode; already downloaded copies remain. */
   async remove(identity, key) {
-    this.#owner(identity);
-    if (key === this.owner) throw Error('Transfer ownership before leaving');
+    allow({ action: 'remove', me: identity.key, owner: this.owner, frozen: this.frozen, key });
     const b = await this.#next('update', { members: this.head.members.filter(m => m[0] !== key), backup: this.backup === key ? null : this.backup });
     return { b, s: await identity.sign(signedBytes(b, 'owner')) };
   }
@@ -130,12 +117,12 @@ export class Membership {
   }
   async acceptTransfer(identity, offer) {
     checkBody(offer?.b);
-    if (fields(offer.b).owner !== identity.key || fields(offer.b).op !== 'transfer') throw Error('This transfer is not addressed to you');
+    allow({ action: 'accept_transfer', me: identity.key, offerOwner: fields(offer.b).owner, offerOp: fields(offer.b).op });
     return { ...offer, a: await identity.sign(signedBytes(offer.b, 'accept')) };
   }
   /** The backup takes ownership because the owner's key is lost (an explicit user decision; see the rule above). */
   async claim(identity) {
-    if (identity.key !== this.backup) throw Error('Only the backup owner can claim ownership');
+    allow({ action: 'claim', me: identity.key, backup: this.backup });
     const b = await this.#next('claim', { owner: identity.key, backup: null, members: this.head.members.map(m => m[0] === identity.key ? [m[0], m[1], 'copy'] : m) });
     return { b, s: await identity.sign(signedBytes(b, 'owner')) };
   }
