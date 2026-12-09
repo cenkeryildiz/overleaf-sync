@@ -160,6 +160,7 @@
           const input = document.createElement('input'); input.type = 'file'; input.multiple = true; input.setAttribute('aria-label', 'Open source files or a ZIP project'); const hint = document.createElement('span'); hint.textContent = 'Choose LaTeX source files or a ZIP archive'; label.append(hint, input);
           const options = document.createElement('div'); options.hidden = true; options.append(main);
           document.querySelector('#chooser-create').append(label, options);
+          import('/extension/github-open.mjs').then(m => document.querySelector('#chooser-create').append(m.githubProjects(api, bundled)), () => {}); // GH-04: needs the extension's helper; absent elsewhere
           input.onchange = async () => {
             create.disabled = true;
             try {

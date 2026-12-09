@@ -8,6 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
+mod bind; // GH-04: discovery of compatible repositories, links by stable ids
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
@@ -115,7 +116,7 @@ impl Github {
         match op {
             "github_status" => {
                 let login = if self.client_id.is_empty() { Value::Null } else { self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null) }; // unconfigured: no Keychain access at all
-                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
+                let projects = self.read_journal().as_object().map(|o| o.iter().map(|(uuid, e)| json!({"project": uuid, "name": e["name"], "state": e["state"], "repository": e["full_name"], "repository_id": e["repository_id"], "digest": e["digest"], "head": e["head"], "saved": e["saved"], "pending": !e["pending"].is_null()})).collect::<Vec<_>>()).unwrap_or_default();
                 Ok(json!({"configured": !self.client_id.is_empty(), "connected": !login.is_null(), "login": login, "projects": projects}))
             },
             "github_connect" => {
@@ -133,7 +134,9 @@ impl Github {
             "github_push_begin" => self.push_begin(value),
             "github_push_chunk" => self.push_chunk(value),
             "github_push_commit" => self.push_commit(),
-            "github_pull" => self.pull(field(value, "project")?),
+            "github_pull" => self.pull(value),
+            "github_discover" => self.discover(),
+            "github_adopt" => self.adopt(value),
             "github_pull_read" => self.pull_read(value),
             "github_pull_end" => { self.pulled = None; Ok(json!({"released": true})) },
             "github_push_abort" => { self.push = None; Ok(json!({"released": true})) }, // a cancelled save frees what it staged
@@ -284,6 +287,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
             if lost { Err("GitHub is unreachable from this network".into()) } else { Ok(answer) }
         }
     }
+    fn full_name(key: &str, repo: &Value) -> String { repo["full_name"].as_str().map(String::from).unwrap_or_else(|| if key.contains('/') { key.into() } else { format!("ada/{key}") }) }
     impl Http for H {
         fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> {
             let f = &self.0; f.log.borrow_mut().push(format!("{method} {url}"));
@@ -307,13 +311,26 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                     if std::mem::take(&mut *f.lose_create.borrow_mut()) { return Err("GitHub is unreachable from this network".into()); } // created, answer lost
                     (201, json!({}))
                 },
-                (m, Some(path)) if path.starts_with("/api/repos/ada/thesis/git/") => return f.git(m, &path["/api/repos/ada/thesis/git/".len()..], &body),
+                ("GET", Some(path)) if path.starts_with("/api/user/repos?") => { // GH-04: the repositories this account can see, 100 per page
+                    let page: usize = path.split("&page=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse().ok()).unwrap_or(1);
+                    let mut all: Vec<Value> = f.repos.borrow().iter().map(|(k, r)| { let mut r = r.clone(); r["full_name"] = json!(full_name(k, &r)); r }).collect();
+                    all.sort_by_key(|r| r["id"].as_u64()); (200, json!(all.into_iter().skip((page - 1) * 100).take(100).collect::<Vec<_>>()))
+                },
+                ("GET", Some(path)) if path.starts_with("/api/repositories/") => { // by the immutable id: follows renames, 404 once access is gone
+                    let id: u64 = path["/api/repositories/".len()..].parse().unwrap_or(0);
+                    f.repos.borrow().iter().find(|(_, r)| r["id"] == id).map(|(k, r)| { let mut r = r.clone(); r["full_name"] = json!(full_name(k, &r)); (200, r) }).unwrap_or((404, json!({})))
+                },
+                (m, Some(path)) if path.starts_with("/api/repos/ada/") && path.contains("/git/") => {
+                    let (name, rest) = path["/api/repos/ada/".len()..].split_once("/git/").unwrap();
+                    if !f.repos.borrow().contains_key(name) { return Ok((404, json!({}))); }
+                    return f.git(m, rest, &body);
+                },
                 (m, Some(path)) => {
-                    let rest = path.strip_prefix("/api/repos/ada/").unwrap();
+                    let rest = path.strip_prefix("/api/repos/").unwrap(); let rest = rest.strip_prefix("ada/").unwrap_or(rest); // other owners keep "owner/name" as their key
                     match rest.split_once("/contents/") {
                         None => f.repos.borrow().get(rest).map(|r| (200, r.clone())).unwrap_or((404, json!({}))),
                         Some((repo, file)) if m == "PUT" => { f.files.borrow_mut().insert(format!("{repo}/{file}"), body["content"].as_str().unwrap().into()); (201, json!({})) },
-                        Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c}))).unwrap_or((404, json!({}))),
+                        Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c, "size": c.len()}))).unwrap_or((404, json!({}))),
                     }
                 },
                 _ => (404, json!({})),
@@ -334,6 +351,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     }
     const P: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
     mod sync_tests; // github/tests/sync_tests.rs
+    mod bind_tests; // github/tests/bind_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();
