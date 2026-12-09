@@ -3,49 +3,31 @@
 // base64 chunks and an end marker as 'snapshot'/'file' messages; the participant stages everything privately,
 // verifies it and exposes a project only when every byte matches (all-or-nothing). Pure logic: no I/O, no storage.
 import { MAX_MESSAGE } from './lan-room.mjs';
+import { call, run } from './core.mjs';       // RC-03: manifest, path, chunk and digest rules live in runtime/core/src/transfer.rs
 
-export const CHUNK = 360_000;                 // legacy raw bytes per chunk (a manifest without `chunk` uses it; base64 + JSON stays far below MAX_MESSAGE)
-export const PUSH = 65_536;                   // RC-03: current senders' chunk. A sealed frame (~88 KB) stays under V8's large-object size, so its copies die in cheap scavenges: peak memory ~2.9x the project instead of ~5x
-const MIN_CHUNK = 16_384;                     // a manifest may not ask for more messages than this allows (64 MiB / 16 KiB = 4096)
-export const MAX_FILES = 1000, MAX_FILE = 32 * 1024 * 1024, MAX_TOTAL = 64 * 1024 * 1024; // count/total as project-store.js and native MAX; per-file is new
+// Limits (one source: the Rust rules): CHUNK is the legacy raw bytes per chunk (a manifest without `chunk` uses it; base64 + JSON stays far below MAX_MESSAGE);
+// PUSH is the current senders' chunk (a sealed frame of ~88 KB stays under V8's large-object size, so its copies die in cheap scavenges: peak memory ~2.9x the project instead of ~5x);
+// MAX_FILES/MAX_TOTAL match project-store.js and native MAX, MAX_FILE is new; PART is the SU-08 part size.
+export const { CHUNK, PUSH, PART, MAX_FILES, MAX_FILE, MAX_TOTAL } = run('transfer.limits');
 if (Math.ceil(CHUNK / 3) * 4 + 512 >= MAX_MESSAGE) throw Error('Chunk size exceeds the sealed message limit');
-const subtle = globalThis.crypto.subtle;
-const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-// Union of project-store.js `path` and native safe_path: controls, backslash, colon, quote, backtick, shell characters and lone surrogates are refused.
-const FORBIDDEN = /[\\:"`$;&|<>\u0000-\u001f\u007f-\u009f]/;
-export const validPath = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && value.isWellFormed() && !FORBIDDEN.test(value) &&
-  value.split('/').every(part => part && part !== '.' && part !== '..');
-export const pathKey = path => path.normalize('NFC').toLowerCase();      // case-insensitive file systems must not see duplicates
+const text = new TextDecoder(), ascii = new TextEncoder();
+// Strings cross the boundary as JSON, which cannot carry a lone surrogate: it becomes NUL, which no path, id or digest accepts.
+const wire = value => JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'string' && !v.isWellFormed() ? '\0' : v) ?? 'null');
+const chars = data => ascii.encode(typeof data === 'string' ? data : '');   // a non-string chunk is empty input, which decoding refuses
 
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/, native = typeof Uint8Array.fromBase64 === 'function' && typeof Uint8Array.prototype.toBase64 === 'function';
-export const encodeFallback = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
-export const decodeFallback = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-export const encode = native ? bytes => bytes.toBase64() : encodeFallback;
-export const decode = text => {
-  if (typeof text !== 'string' || text.length % 4 || !BASE64.test(text)) throw Error('Invalid chunk encoding');
-  return native ? Uint8Array.fromBase64(text) : decodeFallback(text);
-};
+export const validPath = value => run('transfer.valid_path', { path: wire(value) });
+export const pathKey = path => run('transfer.path_key', { path: path.toWellFormed() });      // case-insensitive file systems must not see duplicates
+export const encode = bytes => text.decode(call('transfer.encode', null, bytes).bytes);
+export const decode = string => call('transfer.decode', null, chars(string)).bytes;
+const digest = bytes => call('transfer.sha256', null, bytes).result;
+export const sha256 = async bytes => digest(bytes);
+const hashParts = async bytes => call('transfer.parts', null, bytes).result;   // { sha256, parts: [sha256 of each PART-sized piece] }
+const EMPTY = digest(new Uint8Array(0));
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
-export const sha256 = async bytes => hex(await subtle.digest('SHA-256', bytes));
 const randomId = () => hex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
 
 /** Throws unless the manifest is one both sides accept: bounded, unique, non-conflicting, internally consistent. */
-export function checkManifest(m) {
-  if (!m || typeof m.xfer !== 'string' || !/^[a-f0-9]{32}$/.test(m.xfer) || !Array.isArray(m.files) || m.files.length < 1 || m.files.length > MAX_FILES) throw Error('Invalid snapshot manifest');
-  const chunk = m.chunk ?? CHUNK;
-  if (!Number.isSafeInteger(chunk) || chunk < MIN_CHUNK || chunk > CHUNK) throw Error('Invalid snapshot manifest');
-  const keys = new Set(); let total = 0;
-  for (const file of m.files) {
-    if (!file || !validPath(file.path)) throw Error('Invalid project path');
-    if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE) throw Error('File size outside limits');
-    if (!/^[a-f0-9]{64}$/.test(file.sha256) || file.chunks !== Math.ceil(file.size / chunk)) throw Error('Invalid file entry');
-    const key = pathKey(file.path); if (keys.has(key)) throw Error('Duplicate project path');
-    keys.add(key); total += file.size;
-  }
-  if (total > MAX_TOTAL || m.total !== total) throw Error('Project size outside limits');
-  for (const key of keys) for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) if (keys.has(key.slice(0, i))) throw Error('Conflicting project paths');
-  if (m.main !== null && m.main !== undefined && !m.files.some(file => file.path === m.main)) throw Error('Main file is not in the project');
-}
+export const checkManifest = m => void run('transfer.check_manifest', wire(m));
 
 /** Participant side. accept() takes owner 'snapshot'/'file' messages in order; it resolves a project only on a verified end. */
 export class SnapshotReceiver {
@@ -70,9 +52,8 @@ export class SnapshotReceiver {
         this.#x = null;                                   // ownership of the verified buffers passes to the caller
         return { files: new Map(x.files.map((file, i) => [file.path, x.bufs[i]])), main: x.main, total: x.total, xfer: x.id, sums: new Map(x.files.map(file => [file.path, file.sha256])) }; // sums: verified content digests (SU-05)
       }
-      if (m.t !== 'file' || x.i >= x.files.length || m.i !== x.i || m.seq !== x.seq) throw Error('Out-of-order, repeated or unexpected chunk');
-      const file = x.files[x.i], bytes = decode(m.data);
-      if (bytes.length !== Math.min(x.chunk, file.size - x.seq * x.chunk)) throw Error('Chunk length does not match manifest');
+      const file = x.files[x.i], position = { i: x.i, seq: x.seq, files: x.files.length, chunk: x.chunk, size: file?.size ?? 0 };
+      const bytes = call('transfer.accept_chunk', { m: { t: m.t, i: m.i, seq: m.seq }, x: position }, chars(m.data)).bytes;
       (x.bufs[x.i] ??= new Uint8Array(file.size)).set(bytes, x.seq * x.chunk);
       if (++x.seq === file.chunks) {
         const digest = await sha256(x.bufs[x.i]);
@@ -111,23 +92,18 @@ export function handleSnapshotRequest(room, peer, message, getProject) {
 
 // ---- SU-08 join snapshot: content-addressed parts, pulled by the participant (kept apart from edits by a small window) ----
 // Old peers keep the push transfer above: the owner answers {t:'snapshot',req:true} without `parts` with it, so nothing mis-parses.
-export const PART = 64 * 1024, WINDOW = 4;  // in flight per joining peer: WINDOW parts (~350 KB sealed), so edits never queue behind a whole figure
-const isHash = h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h);
+export const WINDOW = 4;  // in flight per joining peer: WINDOW parts (~350 KB sealed), so edits never queue behind a whole figure
 /** checkManifest plus: every file lists the SHA-256 of each PART-sized piece. */
-export function checkParts(m) {
-  if (m?.t !== 'chunks' || !Array.isArray(m.files)) throw Error('Invalid snapshot manifest');
-  for (const file of m.files) if (!Array.isArray(file?.parts) || !Number.isSafeInteger(file.size) || file.size < 0 || file.parts.length !== Math.ceil(file.size / PART) || !file.parts.every(isHash)) throw Error('Invalid file entry');
-  checkManifest({ ...m, chunk: undefined, files: m.files.map(file => ({ ...file, chunks: Math.ceil(file.size / CHUNK) })) });
-}
+export const checkParts = m => void run('transfer.check_parts', wire(m));
 const offers = new WeakMap();                             // room -> Map peer -> { xfer, index: hash -> bytes }
 /** Owner: hashes the project into parts and sends the manifest only; parts follow on request (servePart). */
 export async function offerSnapshot(room, peer, project) {
   const files = project?.files; if (!Array.isArray(files) || files.some(file => !(file?.bytes instanceof Uint8Array))) throw Error('Invalid project');
   const index = new Map(), entries = [];
   for (const { path, bytes } of files) {
-    const parts = [];
-    for (let at = 0; at < bytes.length; at += PART) { const piece = bytes.subarray(at, at + PART), h = await sha256(piece); parts.push(h); if (!index.has(h)) index.set(h, piece); }
-    entries.push({ path, size: bytes.length, sha256: await sha256(bytes), parts });
+    const { sha256: sum, parts } = await hashParts(bytes);
+    parts.forEach((h, k) => { if (!index.has(h)) index.set(h, bytes.subarray(k * PART, (k + 1) * PART)); });
+    entries.push({ path, size: bytes.length, sha256: sum, parts });
   }
   const manifest = { t: 'chunks', xfer: randomId(), main: project.main ?? null, total: entries.reduce((n, e) => n + e.size, 0), files: entries };
   checkParts(manifest);
@@ -189,11 +165,9 @@ export class ChunkReceiver {
         m.files.forEach((file, i) => file.parts.forEach((h, k) => { const at = x.where.get(h); if (at) at.push([i, k * PART]); else x.where.set(h, [[i, k * PART]]); }));
         for (const source of [earlier, this.prior()]) for (const bytes of source) {
           if (!(bytes instanceof Uint8Array)) continue;
-          for (let at = 0; at < bytes.length; at += PART) {
-            const piece = bytes.subarray(at, at + PART), h = await sha256(piece);
-            if (this.#x !== x) throw Error('Transfer was cancelled');
-            if (x.where.has(h) && !x.have.has(h)) this.#fill(x, h, piece);
-          }
+          const { parts } = await hashParts(bytes);
+          if (this.#x !== x) throw Error('Transfer was cancelled');
+          parts.forEach((h, k) => { if (x.where.has(h) && !x.have.has(h)) this.#fill(x, h, bytes.subarray(k * PART, (k + 1) * PART)); });
         }
         x.missing = [...x.where.keys()].filter(h => !x.have.has(h));
         if (!x.missing.length) return await this.#finish(x);
@@ -201,9 +175,8 @@ export class ChunkReceiver {
       }
       const x = this.#x;
       if (!x || m?.t !== 'part' || m.xfer !== x.id || !x.asked.has(m.h)) throw Error('Out-of-order, repeated or unexpected chunk');
-      const bytes = decode(m.data), [i, at] = x.where.get(m.h)[0];
-      if (bytes.length !== Math.min(PART, x.files[i].size - at) || await sha256(bytes) !== m.h) throw Error('Chunk content does not match manifest');
-      if (this.#x !== x) throw Error('Transfer was cancelled');
+      const [i, at] = x.where.get(m.h)[0], bytes = call('transfer.accept_part', { size: x.files[i].size, at, h: m.h }, chars(m.data)).bytes;
+      await null; if (this.#x !== x) throw Error('Transfer was cancelled');
       this.#fill(x, m.h, bytes); this.received += bytes.length; this.onProgress();
       if (!x.asked.size && !x.missing.length) return await this.#finish(x);
       this.#request(x); return null;

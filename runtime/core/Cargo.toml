@@ -11,7 +11,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-unicode-normalization = { version = "=0.1.25", default-features = false, features = ["std"] }
+unicode-normalization = { version = "=0.1.25", default-features = false, features = ["std"] }   # NFC for case-insensitive path keys (zip, transfer)
 
 [profile.release]
 strip = true

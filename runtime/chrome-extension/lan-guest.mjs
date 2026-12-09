@@ -8,7 +8,7 @@ import { p2pSocket, OPEN_TIMEOUT } from './p2p-transport.mjs';
 import { CONNECT, FIND } from './p2p-signal.mjs';
 import { GrantGate, saveStandaloneCopy, exportCopy, copyResources } from './lan-grants.mjs';
 import { apply, invert, diff } from './lan-ot.mjs';
-import { ProjectTree, SnapshotReceiver, streamFiles, rekey, within } from './lan-transfer.mjs';
+import { ProjectTree, SnapshotReceiver, streamFiles, rekey, within, pathKey, encode } from './lan-transfer.mjs';
 import { keepName } from './p2p-reconcile.mjs';
 import { ReviewReplica } from './review.mjs';
 
@@ -344,7 +344,7 @@ export async function joinSession({ link, passcode, username, onRemote = () => {
       /** SU-05: this participant's version of a conflicted file, added next to it as a new shared file (both versions kept). Resolves with its path. */
       async keep(path, text) {
         const dir = path.slice(0, Math.max(0, path.lastIndexOf('/'))), at = dir && !conn.tree.folders.includes(dir) ? path.slice(dir.length + 1) : path; // its folder is gone too: top level
-        const name = keepName(at, new Set([...conn.tree.paths, ...conn.tree.folders].map(p => p.normalize('NFC').toLowerCase())));
+        const name = keepName(at, new Set([...conn.tree.paths, ...conn.tree.folders].map(pathKey)));
         await this.fs({ kind: 'put', path: name, doc: true, bytes: new TextEncoder().encode(text) });
         return name;
       },
@@ -454,7 +454,6 @@ export async function reconcile(ctl, path, doc, deliver, choice = 'auto') {
 export async function memoryProjects(shared, template) {
   const workspace = crypto.randomUUID(), account = randomHex(12), docIds = new Map([...shared.docs].map(path => [path, randomHex(12)]));
   const revisions = new Map();
-  const encode = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); };
   const refuse = async () => { throw Error('This is not available in a shared session'); };
   const project = { id: workspace, account, project: randomHex(12), main: shared.store.has(shared.main) ? shared.main : shared.store.paths()[0], compiler: 'pdflatex', pdf: null, folders: shared.folders,
     name: 'Shared project', localOnly: true, native: { ...template, projectMeta: {} } };
