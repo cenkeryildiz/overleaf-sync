@@ -74,7 +74,7 @@ export function removedNotice({ project, owner, copyAt, onBack }) {
 }
 
 /** Owner: open the room, show link and passcode, list participants, stop on request. Resolves with the running host. */
-export async function shareFlow({ source, events, helper = nativeHelper() }) {
+export async function shareFlow({ source, events, name = 'Owner', helper = nativeHelper() }) { // name: the owner's, already validated (p2p-ui.mjs shareChoice)
   const link = el('code'), pass = el('code', { className: 'lan-pass' }), people = el('ul'), note = el('p', { role: 'status' }), count = el('span');
   const close = el('button', { type: 'button', className: 'lan-x', textContent: '✕', ariaLabel: 'Close', title: 'Close (Esc)' });
   const stopButton = el('button', { type: 'button', className: 'lan-stop', textContent: 'Stop sharing' });
@@ -130,7 +130,7 @@ export async function shareFlow({ source, events, helper = nativeHelper() }) {
   const gone = () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); panel.remove(); events.onStopped?.(); };
   try {
     host = await startHost({
-      helper, source, review: source.review?.() ?? [], announce: { project: source.id ?? null }, onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onEntry: (...a) => events.onEntry?.(...a), onLost: gone,
+      helper, source, review: source.review?.() ?? [], client: { cid: '0'.repeat(32), name }, announce: { project: source.id ?? null, owner: name }, onRemote: (...a) => events.onRemote?.(...a), onCursor: (...a) => events.onCursor?.(...a), onEntry: (...a) => events.onEntry?.(...a), onLost: gone,
       onPeers: names => { render(names); events.onPeers?.(names); }, onPool: info => events.onPool?.(info),
       permission: info => events.permission?.(info) !== false,
       network: !globalThis.LATEX_LAN_LOOPBACK, // the loopback browser fixture sets this; real use shares on the local network

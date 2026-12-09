@@ -91,9 +91,9 @@ const serial = () => { let tail = Promise.resolve(); return task => { const run 
 export class OwnerRoom {
   #peers = new Map(); #stopped = false; #resume = new Map(); // name -> { token, grant }: an authenticated rejoin keeps the owner's latest grant (memory only)
   #retired = []; // passcodes replaced by rotatePasscode(): they still open a resume, never a new join
-  constructor({ send, admit, drop, onJoin = () => {}, onMessage = () => {}, onLeave = () => {}, checkJoin = null, project = null }, secrets = newRoomSecrets()) {
-    // project: the project's stable id, announced to every participant inside its sealed welcome (a LAN room has a new id each time)
-    Object.assign(this, { roomId: secrets.roomId, passcode: secrets.passcode, transport: { send, admit, drop }, onJoin, onMessage, onLeave, checkJoin, project });
+  constructor({ send, admit, drop, onJoin = () => {}, onMessage = () => {}, onLeave = () => {}, checkJoin = null, project = null, owner = null }, secrets = newRoomSecrets()) {
+    // project: the project's stable id and owner: the owner's name, announced to every participant inside its sealed welcome (a LAN room has a new id each time)
+    Object.assign(this, { roomId: secrets.roomId, passcode: secrets.passcode, transport: { send, admit, drop }, onJoin, onMessage, onLeave, checkJoin, project, owner });
     if (Array.isArray(secrets.retired)) this.#retired = secrets.retired.filter(normalizePasscode).slice(0, 8);
   }
   /** Passcodes this room still accepts for members resuming (stage 4 successors inherit them). */
@@ -184,6 +184,7 @@ export class OwnerRoom {
     if (entry.state === 'joining') {
       const name = message.t === 'join' && validUsername(message.name), pre = run('collab.room_join_pre', { name: name || null, protocol: message.protocol });
       if (pre.refuse) { await this.#send(peer, entry, { t: 'refused', ...pre.refuse }); throw Error(pre.error); }
+      if (name === this.owner) { await this.#send(peer, entry, { t: 'refused', reason: 'That name is already in use in this session' }); throw Error('Name in use'); } // nobody may pass for the owner
       // Stage 4: checkJoin verifies a signed identity against the signed member list; a listed member resumes on any coordinator.
       const verdict = this.checkJoin ? await this.checkJoin({ name, id: message.id, proof: message.proof, roomId: this.roomId, binding: entry.binding, retired: entry.retired }) : null;
       // A rejoin proves the token from its last welcome; revoke and leave delete it, so a removed participant cannot resume.
@@ -195,7 +196,7 @@ export class OwnerRoom {
       const resume = base64url(random(16)), grant = decision.grant === 'verdict' ? verdict.grant : decision.grant === 'kept' ? kept.grant : 'online'; this.#resume.set(name, { token: resume, grant });
       Object.assign(entry, { state: 'joined', name, grant, id: verdict?.grant ? message.id : null }); clearTimeout(entry.deadline);
       this.transport.admit(peer);
-      await this.#send(peer, entry, { t: 'welcome', protocol: PROTOCOL, grant: entry.grant, participants: this.participants.map(p => p.name), resume, ...(this.project ? { project: this.project } : {}) });
+      await this.#send(peer, entry, { t: 'welcome', protocol: PROTOCOL, grant: entry.grant, participants: this.participants.map(p => p.name), resume, ...(this.project ? { project: this.project } : {}), ...(this.owner ? { owner: this.owner } : {}) });
       this.onJoin(peer, name);
       return;
     }
@@ -244,9 +245,9 @@ export function joinRoom({ roomId, passcode, username, resume, send, close, onMe
       const reply = run('collab.room_welcome', { t: message.t, protocol: message.protocol, code: message.code, reason: String(message.reason ?? 'The owner refused this join'), grantOk: GRANTS.includes(message.grant), resume: message.resume });
       if (reply.end) { end(reply.end.reason, Object.assign(Error(reply.end.reason), { code: reply.end.code })); return; }
       state = 'joined'; grant = message.grant;
-      // project comes from the owner's sealed welcome; anything of another shape is ignored
-      const project = typeof message.project === 'string' && /^[\w-]{8,64}$/.test(message.project) ? message.project : null;
-      settle.resolve({ grant, participants: Array.isArray(message.participants) ? message.participants.map(String) : [], resume: reply.resume, project });
+      // project and owner come from the owner's sealed welcome; anything of another shape is ignored
+      const project = typeof message.project === 'string' && /^[\w-]{8,64}$/.test(message.project) ? message.project : null, owner = typeof message.owner === 'string' ? validUsername(message.owner) : null;
+      settle.resolve({ grant, participants: Array.isArray(message.participants) ? message.participants.map(String) : [], resume: reply.resume, project, owner });
       return;
     }
     if (message.t === 'grant' && GRANTS.includes(message.grant)) { grant = message.grant; onGrant(grant); return; }

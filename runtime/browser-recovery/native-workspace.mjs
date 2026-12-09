@@ -250,7 +250,7 @@ try {
     for (const path of conflicts) {
       const file = files.get(path), doc = file?.doc && editors.get(file.doc)?.container.doc;
       if (!doc) { lan?.drop?.(path) ?? lan?.forget(path); continue; } // drop: a deletion made while away may now reach the tree
-      const deliver = (op, v) => broadcast('otUpdateApplied', op ? { doc: file.doc, op, v, meta: { source: 'lan:Owner', user_id: hue('Owner'), ts: Date.now() } } : { doc: file.doc, v }); // no op: the acknowledgement shape used for applyOtUpdate
+      const deliver = (op, v) => broadcast('otUpdateApplied', op ? { doc: file.doc, op, v, meta: { source: 'lan:' + (lan?.ownerName ?? 'Owner'), user_id: hue(lan?.ownerName ?? 'Owner'), ts: Date.now() } } : { doc: file.doc, v }); // no op: the acknowledgement shape used for applyOtUpdate
       for (let choice = 'auto', note = ''; lan;) { // the owner's version is never replaced; only this tab's unsent edits are kept or dropped
         try { if (await reconcile(lan, path, doc, deliver, choice)) break; } catch (error) { note = error.message + '. '; }
         choice = await new Promise(resolve => lock(`${note}The owner changed or deleted ${path} while you were away, and your copy has edits the owner's does not. The owner's version is kept either way; where the copies differ beyond your unsent edits, yours is also kept as a new file.`,
@@ -266,7 +266,7 @@ try {
     if (removedShown) return;
     if (ui.REMOVED.test(reason)) { // the guest was removed (LAN or internet room): a full-page notice replaces the editor
       removedShown = true; document.querySelectorAll('.lan-join[role=alert]').forEach(card => card.remove());
-      const room = joined?.room, owner = room?.members.find(member => member.key === room.ownerKey)?.name ?? 'the owner';
+      const room = joined?.room, owner = room ? room.members.find(member => member.key === room.ownerKey)?.name ?? 'the owner' : joined?.shared.ownerName ?? 'the owner';
       return void ui.removedNotice({ project: project.name || document.querySelector('meta[name="ol-projectName"]')?.content || project.main, owner, copyAt: savedCopyAt, onBack: () => location.assign('/recovery/project-workspace.html') });
     }
     const done = document.createElement('div'); done.setAttribute('role', 'alert'); done.className = 'lan-join';
@@ -297,10 +297,10 @@ try {
       };
       const internet = await import('/extension/p2p-ui.mjs'), choice = await internet.shareChoice();
       if (!choice) return;
-      const host = choice === 'lan' ? await (await import('/extension/lan-ui.mjs')).shareFlow({ source, events: lanEvents })
+      const host = choice.mode === 'lan' ? await (await import('/extension/lan-ui.mjs')).shareFlow({ source, events: lanEvents, name: choice.name })
         : await internet.internetShare({ source, events: lanEvents, name: choice.name });
       for (const file of files.values()) if (file.doc && editors.get(file.doc)?.container.doc) host.join(file.path); // freeze open documents' state before any edit
-      lan = host; status(choice === 'lan' ? 'Sharing on this network.' : 'Sharing over the internet. PDFs compile on this computer.'); lanEvents.onSharing?.();
+      lan = host; status(choice.mode === 'lan' ? 'Sharing on this network.' : 'Sharing over the internet. PDFs compile on this computer.'); lanEvents.onSharing?.();
     } catch (error) { status(error.message, true); }
     finally { button.disabled = false; }
   });

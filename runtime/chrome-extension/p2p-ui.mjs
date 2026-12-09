@@ -6,6 +6,7 @@ import { el, style, copyButton, hueOf } from './lan-ui.mjs';
 import { memoryProjects } from './lan-guest.mjs';
 import { createInternetRoom, joinInternetRoom, reopenInternetRoom } from './p2p-room.mjs';
 import { pathText } from './p2p-transport.mjs';
+import { validUsername } from './lan-room.mjs';
 
 const extra = el('style', { textContent: `
 .lan-choice{display:grid;gap:8px;margin-top:4px}.lan-choice .lan-btn{height:auto;padding:10px 12px;text-align:left;font-weight:550}.lan-choice .lan-btn b{display:block;font-weight:650}
@@ -19,21 +20,24 @@ const extra = el('style', { textContent: `
 const RIGHTS = [['view', 'View'], ['online', 'Edit'], ['copy', 'Edit + keep a copy']];
 const mount = () => { document.head.append(style, extra); };
 
-/** Owner's first click on Share: on this network (stage 2) or over the internet. Resolves 'lan', {mode:'internet', name} or null. */
+/** The owner's name is asked once and remembered on this computer (never sent anywhere until the owner shares). */
+const NAME_KEY = 'latex-local:owner-name';
+const rememberedName = () => { try { return validUsername(localStorage.getItem(NAME_KEY)) ?? ''; } catch { return ''; } };
+/** Owner's first click on Share: on this network (stage 2) or over the internet. Resolves {mode: 'lan' | 'internet', name} or null. */
 export function shareChoice() {
   mount();
   return new Promise(resolve => {
-    const name = el('input', { id: 'p2p-owner-name', ariaLabel: 'Your name in the room', maxLength: 32, placeholder: 'How others will see you', value: 'Owner' });
+    const name = el('input', { id: 'p2p-owner-name', ariaLabel: 'Your name in the session', maxLength: 32, placeholder: 'How others will see you', value: rememberedName(), autocomplete: 'off' }), note = el('p', { role: 'status', className: 'lan-hint' });
     const close = el('button', { type: 'button', className: 'lan-x', textContent: '✕', ariaLabel: 'Close', title: 'Close (Esc)' });
-    const pick = (value, title, detail) => { const b = el('button', { type: 'button', className: 'lan-btn' }, el('b', { textContent: title }), el('span', { textContent: detail })); b.onclick = () => done(value === 'internet' ? { mode: 'internet', name: name.value } : 'lan'); return b; };
+    const pick = (value, title, detail) => { const b = el('button', { type: 'button', className: 'lan-btn' }, el('b', { textContent: title }), el('span', { textContent: detail })); b.onclick = () => { const own = typeof name.value === 'string' ? validUsername(name.value) : null; if (!own) { note.textContent = 'Enter your name, 1 to 32 visible characters.'; name.focus(); return; } try { localStorage.setItem(NAME_KEY, own); } catch { /* the choice still applies; it is asked again next time */ } done({ mode: value, name: own }); }; return b; };
     const panel = el('section', { className: 'lan-panel', role: 'dialog', ariaLabel: 'Share' }, el('div', { className: 'lan-head' }, el('h2', { textContent: 'Share' }), close),
       el('div', { className: 'lan-choice' }, pick('lan', 'On this network', 'People on the same Wi-Fi or office network.'),
         pick('internet', 'Over the internet', 'People anywhere. No server: computers connect directly; anyone online keeps the room going.')),
-      el('label', { textContent: 'Your name (internet rooms)', htmlFor: name.id }), name);
+      el('label', { textContent: 'Your name', htmlFor: name.id }), name, note);
     const escape = event => { if (event.key === 'Escape') done(null); };
     const done = value => { document.removeEventListener('keydown', escape); panel.remove(); resolve(value); };
     close.onclick = () => done(null); document.addEventListener('keydown', escape);
-    document.body.append(panel); panel.querySelector('.lan-btn').focus();
+    document.body.append(panel); (name.value ? panel.querySelector('.lan-btn') : name).focus();
   });
 }
 
