@@ -41,7 +41,8 @@ For a Claude or Codex agent on a computer other than the owner's Mac. It lets yo
 - Never force-push and never rewrite history. Add a checkpoint entry at the top of the checkpoint list in this plan: what changed, commits, check results, what is left. Then replace your claim line with "done <commit>".
 - Stop and ask the user before any release, install, change to `main`, or change of repository visibility.
 
-**Claims:** none yet.
+**Claims:**
+- GH-06 — claimed by Claude on second computer (MacBook, user pelingursoy), 2026-12-09 14:53 CET; branch `work/GH-06-20261209`.
 
 ## 0. Goal and order of work
 
