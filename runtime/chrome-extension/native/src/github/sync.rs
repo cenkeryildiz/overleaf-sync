@@ -345,6 +345,14 @@ impl Github {
         if manifest["history"].is_object() { wanted.push(named(&manifest["history"], Some(HISTORY))?); }
         if manifest["pdf"].is_object() { wanted.push(named(&manifest["pdf"], Some(PDF))?); }
         if manifest["review"].is_object() { wanted.push(named(&manifest["review"], Some(REVIEW))?); }
+        // GH-07: `only` reads just these files of that version (at most 8), none of them larger than `max_bytes`: a file is checked against the manifest before it is fetched
+        let only: Option<Vec<&str>> = match &value["only"] { Value::Null => None, v => Some(v.as_array().filter(|a| (1..=8).contains(&a.len())).and_then(|a| a.iter().map(Value::as_str).collect()).ok_or("Invalid file list")?) };
+        if let Some(only) = &only {
+            if let Some(missing) = only.iter().find(|p| !wanted.iter().any(|w| w.0 == **p)) { return Err(format!("{missing} is not in that version")); }
+            wanted.retain(|w| only.contains(&w.0.as_str()));
+            let max = value["max_bytes"].as_u64().unwrap_or(u64::MAX);
+            if let Some(big) = wanted.iter().find(|w| w.1 > max) { return Err(format!("{} is larger than {} bytes, more than is read here", big.0, max)); }
+        }
         let mut total = manifest_bytes.len(); let mut files = BTreeMap::new();
         for (path, size, digest) in &wanted {
             let (id, listed_size) = plain(path).ok_or_else(|| format!("{path} is missing from the repository"))?;
@@ -355,7 +363,7 @@ impl Github {
             files.insert(path.clone(), bytes);
         }
         files.insert(SNAPSHOT.into(), manifest_bytes);
-        let ignored: Vec<&String> = remote.keys().filter(|p| !files.contains_key(*p) && p.as_str() != MARKER).take(20).collect();
+        let ignored: Vec<&String> = remote.keys().filter(|p| only.is_none() && !files.contains_key(*p) && p.as_str() != MARKER).take(20).collect();
         let listing: Vec<Value> = files.iter().map(|(p, b)| json!({"path": p, "size": b.len()})).collect();
         self.pulled = Some(Pulled { files });
         Ok(json!({"commit": head, "digest": manifest["digest"], "files": listing, "ignored": ignored, "project": project}))

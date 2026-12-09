@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 mod sync; // GH-02: snapshots, push and restore
 mod bind; // GH-04: discovery of compatible repositories, links by stable ids
 mod people; // GH-05: co-owners as write collaborators, invitations
+mod history; // GH-07: recent saved versions of the bound project
 
 /// The registered GitHub App's public client ID; empty until the app is registered (the helper then reports "not configured").
 pub const CLIENT_ID: &str = "Iv23li58OKFtSnV2GFcN"; // the registered GitHub App "LaTeX Local Cenker" (public; device flow needs no secret)
@@ -140,6 +141,7 @@ impl Github {
             "github_adopt" => self.adopt(value),
             "github_pull_read" => self.pull_read(value),
             "github_conflicts" => self.conflicts(field(value, "project")?),
+            "github_history" => self.history(value),
             "github_people" => self.people(field(value, "project")?),
             "github_invite" => self.invite(value),
             "github_remove" => self.remove(value),
@@ -338,6 +340,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                     let id: u64 = path["/api/repositories/".len()..].parse().unwrap_or(0);
                     f.repos.borrow().iter().find(|(_, r)| r["id"] == id).map(|(k, r)| { let mut r = r.clone(); r["full_name"] = json!(full_name(k, &r)); (200, r) }).unwrap_or((404, json!({})))
                 },
+                ("GET", Some(path)) if path.starts_with("/api/repos/ada/") && path.contains("/commits?") => return Ok(f.commit_list(path.split_once("/commits?").unwrap().1)), // GH-07
                 (m, Some(path)) if path.starts_with("/api/repos/ada/") && path.contains("/git/") => {
                     let (name, rest) = path["/api/repos/ada/".len()..].split_once("/git/").unwrap();
                     if !f.repos.borrow().contains_key(name) { return Ok((404, json!({}))); }
@@ -372,6 +375,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     mod bind_tests; // github/tests/bind_tests.rs
     mod conflict_tests; // github/tests/conflict_tests.rs
     mod people_tests; // github/tests/people_tests.rs
+    mod history_tests; // github/tests/history_tests.rs
 
     #[test] fn unconfigured_changes_nothing() {
         let (mut gh, fake, _, _) = setup(); gh.client_id.clear();
