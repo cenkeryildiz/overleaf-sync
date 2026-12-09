@@ -2,7 +2,7 @@
 //! Native-messaging host for one tab: forwards each agent request to the tab and its answer back.
 //! To the tab:   {ev:"ready"} | {ev:"error",error} | {ev:"call",id,client,agent,tool,args} | {ev:"cancel",id}
 //! From the tab: {id,result} | {id,error}
-use crate::{mcp, socket::{self, MAX_REQUEST, MAX_RESPONSE}};
+use super::{mcp, socket::{self, MAX_REQUEST, MAX_RESPONSE}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::{self, Read, Write}, os::unix::net::UnixStream, sync::{atomic::{AtomicU64, AtomicUsize, Ordering}, mpsc::{self, RecvTimeoutError, Sender}, Arc, Mutex},
     thread, time::{Duration, Instant}};

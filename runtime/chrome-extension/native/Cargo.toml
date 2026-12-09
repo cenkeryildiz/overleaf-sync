@@ -3,14 +3,16 @@ name = "latex-local-host"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
+description = "LaTeX Local's one helper program: TeX compile, GitHub, keychain, LAN relay, AI-agent bridge and confined research sessions"
 
 [dependencies]
 base64 = "=0.22.1"
 flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
-latex-core = { path = "../../core" } # RC-07: snapshot names, limits and checks shared with the browser
+latex-core = { path = "../../core" } # RC-07: snapshot names, limits and checks shared with the browser; RC-06 agent policy
 libc = "=0.2.177"
 security-framework = { version = "=3.7.0", default-features = false } # GH-01: Keychain
 serde_json = "=1.0.154"
+sha1 = "=0.10.7" # LAN WebSocket handshake
 sha2 = "=0.10.9"
 
 [profile.release]

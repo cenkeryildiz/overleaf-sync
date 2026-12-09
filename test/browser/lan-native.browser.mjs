@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // CEX-LAN-01 loopback check: two isolated Chrome profiles, the real native editor, the real relay helper over native messaging.
 // Listener: 127.0.0.1 by default; LAN_NETWORK=1 binds this Mac's private Wi-Fi address. Synthetic project only. Not a two-device result.
-//   cargo build --offline --release --manifest-path runtime/chrome-extension/lan/Cargo.toml   (CARGO_TARGET_DIR outside the repo is fine)
+//   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml   (CARGO_TARGET_DIR outside the repo is fine)
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chrome for Testing> LATEX_EXTENSION_BASE=<built extension dir> \
-//   LATEX_LAN_HELPER=<latex-local-lan binary> node test/browser/lan-native.browser.mjs
+//   LATEX_LOCAL_HELPER=<latex-local-host binary> node test/browser/lan-native.browser.mjs
 // LATEX_EXTENSION_BASE supplies the heavy editor assets; this repository's recovery/ and extension/ sources are overlaid on a copy.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -12,8 +12,9 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { clickDownloadItem } from './offline-controls.mjs';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_LAN_HELPER);
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath();
 const HOST = process.env.LAN_NETWORK ? String.raw`(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+` : String.raw`127\.0\.0\.1`; // the join link's host
 const work = mkdtempSync(join(tmpdir(), 'latex-lan-check-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });
@@ -38,7 +39,7 @@ async function profile(name, { registerHelper = false } = {}) {
   const dir = join(work, name); mkdirSync(dir);
   if (registerHelper) {
     mkdirSync(join(dir, 'NativeMessagingHosts'));
-    writeFileSync(join(dir, 'NativeMessagingHosts', 'com.cenker.latex_lan.json'), JSON.stringify({ name: 'com.cenker.latex_lan', description: 'LAN sharing helper (test)', path: helper, type: 'stdio', allowed_origins: [root + '/'] }));
+    writeFileSync(join(dir, 'NativeMessagingHosts', HOST_NAME + '.json'), hostManifest(helper, root));
   }
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
     viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });

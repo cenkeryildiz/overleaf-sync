@@ -49,6 +49,8 @@ export function mount({ lan, joined, events }) {
   let rows = null;
   async function loadTex() {
     try { view.tex = await tex.status(); view.texError = ''; } catch (error) { view.tex = null; view.texError = error.message; }
+    // The one helper answers fast: the rows may not be in the page yet, and refresh() skips rows that are not.
+    for (let tries = 0; tries < 40 && rows && !rows.texChoice.isConnected; tries++) await new Promise(resolve => setTimeout(resolve, 50));
     refresh();
   }
   const ready = () => !!(view.tex?.directory && view.tex.sandbox && view.tex.engines?.length);

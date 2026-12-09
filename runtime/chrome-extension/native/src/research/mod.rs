@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! latex-local-research. Started by Chrome (argument: the extension origin) it is the editor's native-messaging host for
-//! device-local research settings and confined Jupyter sessions (session.rs). Started any other way it runs ONE script
+//! The research half of latex-local-host. Ops named research_* (route.rs) make a connection the editor's native-messaging host
+//! for device-local research settings and confined Jupyter sessions (session.rs). `latex-local-host research-run` runs ONE script
 //! with ONE Python or R interpreter under a macOS sandbox. Protocol: one JSON request line on stdin, then optionally
 //! {"op":"cancel"}; stdin EOF also cancels. Output: JSON lines {"ev":"started","pid":n} and {"ev":"result",...}.
 //! Confinement claims live in test/research_confinement.test.mjs and test/research_session.test.mjs.
@@ -126,8 +126,9 @@ fn run(request: &Value, cancel: &Arc<AtomicBool>, embedded: Option<&[u8]>, on_st
         ("elapsed_ms".into(), json!(started.elapsed().as_millis() as u64)), ("stdout".into(), json!(out)), ("stderr".into(), json!(err)), ("truncated".into(), json!(out_cut || err_cut)), ("orphans".into(), json!(orphans)), ("kind".into(), json!(if kind == Kind::R { "r" } else { "python" }))]);
     Ok(result)
 }
-fn main() {
-    if std::env::args().nth(1).is_some_and(|origin| origin.starts_with("chrome-extension://")) { session::serve(); std::process::exit(0); }
+/// Chrome's stdin, led by the frame that chose this module (route.rs).
+pub fn serve(input: impl Read) { session::serve(input); }
+pub fn run_once() {
     if !cfg!(target_os = "macos") || !Path::new("/usr/bin/sandbox-exec").is_file() { emit(json!({"ev": "result", "status": "unavailable", "reason": "A supported macOS sandbox is required"})); return; }
     let mut input = io::BufReader::new(io::stdin());
     let mut line = String::new();

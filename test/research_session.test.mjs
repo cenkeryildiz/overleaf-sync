@@ -3,8 +3,8 @@
 // installed kernels (python3 in the selected conda env, ir) on synthetic code only. Selection goes through the same ops the
 // "This computer" rows use; settings live in a temporary file. Nothing reads or prints a real user file: home-directory
 // checks only test that listing/opening is refused.
-//   cargo build --offline --release --manifest-path runtime/chrome-extension/research-host/Cargo.toml
-//   LATEX_RESEARCH_HELPER=<binary> node --test test/research_session.test.mjs
+//   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml
+//   LATEX_LOCAL_HELPER=<latex-local-host binary> node --test test/research_session.test.mjs
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,9 +14,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { helperEnv } from './helper-env.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const HELPER = process.env.LATEX_RESEARCH_HELPER ?? join(ROOT, 'runtime/chrome-extension/research-host/target/release/latex-local-research');
+const HELPER = helperEnv() ?? join(ROOT, 'runtime/chrome-extension/native/target/release/latex-local-host');
 const ENV_PYTHON = process.env.RESEARCH_PYTHON ?? '/Users/macc/miniforge3/envs/myproject/bin/python';
 const work = mkdtempSync(join(realpathSync(tmpdir()), 'lr-session-')), settings = join(work, 'research.json');
 const jobs = join(work, 'jobs'); mkdirSync(jobs);
@@ -26,7 +27,7 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 /** One Chrome-style connection: 4-byte little-endian length + JSON, both ways. */
 function connect(extraEnv = {}) {
-  const child = spawn(HELPER, ['chrome-extension://abcdefghijklmnopabcdefghijklmnop/'], { env: { HOME, PATH: '/usr/bin:/bin', LATEX_LOCAL_RESEARCH_SETTINGS: settings, TMPDIR: jobs, OPENAI_API_KEY: SECRET, FAKE_TOKEN: SECRET, ...extraEnv }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(HELPER, ['chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/'], { env: { HOME, PATH: '/usr/bin:/bin', LATEX_LOCAL_RESEARCH_SETTINGS: settings, TMPDIR: jobs, OPENAI_API_KEY: SECRET, FAKE_TOKEN: SECRET, ...extraEnv }, stdio: ['pipe', 'pipe', 'ignore'] });
   let buffer = Buffer.alloc(0), next = 1; const waiting = new Map(), events = [], raw = [];
   child.stdout.on('data', chunk => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -38,7 +39,7 @@ function connect(extraEnv = {}) {
     }
   });
   const exited = new Promise(resolve => child.on('exit', resolve));
-  const call = (op, args = {}) => new Promise(resolve => { const id = next++; waiting.set(id, resolve); const body = Buffer.from(JSON.stringify({ id, op, ...args })), head = Buffer.alloc(4); head.writeUInt32LE(body.length); child.stdin.write(Buffer.concat([head, body])); });
+  const call = (op, args = {}) => new Promise(resolve => { const id = next++; waiting.set(id, resolve); const body = Buffer.from(JSON.stringify({ id, op: 'research_' + op, ...args })), head = Buffer.alloc(4); head.writeUInt32LE(body.length); child.stdin.write(Buffer.concat([head, body])); });
   const ok = async (op, args) => { const reply = await call(op, args); assert.equal(reply.error, undefined, `${op}: ${reply.error}`); return reply.result; };
   const run = async (code, options = {}) => { const reply = await call('run', { project: PROJECT, cell: 'cells/a.py', code, timeout: 20, ...options }); assert.equal(reply.error, undefined, reply.error); return reply.result; };
   const close = async () => { child.stdin.end(); await exited; };

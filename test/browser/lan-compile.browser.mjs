@@ -3,16 +3,17 @@
 // participant Bea who does not. Real native editor, real relay helper and real TeX helper (native/) over native messaging.
 // Loopback only; synthetic project; not a two-device result. Same setup as lan-native.browser.mjs, plus:
 //   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml   (CARGO_TARGET_DIR outside the repo)
-//   LATEX_TEX_HELPER=<latex-local-host binary> LATEX_TEX_DIR=<TeX bin folder to select explicitly> node test/browser/lan-compile.browser.mjs
+//   LATEX_LOCAL_HELPER=<latex-local-host binary> LATEX_TEX_DIR=<TeX bin folder to select explicitly> node test/browser/lan-compile.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = resolve(process.env.LATEX_LAN_HELPER);
-const texHelper = resolve(process.env.LATEX_TEX_HELPER), texDir = resolve(process.env.LATEX_TEX_DIR);
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath();
+const texHelper = helper, texDir = resolve(process.env.LATEX_TEX_DIR);
 const work = mkdtempSync(join(tmpdir(), 'latex-group-check-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });
 for (const name of readdirSync(join(repository, 'runtime/browser-recovery'))) if (/\.(?:js|mjs|html|css)$/.test(name) && !['apply.mjs', 'provision-offline.mjs', 'recovery-sw.template.js'].includes(name)) cpSync(join(repository, 'runtime/browser-recovery', name), join(extension, 'recovery', name));
@@ -33,8 +34,7 @@ const root = `chrome-extension://${id}`, results = [], note = (name, detail = ''
 
 async function profile(name, { tex = false } = {}) {
   const dir = join(work, name), hosts = join(dir, 'NativeMessagingHosts'); mkdirSync(hosts, { recursive: true });
-  writeFileSync(join(hosts, 'com.cenker.latex_lan.json'), JSON.stringify({ name: 'com.cenker.latex_lan', description: 'LAN sharing helper (test)', path: helper, type: 'stdio', allowed_origins: [root + '/'] }));
-  if (tex) writeFileSync(join(hosts, 'com.cenker.latex_local.json'), JSON.stringify({ name: 'com.cenker.latex_local', description: 'TeX helper (test)', path: texHelper, type: 'stdio', allowed_origins: [root + '/'] }));
+  writeFileSync(join(hosts, HOST_NAME + '.json'), hostManifest(helper, root)); // one helper: sharing and TeX; `tex` profiles also choose a TeX installation in the page
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
     env: { ...process.env, LATEX_LOCAL_SETTINGS: join(work, name + '-tex-settings.json') }, // per-profile TeX choice, never the user's own settings
     viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
@@ -70,8 +70,8 @@ try {
   await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group compile');
   await owner.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(owner).waitFor({ timeout: 60000 });
-  const ownerTex = await owner.evaluate(() => new Promise(resolve => { try { const port = chrome.runtime.connectNative('com.cenker.latex_local'); port.onDisconnect.addListener(() => resolve('absent')); port.postMessage({ id: 1, op: 'status' }); port.onMessage.addListener(() => resolve('present')); } catch { resolve('absent'); } }));
-  assert.equal(ownerTex, 'absent'); note('owner profile has no TeX helper and no TeX');
+  const ownerTex = await owner.evaluate(() => new Promise(resolve => { try { const port = chrome.runtime.connectNative('com.cenker.latex_local'); port.onDisconnect.addListener(() => resolve('absent')); port.onMessage.addListener(message => resolve(message.result?.directory ?? 'none chosen')); port.postMessage({ id: 1, op: 'status' }); } catch { resolve('absent'); } }));
+  assert.equal(ownerTex, 'none chosen'); note('owner profile has the helper (it shares) but no TeX installation chosen');
   // multi-file source with math; the owner uploads the second file
   const upload = (path, text) => owner.evaluate(async ([path, text]) => { const pid = document.querySelector('meta[name="ol-project_id"]').content, form = new FormData();
     form.append('qqfile', new File([text], path)); form.append('relativePath', path); form.append('name', path);
@@ -91,8 +91,8 @@ try {
   note('owner shares on loopback; Ana and Bea join');
   // no contributor: shared compilation is unavailable, Bea's own browser compile still works
   let close = await thisComputer(bea);
-  assert.match(await describe(bea, 'olx-group-compile'), /unavailable, no computer is helping/); assert(await bea.locator('#olx-group-compile').isDisabled());
-  await until(async () => /not installed|stopped/i.test(await describe(bea, 'olx-tex-choice')), 'Bea has no TeX helper'); await close();
+  await until(async () => /unavailable, no computer is helping/.test(await describe(bea, 'olx-group-compile')), 'Bea sees shared compilation unavailable'); assert(await bea.locator('#olx-group-compile').isDisabled()); // the rows fill in once the helper answers its status
+  await until(async () => /Not chosen/.test(await describe(bea, 'olx-tex-choice')), 'Bea has not chosen a TeX installation'); await close();
   const localMs = await recompile(bea, 'GROUPMARK', 'Bea local compile');
   await until(async () => /Compiled and saved in this browser/.test(await status(bea)), 'Bea local compile status', 120000); assert.equal(await bea.evaluate(() => globalThis.overleafGroupStats ?? null), null);
   note('without a contributor: shared compilation shown unavailable; Bea compiles in her browser', `${localMs} ms`);

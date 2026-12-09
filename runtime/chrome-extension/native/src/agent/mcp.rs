@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! MCP server on stdio. Only protocol messages reach stdout. Tools that the open tab does not offer are refused by the tab.
-use crate::socket::{self, MAX_REQUEST, MAX_RESPONSE};
+use super::socket::{self, MAX_REQUEST, MAX_RESPONSE};
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::{self, BufRead, Read, Write}, net::Shutdown, os::unix::net::UnixStream, sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex}, thread, time::Duration};
 

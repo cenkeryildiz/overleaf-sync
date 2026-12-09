@@ -31,7 +31,7 @@ export async function helperAvailable(connectNative = chrome.runtime.connectNati
   try { await Promise.race([helper.call('addresses'), late]); return true; } catch { return false; } finally { clearTimeout(clock); helper.close(); }
 }
 /** Native-messaging helper client with the same shape the tests use for a child process. */
-export function nativeHelper(connectNative = chrome.runtime.connectNative.bind(chrome.runtime), name = 'com.cenker.latex_lan') {
+export function nativeHelper(connectNative = chrome.runtime.connectNative.bind(chrome.runtime), name = 'com.cenker.latex_local') {
   const port = connectNative(name), pending = new Map(), listeners = new Set(); let next = 1, closed = null;
   port.onMessage.addListener(message => {
     if (message?.id) { const entry = pending.get(message.id); pending.delete(message.id); if (entry) message.error ? entry.reject(Error(message.error)) : entry.resolve(message.result); }

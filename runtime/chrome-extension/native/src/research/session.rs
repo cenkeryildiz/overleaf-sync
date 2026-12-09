@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Native-messaging mode (host com.cenker.latex_research; Chrome starts it with the extension origin as argument).
+//! Native-messaging mode (ops research_*, on the one host com.cenker.latex_local; Chrome starts it with the extension origin as argument).
 //! Reached only from the packaged extension page, whose UI calls are the person at this computer (see discover.rs trust
 //! boundary). Offers the device-local selection ops and at most ONE confined Jupyter session per connection (DOCEXEC-01):
 //! kernel.py (the selected environment's installed jupyter_client) and the selected kernel run together under
@@ -8,15 +8,15 @@
 //! size limits; the whole process tree is killed when the session or the connection ends. The kernel connection file
 //! (key, ports) is written by kernel.py inside the job and never leaves it.
 //! Protocol (as lan-host.mjs `nativeHelper`): {id, op, ...} -> {id, result} | {id, error}; events {ev, ...} carry no id.
-use crate::{discover as d, private_file, sandbox, tree_size, Job};
+use super::{discover as d, private_file, sandbox, tree_size, Job};
 use serde_json::{json, Value};
 use std::{fs::{self, OpenOptions}, io::{self, BufRead, BufReader, Read, Write}, net::TcpListener, os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, thread, time::{Duration, SystemTime, UNIX_EPOCH}};
 
-const KERNEL_PY: &str = include_str!("../../../research/kernel.py");
+const KERNEL_PY: &str = include_str!("../../../../research/kernel.py");
 /// The editor's script tools (MATH-CHECK-01 / ANALYSIS-01): packaged scripts only, the request travels on stdin.
-const TOOLS: [(&str, &str, d::Feature); 3] = [("math", include_str!("../../../math-check/mathcheck.py"), d::Feature::MathCheck),
-    ("python", include_str!("../../../research/analysis.py"), d::Feature::PythonAnalysis), ("r", include_str!("../../../research/analysis.R"), d::Feature::RAnalysis)];
+const TOOLS: [(&str, &str, d::Feature); 3] = [("math", include_str!("../../../../math-check/mathcheck.py"), d::Feature::MathCheck),
+    ("python", include_str!("../../../../research/analysis.py"), d::Feature::PythonAnalysis), ("r", include_str!("../../../../research/analysis.R"), d::Feature::RAnalysis)];
 const MAX_IN: usize = 4 << 20;         // a run carries at most 1 MiB of code (kernel.py refuses more)
 const MAX_OUT: usize = 1_000_000;      // Chrome's limit for one host-to-browser message is 1 MB
 const MAX_LINE: u64 = 8 << 20;
@@ -152,7 +152,7 @@ fn status(rec: &d::Record, roots: &d::Roots, project: Option<&str>) -> Value {
         "features": features, "consent": project.map(|p| d::has_consent(rec, p)), "notes": disc.notes.iter().map(|n| n.replace(&roots.home.display().to_string(), "~")).collect::<Vec<_>>()})
 }
 
-/// One packaged tool script through the confined one-shot runner (`crate::run`), on a thread so Stop can reach it.
+/// One packaged tool script through the confined one-shot runner (`super::run`), on a thread so Stop can reach it.
 /// The script's last JSON line is the result. Only `{"op":"version"}` (a readiness probe with no project content) runs
 /// without project consent; it still needs a verified, ready selection.
 fn script(request: &Value, roots: &d::Roots, store: &d::Store, busy: &Arc<Mutex<Option<Arc<AtomicBool>>>>) -> Result<Option<Value>, String> {
@@ -167,7 +167,7 @@ fn script(request: &Value, roots: &d::Roots, store: &d::Store, busy: &Arc<Mutex<
     let job = json!({"op": "run", "interpreter": interpreter, "stdin": input.to_string(), "timeout_s": request.get("timeout").and_then(Value::as_u64).unwrap_or(60).clamp(1, RUN_TIMEOUT_MAX)});
     let (id, busy) = (request["id"].clone(), Arc::clone(busy));
     thread::spawn(move || {
-        let reply = match crate::run(&job, &cancel, Some(source.as_bytes()), &|_| {}) {
+        let reply = match super::run(&job, &cancel, Some(source.as_bytes()), &|_| {}) {
             Ok(out) => { let parsed = out["stdout"].as_str().and_then(|t| t.trim().lines().last()).and_then(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object);
                 match parsed { Some(mut value) => { if out["files"].as_array().is_some_and(|f| !f.is_empty()) { value["files"] = out["files"].clone(); } json!({"id": id, "result": value}) },
                     None => json!({"id": id, "result": {"status": if out["status"] == "ok" { json!("error") } else { out["status"].clone() }, "reason": format!("The tool stopped ({})", out["status"].as_str().unwrap_or("failed"))}}) } },
@@ -183,7 +183,7 @@ fn handle(request: &Value, base: &d::Roots, store: &d::Store, kernel: &mut Optio
     let text = |key: &str| request.get(key).and_then(Value::as_str).ok_or_else(|| format!("Missing {key}"));
     let project = || text("project").map(str::to_string);
     let save = |change: &dyn Fn(&mut d::Record) -> Result<(), String>| -> Result<Option<Value>, String> { let mut rec = store.load()?; change(&mut rec)?; store.save(&rec)?; Ok(Some(json!({"ok": true}))) };
-    match request.get("op").and_then(Value::as_str).unwrap_or("") {
+    match request.get("op").and_then(Value::as_str).and_then(|op| op.strip_prefix("research_")).unwrap_or("") {
         "status" => Ok(Some(status(&store.load()?, roots, request.get("project").and_then(Value::as_str)))),
         "select" => { let kind = match text("kind")? { "python" => d::Kind::Python, "r" => d::Kind::R, _ => return Err("Unknown runtime kind".into()) }; let path = PathBuf::from(text("path")?);
             save(&|rec| { d::select_runtime(rec, &d::discover(roots, false), kind, &path)?;
@@ -218,9 +218,9 @@ fn handle(request: &Value, base: &d::Roots, store: &d::Store, kernel: &mut Optio
     }
 }
 
-pub fn serve() {
+pub fn serve(mut input: impl Read) {
     let roots = d::Roots::system(); let store = d::Store::from_env(&roots.home);
-    let mut kernel: Option<Kernel> = None; let mut input = io::stdin().lock(); let busy = Arc::new(Mutex::new(None));
+    let mut kernel: Option<Kernel> = None; let busy = Arc::new(Mutex::new(None));
     while let Some(request) = receive(&mut input) {
         let request = match request { Ok(r) => r, Err(e) => { send(&json!({"ev": "error", "error": e})); continue; } };
         let id = request.get("id").cloned().unwrap_or(Value::Null);

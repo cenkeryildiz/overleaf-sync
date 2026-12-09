@@ -3,7 +3,7 @@
 // Unix socket), disposable profiles and homes, synthetic project, localhost only. One Mac: a LAN room (owner + guest), an internet room
 // (in-process finder, loopback WebRTC), then a second extension and a web page trying to reach the helper.
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium> LATEX_EXTENSION_BASE=<built extension dir> \
-//   LATEX_LAN_HELPER=<latex-local-lan> LATEX_AGENT_HELPER=<latex-local-agent> node test/browser/agents-shared.browser.mjs
+//   LATEX_LOCAL_HELPER=<latex-local-host> node test/browser/agents-shared.browser.mjs
 // LATEX_EXTENSION_BASE supplies the heavy editor assets; this repository's recovery/ and extension/ sources are overlaid on a copy.
 // Run it alone: it starts up to three Chromium processes.
 import { createRequire } from 'node:module';
@@ -15,8 +15,9 @@ import { createServer as httpServer } from 'node:http';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { memorySignaling } from '../../runtime/chrome-extension/p2p-signal.mjs';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), lanHelper = resolve(process.env.LATEX_LAN_HELPER), agentHelper = resolve(process.env.LATEX_AGENT_HELPER);
+const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath(), agentHelper = helper;
 const work = mkdtempSync('/tmp/lag-'), extension = join(work, 'ext'); // short: a socket path has at most 103 bytes
 cpSync(base, extension, { recursive: true });
 for (const name of readdirSync(join(repository, 'runtime/browser-recovery'))) if (/\.(?:js|mjs|html|css)$/.test(name) && !['apply.mjs', 'provision-offline.mjs', 'recovery-sw.template.js'].includes(name)) cpSync(join(repository, 'runtime/browser-recovery', name), join(extension, 'recovery', name));
@@ -38,21 +39,25 @@ const contexts = [], children = [], closers = [];
 /** A disposable Chrome profile with its own home (a one-letter folder keeps the socket path within 103 bytes) (so its own agent socket folder), both helpers registered, and a stand-in TeX helper. */
 async function profile(name, { p2p = false, load = [] } = {}) {
   const home = join(work, 'h' + contexts.length), dir = join(work, 'p-' + name); mkdirSync(join(dir, 'NativeMessagingHosts'), { recursive: true }); mkdirSync(home);
-  for (const [host, path] of [['com.cenker.latex_lan', lanHelper], ['com.cenker.latex_agent', agentHelper]]) writeFileSync(join(dir, 'NativeMessagingHosts', host + '.json'), JSON.stringify({ name: host, description: 'test', path, type: 'stdio', allowed_origins: [root + '/'] }));
+  writeFileSync(join(dir, 'NativeMessagingHosts', HOST_NAME + '.json'), hostManifest(helper, root));
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'], env: { ...process.env, HOME: home },
     viewport: { width: 1400, height: 820 }, args: ['--disable-extensions-except=' + [extension, ...load], '--load-extension=' + [extension, ...load]] }); contexts.push(context);
   const external = []; if (p2p) await context.route(/^(https?|wss?):/, route => { external.push(new URL(route.request().url()).origin); return route.abort(); }); // nothing but the in-process finder
   await context.addInitScript(p2p => { // fakeTex stands for this computer's TeX helper; the sharing and agent helpers are the real ones
     globalThis.LATEX_LAN_LOOPBACK = true; globalThis.LATEX_P2P_TEST_SIGNAL = p2p; globalThis.fakeTex = null; if (!globalThis.chrome?.runtime?.connectNative) return;
     const real = chrome.runtime.connectNative.bind(chrome.runtime);
-    chrome.runtime.connectNative = host => { if (host !== 'com.cenker.latex_local') return real(host); const on = [];
-      return { onMessage: { addListener: f => on.push(f) }, onDisconnect: { addListener() {} }, disconnect() {}, postMessage: m => setTimeout(() => on.forEach(f => f({ id: m.id, result: globalThis.fakeTex ?? { directory: null, engines: [], detected: [], sandbox: true } })), 5) }; };
+    // One helper serves every purpose: a connection whose first message is a TeX operation gets the stand-in, any other goes to the real helper.
+    const TEX = op => !/^(agent_serve|research_.*|addresses|open|admit|drop|connect|close|send)$/.test(op);
+    chrome.runtime.connectNative = host => { if (host !== 'com.cenker.latex_local') return real(host); const on = [], off = []; let live = null, fake = false;
+      return { onMessage: { addListener: f => { on.push(f); live?.onMessage.addListener(f); } }, onDisconnect: { addListener: f => { off.push(f); live?.onDisconnect.addListener(f); } }, disconnect() { live?.disconnect(); },
+        postMessage(m) { if (!live && !fake) { if (TEX(m?.op)) fake = true; else { live = real(host); on.forEach(f => live.onMessage.addListener(f)); off.forEach(f => live.onDisconnect.addListener(f)); } }
+          if (live) live.postMessage(m); else setTimeout(() => on.forEach(f => f({ id: m.id, result: globalThis.fakeTex ?? { directory: null, engines: [], detected: [], sandbox: true } })), 5); } }; };
     const Native = globalThis.RTCPeerConnection; if (p2p && Native) globalThis.RTCPeerConnection = class extends Native { constructor(config) { super({ ...config, iceServers: [] }); } };
   }, p2p);
   context.setDefaultTimeout(20000); return { context, home, name, external };
 }
 
-/** The AI agent's side: the real `latex-local-agent mcp` process of this profile's home. Every answer is kept for the marker scans. */
+/** The AI agent's side: the real `latex-local-host mcp` process of this profile's home. Every answer is kept for the marker scans. */
 function agent(home, name) {
   const child = spawn(agentHelper, ['mcp'], { env: { HOME: home, PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'inherit'] }); children.push(child); const waits = new Map(), seen = []; let next = 1;
   createInterface({ input: child.stdout }).on('line', line => { seen.push(line); const m = JSON.parse(line); waits.get(m.id)?.(m); waits.delete(m.id); }); // anything but protocol messages throws here
@@ -130,10 +135,10 @@ async function foreign() {
 globalThis.ask = id => chrome.runtime.sendMessage(id, 'hello').then(() => 'answered', e => 'refused: ' + e.message);`);
   check(manifest.externally_connectable === undefined && manifest.web_accessible_resources === undefined && manifest.permissions.includes('nativeMessaging'), 'the manifest has no externally_connectable and exposes no resource to web pages');
   const X = await profile('x', { load: [other] }), page = await X.context.newPage(), site = httpServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>web</title>'); }); closers.push(() => site.close()); await new Promise(res => site.listen(0, '127.0.0.1', res));
-  await page.goto(root + '/extension/index.html'); const own = await page.evaluate(() => new Promise(res => { const p = chrome.runtime.connectNative('com.cenker.latex_agent'); p.onMessage.addListener(m => { res(m.ev); p.disconnect(); }); p.onDisconnect.addListener(() => res('closed: ' + chrome.runtime.lastError?.message)); }));
+  await page.goto(root + '/extension/index.html'); const own = await page.evaluate(() => new Promise(res => { const p = chrome.runtime.connectNative('com.cenker.latex_local'); p.onMessage.addListener(m => { res(m.ev); p.disconnect(); }); p.onDisconnect.addListener(() => res('closed: ' + chrome.runtime.lastError?.message)); p.postMessage({ op: 'agent_serve' }); }));
   check(own === 'ready', 'this extension reaches its helper (control)', own);
   await page.goto(`chrome-extension://${idOf(key)}/other.html`);
-  for (const host of ['com.cenker.latex_agent', 'com.cenker.latex_lan']) { const r = await page.evaluate(h => connect(h), host); check(/closed: .*forbidden/i.test(r), `another extension cannot start ${host}`, r); }
+  for (const host of ['com.cenker.latex_local']) { const r = await page.evaluate(h => connect(h), host); check(/closed: .*forbidden/i.test(r), `another extension cannot start ${host}`, r); }
   const r = await page.evaluate(id => ask(id), idOf(manifest.key)); check(/^refused/.test(r), 'another extension cannot message this extension', r);
   await page.goto(`http://127.0.0.1:${site.address().port}/`);
   const web = await page.evaluate(async ([root]) => ({ connectNative: typeof chrome?.runtime?.connectNative, send: typeof chrome?.runtime?.sendMessage, file: await fetch(root + '/extension/agent.mjs').then(r => 'status ' + r.status, e => 'blocked'), page: await fetch(root + '/extension/index.html').then(r => 'status ' + r.status, e => 'blocked') }), [root]);
@@ -213,7 +218,8 @@ try {
   ao.child.stdin.write('x'.repeat(1_500_000) + '\n'); r = await ao.request('ping', {}); check(!!r.result && r.result.constructor === Object, 'a 1.5 MB line is refused and the helper keeps answering');
   r = await ao.request('tools/call', { name: 'read_file', arguments: 'nope' }); check(r.error?.code === -32602, 'arguments that are not an object are refused', r);
   ao.child.stdin.write('{"jsonrpc":"2.0","id":99,"method":"tools/call"\n'); await pause(300); r = await ao.request('ping', {}); check(!!r.result, 'malformed JSON is refused and the helper keeps answering');
-  const pids = spawnSync('pgrep', ['-f', 'latex-local-agent chrome-extension://']).stdout.toString().trim().split('\n').filter(Boolean), net = spawnSync('lsof', ['-nP', '-a', '-iTCP', '-iUDP', '-p', pids.join(',') || '1']).stdout.toString().trim();
+  const pids = spawnSync('pgrep', ['-f', 'latex-local-host chrome-extension://']).stdout.toString().trim().split('\n').filter(Boolean).filter(pid => /LaTeX Local\/agent\/\w+\.sock/.test(spawnSync('lsof', ['-nP', '-p', pid]).stdout.toString())), // the agent bridges among the helper's processes
+    net = spawnSync('lsof', ['-nP', '-a', '-iTCP', '-iUDP', '-p', pids.join(',') || '1']).stdout.toString().trim();
   check(pids.length >= 2 && net === '', 'the running agent helpers (owner and guest tabs) hold no network socket', [pids.length, net]);
   // forged entries in the agent folder: a plain file, a symlink to the real socket, a directory, a live socket that answers garbage
   const folder = join(O.home, 'Library/Application Support/LaTeX Local/agent'), real = sockets(O.home)[0], forged = []; const name = () => randomBytes(16).toString('hex') + '.sock';

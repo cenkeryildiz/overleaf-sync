@@ -10,7 +10,6 @@ use sha1::{Digest, Sha1};
 use std::{collections::{HashMap, VecDeque}, fs::File, io::{self, Read, Write}, net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
-const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
 const WS_ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke";
 const MAX_FRAME: usize = 512 * 1024;
 const MAX_CONNECTIONS: usize = 16;
@@ -235,9 +234,10 @@ fn connect(value: &Value, output: &Output) -> Result<TcpStream, String> {
     });
     Ok(stream)
 }
-fn serve() -> Result<(), String> {
+/// `input`: Chrome's stdin, led by the frame that chose this module (route.rs).
+pub fn serve(mut input: impl Read) -> Result<(), String> {
     let output: Output = Arc::new(Mutex::new(io::stdout()));
-    let mut input = io::stdin().lock(); let mut room: Option<Room> = None; let mut client: Option<TcpStream> = None;
+    let mut room: Option<Room> = None; let mut client: Option<TcpStream> = None;
     loop {
         let mut header = [0; 4];
         match input.read_exact(&mut header) { Ok(()) => (), Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break, Err(_) => return Err("Input closed".into()) }
@@ -286,10 +286,6 @@ fn serve() -> Result<(), String> {
     drop(room); // closing the extension page stops sharing
     if let Some(stream) = client { let _ = stream.shutdown(Shutdown::Both); }
     Ok(())
-}
-fn main() {
-    if std::env::args().nth(1).as_deref() != Some(ORIGIN) { eprintln!("Unrecognized extension origin"); std::process::exit(1); }
-    if serve().is_err() { eprintln!("LAN sharing helper disconnected"); std::process::exit(1); }
 }
 
 #[cfg(test)] mod tests {

@@ -5,7 +5,7 @@
 // chrome.runtime.connectNative records every op). After Stop sharing the owner is asked for consent again and runs code.
 // Real native editor, LAN relay helper and research helper; synthetic project; loopback only, not a two-device result.
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium that honours --load-extension> LATEX_EXTENSION_BASE=<LAN test package> \
-//   LATEX_LAN_HELPER=<latex-local-lan> LATEX_RESEARCH_HELPER=<latex-local-research> RESEARCH_PYTHON=<python with ipykernel+SymPy> \
+//   LATEX_LOCAL_HELPER=<latex-local-host> RESEARCH_PYTHON=<python with ipykernel+SymPy> \
 //   node test/browser/research-shared.browser.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -13,10 +13,11 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
 import { assetName, patchEditorUnicode } from '../../runtime/browser-recovery/apply.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE);
-const lanHelper = resolve(process.env.LATEX_LAN_HELPER), researchHelper = resolve(process.env.LATEX_RESEARCH_HELPER), python = realpathSync(process.env.RESEARCH_PYTHON);
+const helper = helperPath(), python = realpathSync(process.env.RESEARCH_PYTHON);
 const work = mkdtempSync(join(tmpdir(), 'latex-shared-research-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });   // same overlay as lan-compile.browser.mjs, plus the research modules
 for (const name of readdirSync(join(repository, 'runtime/browser-recovery'))) if (/\.(?:js|mjs|html|css)$/.test(name) && !['apply.mjs', 'provision-offline.mjs', 'recovery-sw.template.js'].includes(name)) cpSync(join(repository, 'runtime/browser-recovery', name), join(extension, 'recovery', name));
@@ -35,18 +36,18 @@ const until = async (check, what, ms = 30000) => { const end = Date.now() + ms; 
 
 async function profile(name) {
   const dir = join(work, name), hosts = join(dir, 'NativeMessagingHosts'); mkdirSync(hosts, { recursive: true });
-  for (const [host, path] of [['com.cenker.latex_lan', lanHelper], ['com.cenker.latex_research', researchHelper]]) writeFileSync(join(hosts, host + '.json'), JSON.stringify({ name: host, description: 'test', path, type: 'stdio', allowed_origins: [root + '/'] }));
+  writeFileSync(join(hosts, HOST_NAME + '.json'), hostManifest(helper, root));
   const context = await chromium.launchPersistentContext(dir, { channel: 'chromium', headless: true, executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
     env: { ...process.env, LATEX_LOCAL_RESEARCH_SETTINGS: join(work, name + '-research.json') }, viewport: { width: 1400, height: 900 }, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
-  await context.exposeBinding('__hostOp', (_, host, op) => { if (host === 'com.cenker.latex_research') ops[name].push(op); });
+  await context.exposeBinding('__hostOp', (_, host, op) => { if (host === HOST_NAME && op?.startsWith('research_')) ops[name].push(op.slice(9)); });
   await context.addInitScript(() => { globalThis.LATEX_LAN_LOOPBACK = true; const rt = globalThis.chrome?.runtime; if (!rt?.connectNative) return; const connect = rt.connectNative.bind(rt);
     rt.connectNative = host => { const port = connect(host), post = port.postMessage.bind(port); port.postMessage = message => { globalThis.__hostOp(host, message?.op); return post(message); }; return port; }; });
   context.setDefaultTimeout(30000); return context;
 }
 const helperCall = (page, op, args = {}) => page.evaluate(([op, args]) => new Promise((resolve, reject) => {
-  const port = chrome.runtime.connectNative('com.cenker.latex_research');
+  const port = chrome.runtime.connectNative('com.cenker.latex_local');
   port.onMessage.addListener(m => { if (m.id !== 1) return; port.disconnect(); m.error ? reject(Error(m.error)) : resolve(m.result); });
-  port.onDisconnect.addListener(() => reject(Error(chrome.runtime.lastError?.message ?? 'helper closed'))); port.postMessage({ id: 1, op, ...args });
+  port.onDisconnect.addListener(() => reject(Error(chrome.runtime.lastError?.message ?? 'helper closed'))); port.postMessage({ id: 1, op: 'research_' + op, ...args });
 }), [op, args]);
 const editorOf = page => page.getByRole('textbox', { name: /^Source Editor/ });
 const docOf = page => editorOf(page).evaluate(node => node.cmView.view.state.doc.toString());
