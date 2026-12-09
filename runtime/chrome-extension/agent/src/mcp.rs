@@ -153,8 +153,8 @@ pub fn serve() -> Result<(), String> {
             "initialize" => {
                 let info = &params["clientInfo"];
                 if let Some(name) = info["title"].as_str().or(info["name"].as_str()) {
-                    let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
-                    if !name.trim().is_empty() { agent = name; }
+                    // the host refuses names with hidden characters, so they are removed here, as the log shows them
+                    agent = latex_core::policy::agent::caller_name(name);
                 }
                 let version = params["protocolVersion"].as_str().filter(|version| VERSIONS.contains(version)).unwrap_or(VERSIONS[0]);
                 reply(json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "latex-local", "title": "LaTeX Local", "version": env!("CARGO_PKG_VERSION")},
