@@ -86,7 +86,7 @@ try {
   const plain = '\\documentclass{article}\n\\begin{document}\nPLAINMARK\n\\end{document}\n';
   const needs = `\\documentclass{article}\n\\usepackage{${PACKAGE}}\n\\begin{document}\nPKGMARK $\\accentset{\\star}{x}$\n\\end{document}\n`;
   await setDoc(owner, plain);
-  await owner.getByRole('button', { name: 'Share on this network' }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim(), 'share link');
   const link = (await panel.locator('code').nth(0).textContent()).trim(), passcode = (await panel.locator('code').nth(1).textContent()).trim();
