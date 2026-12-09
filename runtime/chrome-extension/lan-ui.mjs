@@ -42,7 +42,8 @@ export const style = el('style', { textContent: `
 .lan-join .lan-panel{position:static;width:min(380px,100%);padding:24px}.lan-join .lan-btn.lan-primary{width:100%;height:38px;margin-top:18px}
 .lan-sub{margin:-8px 0 6px;color:var(--lan-muted)}
 .lan-gap{margin-top:8px}.lan-qr{display:block;width:176px;max-width:100%;height:auto;margin:10px 0 2px;border:1px solid var(--lan-line);border-radius:10px;background:#fff}
-.lan-step p.lan-note{margin:10px 0 0;color:var(--lan-muted);font-size:12px;font-weight:450}.lan-note+.lan-btn{margin-top:6px;height:auto;min-height:32px;padding:6px 12px;text-align:left;white-space:normal}` });
+.lan-step p.lan-note{margin:10px 0 0;color:var(--lan-muted);font-size:12px;font-weight:450}.lan-note+.lan-btn{margin-top:6px;height:auto;min-height:32px;padding:6px 12px;text-align:left;white-space:normal}
+.lan-removed{background:var(--olx-bg,#fff)}.lan-removed h2{margin:0 0 10px;font-size:16px;font-weight:650;letter-spacing:-.01em}.lan-removed p{margin:0;color:var(--lan-muted)}` });
 export const copyButton = (label, value) => {
   const button = el('button', { type: 'button', className: 'lan-btn lan-primary', textContent: label });
   button.onclick = async () => { try { await navigator.clipboard.writeText(value()); button.textContent = 'Copied ✓'; } catch { button.textContent = 'Select and copy'; } setTimeout(() => { button.textContent = label; }, 1600); };
@@ -57,6 +58,20 @@ const qrSvg = async text => {
   for (const [k, v] of Object.entries({ viewBox: `0 0 ${n + 8} ${n + 8}`, role: 'img', 'aria-label': 'QR code of the join link', 'shape-rendering': 'crispEdges', class: 'lan-qr' })) svg.setAttribute(k, v);
   svg.append(part('rect', { width: n + 8, height: n + 8, fill: '#fff' }), part('path', { d, fill: '#000' })); return svg;
 };
+
+/** The reasons a guest's session ends when the owner removed them (LAN and internet rooms). */
+export const REMOVED = /^The owner removed you/;
+/** A removed guest: a full-page notice replaces the editor. `copyAt` (a Date) is set when a permitted copy was saved on this computer. */
+export function removedNotice({ project, owner, copyAt, onBack }) {
+  document.head.append(style);
+  const back = el('button', { type: 'button', className: 'lan-btn lan-primary', textContent: 'Back to my projects', onclick: onBack });
+  const when = copyAt?.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const screen = el('div', { className: 'lan-join lan-removed', role: 'alert' }, el('section', { className: 'lan-panel' },
+    el('h2', { textContent: `You were removed from "${project}" by ${owner}.` }),
+    el('p', { textContent: copyAt ? `Your copy from ${when} stays in your projects.` : 'Nothing was saved on this computer.' }), back));
+  for (const node of document.body.children) node.inert = true; // the editor behind is out of reach for keyboard and pointer
+  screen.inert = false; document.body.append(screen); back.focus(); return screen;
+}
 
 /** Owner: open the room, show link and passcode, list participants, stop on request. Resolves with the running host. */
 export async function shareFlow({ source, events, helper = nativeHelper() }) {
