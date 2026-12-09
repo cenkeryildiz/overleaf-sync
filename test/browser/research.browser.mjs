@@ -21,7 +21,7 @@ const python = realpathSync(process.env.RESEARCH_PYTHON), rscript = realpathSync
 const work = mkdtempSync(join(tmpdir(), 'latex-research-check-')), extension = join(work, 'extension');
 cpSync(base, extension, { recursive: true });   // the base package is this branch's parent build: overlay only what this lane changes
 cpSync(join(repository, 'runtime/browser-recovery/native-workspace.mjs'), join(extension, 'recovery/native-workspace.mjs'));
-for (const name of ['research-ui.mjs', 'cells-ui.mjs', 'this-computer.mjs']) cpSync(join(repository, 'runtime/chrome-extension', name), join(extension, 'extension', name));   // research-ui imports the shared panel
+for (const name of ['research-ui.mjs', 'cells-ui.mjs', 'this-computer.mjs', 'settings-dialog.mjs']) cpSync(join(repository, 'runtime/chrome-extension', name), join(extension, 'extension', name));   // research-ui imports the shared panel
 mkdirSync(join(extension, 'extension/research'), { recursive: true }); for (const name of ['manuscript.mjs', 'deps.mjs', 'outputs.mjs', 'notebook.mjs']) cpSync(join(repository, 'runtime/research', name), join(extension, 'extension/research', name));
 const manifest = JSON.parse(readFileSync(join(extension, 'manifest.json'), 'utf8'));
 const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)].map(byte => String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
