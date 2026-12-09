@@ -14,7 +14,6 @@ const SNAPSHOT = '.latex-local/snapshot.json', LABEL = 'from GitHub';
 const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const bytesOf = file => typeof file.content === 'string' ? new TextEncoder().encode(file.content) : decode(file.data);
 const filesOf = list => new Map(list.map(file => [file.path, bytesOf(file)]));
-const asText = bytes => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; } };
 
 /** The file digests {path: sha256} of the snapshot at `commit`, from its manifest only; {} when there is no common version or it holds no snapshot. */
 export async function baseOf(host, project, commit) {
@@ -30,20 +29,13 @@ export async function baseOf(host, project, commit) {
 
 /**
  * What applying `incoming` (a pulled snapshot) to the open project means, from their common `base`. `local` is what the open project's
- * snapshot() returns. Returns planMerge's plan with `ops` rewritten for the workspace: `text` (new content of an existing text file),
+ * snapshot() returns. Returns planMerge's plan, whose `ops` the workspace applies: `text` (new content of a file that is text on both sides),
  * `put` and `remove`; plus `settings` naming main-file or compiler differences, which are reported and never applied.
  */
 export async function planIncoming(base, incoming, local) {
-  const mine = filesOf(incoming.resources), here = filesOf(local.files);
-  const plan = await planMerge(base, mine, here, { label: LABEL });
-  const texts = new Map(local.files.filter(f => typeof f.content === 'string').map(f => [f.path, f.content])), ops = [];
-  for (let i = 0; i < plan.ops.length; i++) {
-    const op = plan.ops[i], next = plan.ops[i + 1];
-    if (op.kind === 'remove' && next?.kind === 'put' && next.path === op.from && texts.has(op.from) && next.doc) { // the core never lets a file vanish for a moment: the main file could not
-      ops.push({ kind: 'text', path: op.from, text: asText(next.bytes) }); i++;
-    } else ops.push(op);
-  }
-  plan.ops = ops;
+  const texts = new Set(incoming.resources.filter(f => typeof f.content === 'string').map(f => f.path));
+  const inPlace = local.files.filter(f => typeof f.content === 'string' && texts.has(f.path)).map(f => f.path);
+  const plan = await planMerge(base, filesOf(incoming.resources), filesOf(local.files), { label: LABEL, inPlace });
   plan.settings = [...(incoming.main !== local.main ? [`main file ${incoming.main} on GitHub, ${local.main} here`] : []), ...(incoming.compiler !== local.compiler ? [`compiler ${incoming.compiler} on GitHub, ${local.compiler} here`] : [])];
   return plan;
 }
@@ -77,10 +69,7 @@ export async function reviewConflict(host, project, conflict, local) {
   const status = await host.github('status'), entry = status.projects?.find(p => p.project === project && p.state === 'bound');
   if (!entry) throw Error('This project is not linked to a GitHub repository');
   const { head } = await host.github('check', { project }), base = conflict.valid ? conflict.base : null;
-  let incoming;
-  if (entry.head === head) incoming = 'conflict';
-  else if ((entry.head ?? null) === base) incoming = 'head';
-  else throw Error('This computer has an older version from GitHub. Save to GitHub first, then review the conflict again');
+  const { incoming } = run('github.review_side', { local: entry.head ?? null, remote: head, base: conflict.base ?? null, valid: !!conflict.valid }); // throws when this computer is behind
   const pulled = await pullSnapshot(host, project, null, incoming === 'conflict' ? { commit: conflict.commit } : {});
   if (incoming === 'head' && pulled.commit !== head) throw Error('GitHub changed while the conflict was being read. Review it again');
   const plan = await planIncoming(await baseOf(host, project, base), pulled, local);

@@ -117,6 +117,9 @@ fn plan_merge(args: &Value) -> Result<Value, String> {
     let (mine, theirs) = (digests(&args["mine"])?, digests(&args["theirs"])?);
     let base = args["base"].as_object().ok_or("Invalid core frame")?;
     // the name given to the other version of a file changed on both sides; GH-06 calls the incoming one "from GitHub"
+    // GH-06: paths that are text on both sides; a change taken from `mine` is then one edit of the existing file, never a removal and a put
+    // (the project refuses to remove its main file even for a moment)
+    let in_place: HashSet<&str> = args["in_place"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let label = args["label"].as_str().filter(|l| !l.is_empty() && l.len() <= 30 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')).unwrap_or("my version");
     let mut taken: HashSet<String> = mine.keys().chain(theirs.keys()).map(|p| crate::transfer::path_key(p)).collect();
     let mut paths: Vec<&str> = base.keys().map(String::as_str).chain(mine.keys().copied()).chain(theirs.keys().copied()).collect::<HashSet<_>>().into_iter().collect();
@@ -131,6 +134,7 @@ fn plan_merge(args: &Value) -> Result<Value, String> {
         if same_base(m) { take.push(json!({"path": path, "from": "theirs"})); continue; } // only the room changed it
         if same_base(t) {                                                          // only this copy changed it
             if m.is_none() { remove.push(json!(path)); ops.push(json!({"kind": "remove", "from": path})); }
+            else if t.is_some() && in_place.contains(path) { take.push(json!({"path": path, "from": "mine"})); ops.push(json!({"kind": "edit", "path": path, "of": path})); }
             else { take.push(json!({"path": path, "from": "mine"})); if t.is_some() { ops.push(json!({"kind": "remove", "from": path})); } ops.push(put(path)); }
             continue;
         }
@@ -283,6 +287,9 @@ mod tests {
         // GH-06 names the incoming version; a label that is not a plain short name falls back to the default
         let named = |label: &str| plan_merge(&json!({"base": {"m.tex": hex('1')}, "mine": [["m.tex", hex('2')]], "theirs": [["m.tex", hex('3')]], "label": label})).unwrap()["conflicts"][0]["mine"].clone();
         assert_eq!((named("from GitHub"), named("../x"), named("")), (json!("m (from GitHub).tex"), json!("m (my version).tex"), json!("m (my version).tex")));
+        // in place: a text file present on both sides becomes one edit; a file not listed (binary) is still removed and put
+        let p = plan_merge(&json!({"base": {"m.tex": hex('1'), "f.png": hex('1')}, "mine": [["m.tex", hex('2')], ["f.png", hex('2')]], "theirs": [["m.tex", hex('1')], ["f.png", hex('1')]], "in_place": ["m.tex", 7]})).unwrap();
+        assert_eq!(p["ops"], json!([{"kind": "remove", "from": "f.png"}, {"kind": "put", "path": "f.png", "of": "f.png"}, {"kind": "edit", "path": "m.tex", "of": "m.tex"}]));
     }
     #[test]
     fn keep_names_are_free_and_numbered() {

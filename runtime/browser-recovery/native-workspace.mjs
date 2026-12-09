@@ -390,19 +390,15 @@ try {
           pending = job.catch(() => {}); return job;
         },
         // GH-06 (github-merge.mjs): changes brought in from GitHub, on the paths an approved agent change takes: an existing text file through its
-        // editor or the save queue (one edit spanning what differs, attributed to an unknown author), anything else as a file put or removal.
+        // editor or the save queue (one edit spanning what differs, from latex-core ot.diff; attributed to an unknown author), anything else as a file put or removal.
         applyIncoming: async ops => {
+          const { diff } = await import('/extension/lan-ot.mjs');
           for (const op of ops) {
             if (op.kind !== 'text') { await fsChange(op.kind === 'remove' ? { kind: 'remove', from: op.from } : { kind: 'put', path: op.path, bytes: op.bytes, doc: op.doc }); continue; }
             const file = files.get(op.path), before = context.text(op.path), after = op.text;
             if (!file?.doc || typeof before !== 'string' || typeof after !== 'string') throw Error(`${op.path} is no longer a text file here. Nothing more was changed`);
             if (before === after) continue;
-            let at = 0, end = 0; const low = (text, i) => /[\uDC00-\uDFFF]/.test(text[i] ?? ''); // never split a surrogate pair
-            while (at < before.length && at < after.length && before[at] === after[at]) at++;
-            while (at && low(before, at)) at--;
-            while (end < before.length - at && end < after.length - at && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-            while (end && low(before, before.length - end)) end--;
-            const change = { at, del: before.slice(at, before.length - end), ins: after.slice(at, after.length - end) };
+            const parts = diff(before, after), change = { at: parts[0].p, del: parts.find(c => c.d !== undefined)?.d ?? '', ins: parts.find(c => c.i !== undefined)?.i ?? '' };
             if (active?.container.doc_id === file.doc) active.facade.cmChange([{ from: at, to: at + change.del.length, insert: change.ins }]);
             else if (editors.get(file.doc)?.container.doc) throw Error(`Close ${op.path} in the other editor, then try again`);
             else await context.saveClosed(op.path, before, after, doc => history.explicit(doc, [change], { kind: 'u' }), [change], 'u');
