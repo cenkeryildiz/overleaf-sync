@@ -3,6 +3,8 @@
 //! `.latex-local/project.json` and `.latex-local/snapshot.json`), through the Git Data API. Only repositories bound in the journal are
 //! reachable. A push is built on the head this computer last pushed, ends in a non-forced ref update, and is verified by reading the
 //! ref and tree back and comparing every file's Git blob id with the one computed here from the bytes the browser sent.
+//! GH-06: a push that meets a newer head keeps its snapshot on a conflict branch (`preserve`) instead; a resolution names the head it was
+//! built on and the conflict commits it closes, which become the parents of its commit.
 use super::*;
 use latex_core::{github::{is_sha256, HISTORY, PDF, REVIEW, SNAPSHOT}, sha256_hex};
 use std::collections::BTreeMap;
@@ -264,7 +266,7 @@ impl Github {
 
     /// The open conflict branches of a repository, by name and commit: (list, truncated).
     fn conflict_refs(&self, full: &str) -> Result<(Vec<(String, String)>, bool), String> {
-        let (status, list) = self.api("GET", &format!("/repos/{full}/git/matching-refs/heads/{CONFLICTS}"), None)?;
+        let (status, list) = self.api("GET", &format!("/repos/{full}/git/matching-refs/heads/{}", CONFLICTS.trim_end_matches('/')), None)?; // a prefix match; names are filtered below
         if status == 404 { return Ok((Vec::new(), false)); }
         let list = list.as_array().filter(|_| status == 200).ok_or_else(|| format!("GitHub could not list the conflicts ({status})"))?;
         let refs: Vec<(String, String)> = list.iter().filter_map(|r| {

@@ -294,3 +294,11 @@ test('GH-06: crashes before or after keeping a conflict, or after applying a res
   await d.resolving({ head: commit(3), commits: [found.commit] });
   const moved = await d.saveNow(); assert.equal(moved.ok, false); assert.match(moved.message, /changed on GitHub again/); assert.equal(d.queue.merge, null, 'reviewed again, never pushed as an old resolution');
 });
+
+test('GH-06: a resolution that cannot be applied completely never closes the conflict', async () => {
+  const w = world(), a = await machine(w, null, BASE), repo = a.host.repo; a.touch(); await w.advance(5 * MIN);
+  const b = await machine(w, repo, BASE, { opened: true }); a.edit('main.tex', 'A\n'); await a.saveNow(); b.edit('main.tex', 'B\n'); await b.saveNow();
+  const [found] = await listConflicts(a.host, ID), review = await reviewConflict(a.host, ID, found, await a.snapshot());
+  await assert.rejects(resolve(a, review, async () => { throw Error('Close main.tex in the other editor, then try again'); }), /other editor/);
+  assert.equal(a.queue.merge, null); await a.saveNow(); assert.equal(repo.branches.size, 1, 'still open on GitHub'); assert.equal(repo.versions.get(commit(repo.commits)).parents.length, 1);
+});

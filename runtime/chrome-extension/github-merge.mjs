@@ -94,7 +94,8 @@ export async function reviewConflict(host, project, conflict, local) {
 export async function resolve(sync, review, apply) {
   if (!apply) throw Error('Changes cannot be applied to this project here');
   await sync.resolving({ head: review.head, commits: [review.conflict.commit] });
-  await apply(review.plan.ops);
+  // a resolution that could not be applied completely must never close the conflict: it stays open on GitHub, to be reviewed again
+  try { await apply(review.plan.ops); } catch (error) { await sync.resolving(null); throw error; }
   return sync.saveNow();
 }
 
