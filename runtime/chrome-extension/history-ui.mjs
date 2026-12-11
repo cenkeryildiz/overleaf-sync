@@ -36,7 +36,8 @@ export async function toggleHistory(history, context) {
     if (all.length > limit) panel.body.append(el('button', { type: 'button', className: 'olx-act olx-older', textContent: 'Show older entries', onclick: () => { limit += SHOWN; void draw(); } }));
     panel.body.append(el('p', { className: 'olx-note', textContent: 'This is what the app saw, not AI detection: text pasted from a chat window counts as Direct. In a shared session each person’s app reports its own changes.' }));
   }
-  
+  history.shown = true; history.onChange = draw; await draw();
+
   // ---- Saved on GitHub (GH-07): 20 recent versions a page, newest first; nothing is kept on this computer
   async function showSaved() {
     if (saved) return panel.body.replaceChildren(...saved.nodes);

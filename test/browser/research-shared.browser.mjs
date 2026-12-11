@@ -26,8 +26,9 @@ mkdirSync(join(extension, 'extension/research'), { recursive: true }); for (cons
 for (const name of ['native-workspace.html', 'project-workspace.html']) { const path = join(extension, 'recovery', name); writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', '<head><script src="/extension/bootstrap.js"></script>')); }
 { const editorPath = join(extension, 'js', assetName), raw = readFileSync(editorPath, 'utf8'), editor = raw.includes(String.raw`/[\0\uD800-\uDFFF]/gu`) ? raw : patchEditorUnicode(raw);
   const header = 'function extension(State, Transaction, container, name) {\n    return State.transactionFilter.of(';
-  assert.equal(editor.split(header).length - 1, 1, 'base editor asset has an unexpected recovery extension');
-  writeFileSync(editorPath, editor.replace(header, 'function extension(State, Transaction, container, name) {\n    if (globalThis.overleafLanGate) return [];\n    return State.transactionFilter.of(')); }
+  if (!editor.includes('if (globalThis.overleafLanGate) return [];')) {   // a package built from this branch already carries the gate
+    assert.equal(editor.split(header).length - 1, 1, 'base editor asset has an unexpected recovery extension');
+    writeFileSync(editorPath, editor.replace(header, 'function extension(State, Transaction, container, name) {\n    if (globalThis.overleafLanGate) return [];\n    return State.transactionFilter.of(')); } }
 const manifest = JSON.parse(readFileSync(join(repository, 'runtime/chrome-extension/manifest.json'), 'utf8'));
 writeFileSync(join(extension, 'manifest.json'), JSON.stringify(manifest));
 const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)].map(byte => String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');

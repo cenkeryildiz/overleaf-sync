@@ -72,7 +72,7 @@ const ins = (p, find, text) => ed(p).evaluate((n, [f, t]) => { const v = n.cmVie
 const ver = r => r.text?.match(/version (\w+)/)?.[1];
 /** Settings > This computer > Agent access: clicks the switch and returns [state, the row's explanation]. */
 async function toggle(p) {
-  await p.keyboard.press('Escape'); await p.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await p.getByRole('tab', { name: 'This computer' }).click();
+  await p.keyboard.press('Escape'); await p.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await p.getByRole('tab', { name: 'AI agents' }).click();
   const s = p.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); await p.waitForTimeout(400); await s.click(); await p.waitForTimeout(900);
   const on = await s.getAttribute('aria-checked'), text = await p.locator('#setting-agent-access .ide-setting-description').textContent(); await p.keyboard.press('Escape'); await p.waitForTimeout(400); return [on, text];
 }

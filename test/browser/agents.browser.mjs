@@ -40,7 +40,7 @@ const stored = (page, path = 'main.tex') => page.evaluate(async path => (await o
 const type = (page, find, text, offset = 0) => editor(page).evaluate((n, [find, text, offset]) => { const v = n.cmView.view, at = v.state.doc.toString().indexOf(find) + offset; v.dispatch({ changes: { from: at, insert: text }, userEvent: 'input.type' }); }, [find, text, offset]);
 const put = (page, text) => editor(page).evaluate((n, text) => n.cmView.view.dispatch({ changes: { from: 0, to: n.cmView.view.state.doc.length, insert: text } }), text);
 const saved = (page, text, path) => until(async () => await stored(page, path) === text, 'saved text');
-const settings = async page => { await page.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await page.getByRole('tab', { name: 'This computer' }).click(); const s = page.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); return s; };
+const settings = async page => { await page.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await page.getByRole('tab', { name: 'AI agents' }).click(); const s = page.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); return s; };
 const turn = async (page, on) => { const s = await settings(page); await page.waitForTimeout(300); if ((await s.getAttribute('aria-checked') === 'true') !== on) await s.click(); await until(async () => (await s.getAttribute('aria-checked') === 'true') === on, 'switch'); await page.keyboard.press('Escape'); await page.waitForTimeout(400); };
 const buttons = (page, word) => page.locator('.cm-editor .olx-suggest').getByRole('button', { name: new RegExp('^' + word) });
 const panel = async page => { if (!await page.locator('.olx-side').isVisible()) await page.locator('.olx-suggest-button').click(); await page.locator('.olx-side').waitFor(); return page.locator('.olx-side'); };
@@ -75,7 +75,7 @@ try {
   const typingOff = await latency(page); await put(page, base); await saved(page, base);
 
   await check('off: no socket, nothing readable, tools still listed', async () => {
-    assert.equal((await one.request('tools/list')).result.tools.length, 14); assert.deepEqual((await one.call('list_projects')).value.projects, []); assert.match((await one.call('read_file', { path: 'main.tex' })).error, /turn on agent access/);
+    assert.equal((await one.request('tools/list')).result.tools.length, 18); assert.deepEqual((await one.call('list_projects')).value.projects, []); assert.match((await one.call('read_file', { path: 'main.tex' })).error, /turn on agent access/);
     let files = []; try { files = readdirSync(sockets); } catch {} assert.deepEqual(files, []);
   });
   await turn(page, true);
