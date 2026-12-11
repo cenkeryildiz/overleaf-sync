@@ -97,7 +97,7 @@
     },
     {
       "name": "ol-userSettings",
-      "content": "{\"mode\":\"none\",\"editorTheme\":\"textmate\",\"editorLightTheme\":\"textmate\",\"editorDarkTheme\":\"overleaf_dark\",\"fontSize\":12,\"autoComplete\":true,\"autoPairDelimiters\":true,\"pdfViewer\":\"pdfjs\",\"syntaxValidation\":true,\"previewTabs\":false,\"fontFamily\":\"lucida\",\"lineHeight\":\"normal\",\"overallTheme\":\"system\",\"mathPreview\":true,\"breadcrumbs\":false,\"editorTabs\":true,\"nonBlinkingCursor\":false,\"referencesSearchMode\":\"advanced\",\"darkModePdf\":false,\"floatingMenu\":true,\"zotero\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]},\"mendeley\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]},\"papers\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]}}",
+      "content": "{\"mode\":\"none\",\"editorTheme\":\"overleaf_dark\",\"editorLightTheme\":\"textmate\",\"editorDarkTheme\":\"overleaf_dark\",\"fontSize\":12,\"autoComplete\":true,\"autoPairDelimiters\":true,\"pdfViewer\":\"pdfjs\",\"syntaxValidation\":true,\"previewTabs\":false,\"fontFamily\":\"lucida\",\"lineHeight\":\"normal\",\"overallTheme\":\"\",\"mathPreview\":true,\"breadcrumbs\":false,\"editorTabs\":true,\"nonBlinkingCursor\":false,\"referencesSearchMode\":\"advanced\",\"darkModePdf\":false,\"floatingMenu\":true,\"zotero\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]},\"mendeley\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]},\"papers\":{\"enabled\":true,\"disablePersonalLibrary\":false,\"groups\":[]}}",
       "present": true,
       "type": "json"
     },
