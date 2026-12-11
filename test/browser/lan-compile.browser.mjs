@@ -48,10 +48,11 @@ const pdfText = page => page.locator('.textLayer').allTextContents().then(list =
 /** Settings (left rail) > This computer; returns a closer. */
 async function thisComputer(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('tab', { name: 'This computer' }).click();
-  await page.locator('#ide-settings-tabs-tabpane-this-computer').waitFor();
-  return async () => { await page.getByRole('button', { name: 'Close dialog' }).click(); await page.locator('#ide-settings-tabs-tabpane-this-computer').waitFor({ state: 'detached' }); };
+  await page.getByRole('tab', { name: 'Compiling & packages' }).click(); await page.locator('#setting-olx-tex-choice').waitFor(); // GH-09: the TeX row is under Compiling & packages, the helper/group rows under Sharing
+  await page.getByRole('tab', { name: 'Sharing' }).click(); await page.locator('#setting-olx-group-compile').waitFor();
+  return async () => { await page.getByRole('button', { name: 'Close dialog' }).click(); await page.locator('#ide-settings-tabs-tabpane-sharing').waitFor({ state: 'detached' }); };
 }
+const showTab = (page, name) => page.getByRole('tab', { name }).click();
 const describe = (page, row) => page.locator(`#setting-${row} .ide-setting-description`).textContent();
 async function recompile(page, marker, what) {
   const start = performance.now(); await page.getByRole('button', { name: 'Recompile', exact: true }).click();
@@ -78,7 +79,7 @@ try {
   const source = '\\documentclass{article}\n\\begin{document}\nShared GROUPMARK text.\n\\input{sec}\n$\\int_0^1 x\\,dx=\\frac{1}{2}$\n\\end{document}\n';
   await setDoc(owner, source);
   // share and join both participants
-  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim(), 'share link');
   const link = (await panel.locator('code').nth(0).textContent()).trim(), passcode = (await panel.locator('code').nth(1).textContent()).trim();
@@ -98,9 +99,9 @@ try {
   close = await thisComputer(ana);
   await until(async () => (await ana.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations listed');
   await until(async () => /Not chosen/.test(await describe(ana, 'olx-tex-choice')), 'Ana has not chosen'); assert(await ana.locator('#olx-help-compile').isDisabled(), 'no opt-in before a choice');
-  await ana.locator('#olx-tex-choice').selectOption(texDir);
+  await showTab(ana, 'Compiling & packages'); await ana.locator('#olx-tex-choice').selectOption(texDir);
   await until(async () => /^Ready: pdflatex/.test(await describe(ana, 'olx-tex-choice')), 'TeX ready');
-  await ana.locator('#olx-help-compile').check();
+  await showTab(ana, 'Sharing'); await ana.locator('#olx-help-compile').check();
   await until(async () => /must allow “Can keep a copy”/.test(await describe(ana, 'olx-help-status')), 'opt-in refused without the copy grant');
   assert.equal(await ana.locator('#olx-help-compile').isChecked(), false);
   note('Ana selects the TeX installation explicitly; without the owner\'s copy grant her opt-in is refused by the owner');

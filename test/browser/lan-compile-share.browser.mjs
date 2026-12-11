@@ -54,10 +54,11 @@ const pdfText = page => page.locator('.textLayer').allTextContents().then(list =
 const statsOf = page => page.evaluate(() => globalThis.overleafGroupStats ?? null);
 async function thisComputer(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('tab', { name: 'This computer' }).click();
-  await page.locator('#ide-settings-tabs-tabpane-this-computer').waitFor();
+  await page.getByRole('tab', { name: 'Compiling & packages' }).click(); await page.locator('#setting-olx-tex-choice').waitFor(); // GH-09: the TeX row is under Compiling & packages, the helper/group rows under Sharing
+  await page.getByRole('tab', { name: 'Sharing' }).click(); await page.locator('#setting-olx-group-compile').waitFor();
   return () => page.getByRole('button', { name: 'Close dialog' }).click();
 }
+const showTab = (page, name) => page.getByRole('tab', { name }).click();
 const describe = (page, row) => page.locator(`#setting-${row} .ide-setting-description`).textContent();
 async function recompile(page, marker, what) {
   const start = performance.now(); await page.getByRole('button', { name: 'Recompile', exact: true }).click();
@@ -99,7 +100,7 @@ try {
   const source = '\\documentclass{article}\n\\begin{document}\nShared BASEMARK text.\n\\input{sec}\n\nCitation CITEMARK \\cite{knuth84}.\n$\\int_0^1 x\\,dx=\\frac{1}{2}$\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n';
   const version = mark => source.replace('BASEMARK', mark);
   await setDoc(owner, source);
-  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim(), 'share link');
   const link = (await panel.locator('code').nth(0).textContent()).trim(), passcode = (await panel.locator('code').nth(1).textContent()).trim();
@@ -114,7 +115,7 @@ try {
     // autocompile off: each measured job is one Recompile click (with it on, every edit queues a job per requester)
     await page.evaluate(() => localStorage.setItem('autocompile_enabled:' + document.querySelector('meta[name="ol-project_id"]').content, 'false'));
     const close = await thisComputer(page);
-    if (choose) { await until(async () => (await page.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations'); await page.locator('#olx-tex-choice').selectOption(texDir); await until(async () => /^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice')), 'TeX ready'); }
+    if (choose) { await until(async () => (await page.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations'); await showTab(page, 'Compiling & packages'); await page.locator('#olx-tex-choice').selectOption(texDir); await showTab(page, 'Sharing'); await until(async () => /^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice')), 'TeX ready'); }
     if (help) { await page.locator('#olx-help-compile').check(); await until(async () => /Waiting for compile jobs/.test(await describe(page, 'olx-help-status')), 'helping'); }
     await until(async () => !(await page.locator('#olx-group-compile').isDisabled()), 'group compile available');
     if (!(await page.locator('#olx-group-compile').isChecked())) await page.locator('#olx-group-compile').check();

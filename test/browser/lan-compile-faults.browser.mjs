@@ -25,11 +25,9 @@ for (const name of readdirSync(join(repository, 'runtime/browser-recovery'))) if
 for (const name of readdirSync(join(repository, 'runtime/chrome-extension'))) if (/^((?:lan-|p2p-|agent|history|suggestions|side-panel|authorship).*\.(?:mjs|css)|this-computer\.mjs|cells-ui\.mjs|join\.js|index\.html)$/.test(name)) cpSync(join(repository, 'runtime/chrome-extension', name), join(extension, 'extension', name));
 mkdirSync(join(extension, 'extension/research'), { recursive: true }); for (const name of ['outputs.mjs', 'notebook.mjs']) cpSync(join(repository, 'runtime/research', name), join(extension, 'extension/research', name));
 for (const name of ['native-workspace.html', 'project-workspace.html']) { const path = join(extension, 'recovery', name); writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', '<head><script src="/extension/bootstrap.js"></script>')); }
-import { assetName, patchEditorUnicode, pathnameAssets, patchPathnameUnicode } from '../../runtime/browser-recovery/apply.mjs';
+import { assetName, patchEditorUnicode, patchLanRecovery, pathnameAssets, patchPathnameUnicode } from '../../runtime/browser-recovery/apply.mjs';
 { const editorPath = join(extension, 'js', assetName), raw = readFileSync(editorPath, 'utf8'), editor = raw.includes(String.raw`/[\0\uD800-\uDFFF]/gu`) ? raw : patchEditorUnicode(raw);
-  const header = 'function extension(State, Transaction, container, name) {\n    return State.transactionFilter.of(';
-  assert.equal(editor.split(header).length - 1, 1, 'base editor asset has an unexpected recovery extension');
-  writeFileSync(editorPath, editor.replace(header, 'function extension(State, Transaction, container, name) {\n    if (globalThis.overleafLanGate) return [];\n    return State.transactionFilter.of(')); }
+  writeFileSync(editorPath, patchLanRecovery(editor)); } // a packaged base already carries the LAN guard; patchLanRecovery is idempotent
 cpSync(join(repository, 'runtime/participant-compile/worker.js'), join(extension, 'recovery/busytex/busytex_worker.js'));
 for (const name of Object.keys(pathnameAssets)) { const path = join(extension, 'js', name), raw = readFileSync(path, 'utf8'); if (!raw.includes(pathnameAssets[name][1])) writeFileSync(path, patchPathnameUnicode(name, raw)); }
 const manifest = JSON.parse(readFileSync(join(repository, 'runtime/chrome-extension/manifest.json'), 'utf8'));
@@ -70,10 +68,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pdfText = page => page.locator('.textLayer').allTextContents().then(list => list.join(' '));
 async function thisComputer(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('tab', { name: 'This computer' }).click();
-  await page.locator('#ide-settings-tabs-tabpane-this-computer').waitFor();
+  await page.getByRole('tab', { name: 'Compiling & packages' }).click(); await page.locator('#setting-olx-tex-choice').waitFor(); // GH-09: the TeX row is under Compiling & packages, the helper/group rows under Sharing
+  await page.getByRole('tab', { name: 'Sharing' }).click(); await page.locator('#setting-olx-group-compile').waitFor();
   return () => page.getByRole('button', { name: 'Close dialog' }).click();
 }
+const showTab = (page, name) => page.getByRole('tab', { name }).click();
 const describe = (page, row) => page.locator(`#setting-${row} .ide-setting-description`).textContent();
 const source = marker => `\\documentclass{article}\n\\begin{document}\nShared ${marker} text.\n\\end{document}\n`;
 // about 3 s of pdfTeX per run on this Mac: long enough to act while a contributor compiles
@@ -99,7 +98,7 @@ try {
   await owner.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(owner).waitFor({ timeout: 60000 });
   await setDoc(owner, source('BASEMARK'));
-  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim(), 'share link');
   const link = (await panel.locator('code').nth(0).textContent()).trim(), passcode = (await panel.locator('code').nth(1).textContent()).trim();
@@ -112,7 +111,7 @@ try {
   async function optIn(name) {
     const page = pages[name], close = await thisComputer(page);
     await until(async () => (await page.locator('#olx-tex-choice option').allTextContents()).includes(texDir), name + ': installations listed');
-    if (!/^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice'))) await page.locator('#olx-tex-choice').selectOption(texDir);
+    if (!/^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice'))) { await showTab(page, 'Compiling & packages'); await page.locator('#olx-tex-choice').selectOption(texDir); await showTab(page, 'Sharing'); }
     await until(async () => /^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice')), name + ': TeX ready');
     await page.locator('#olx-help-compile').check();
     await until(async () => /Waiting for compile jobs/.test(await describe(page, 'olx-help-status')), name + ' helping').catch(async error => { console.log(name, 'help:', await describe(page, 'olx-help-status'), '|', await describe(page, 'olx-tex-choice'), '| checked', await page.locator('#olx-help-compile').isChecked(), JSON.stringify((await page.evaluate(() => globalThis.overleafGroupTest.seen)).slice(-12).map(m => [m.t, m.k, m.job?.slice?.(0, 6), m.lease, m.reason]))); throw error; }); await close();
