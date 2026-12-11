@@ -677,6 +677,11 @@ try {
           const saved = await api.read(project.id);
           if ([...files.values()].some(file => saved.files.find(other => other.path === file.path)?.revision !== file.revision)) throw Error('Another tab changed this project. Reload before compiling.');
           const packages = await packageSet(), digest = await sourceKey(saved.files, packages);   // installed TeX packages are part of what a PDF was made from
+          // A PDF the person opened stays until they ask to compile: the automatic compile on open must not replace it.
+          if (attempt === 0 && url.searchParams.get('auto_compile') === 'true' && project.pdf && project.pdfImported) {
+            outcome.ok = true; status('Showing the PDF you opened. Recompile to replace it with a new compile.');
+            return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
+          }
           // The editor's automatic compile on open: the saved PDF was compiled from exactly these sources, so show it.
           if (attempt === 0 && url.searchParams.get('auto_compile') === 'true' && project.pdf && project.synctex && project.outputDigest === digest) {
             const savedNav = await navigation(project.synctex, project, [...files.values()]).catch(() => undefined);

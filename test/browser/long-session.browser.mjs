@@ -9,6 +9,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODUL
 const base = process.env.HOSTING_TEST_BASE || 'http://127.0.0.1:8081';
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const compiles = Number(process.env.LONG_SESSION_COMPILES || 40);
+if (!Number.isInteger(compiles) || compiles < 5) throw Error('LONG_SESSION_COMPILES must be an integer of at least 5 (memory is compared at compiles 1 and 5)');
 // Resident memory of the launched browser and all of its descendants, in MiB (macOS/Linux ps).
 const marker = '--long-session-marker=' + randomUUID();
 function residentMiB() {

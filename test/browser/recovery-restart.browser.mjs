@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const profile = mkdtempSync(join(tmpdir(), 'overleaf-offline-restart-'));
-const base = 'http://127.0.0.1:8080';
+const base = process.env.OVERLEAF_TEST_BASE || 'http://127.0.0.1:8080';
 let context, passed = false;
 async function launch(offline) {
   const c = await chromium.launchPersistentContext(profile, { headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 
 // Opt-in native browser checks. Only synthetic accounts/projects; no external transfers.
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const base = 'http://127.0.0.1:8080';
+const base = process.env.OVERLEAF_TEST_BASE || 'http://127.0.0.1:8080';
+const aliceEmail = process.env.OVERLEAF_TEST_ALICE_EMAIL || 'alice@example.test', bobEmail = process.env.OVERLEAF_TEST_BOB_EMAIL || 'bob@example.test';
 assert(process.env.OVERLEAF_TEST_ALICE_PASSWORD && process.env.OVERLEAF_TEST_BOB_PASSWORD);
 const work = mkdtempSync(join(tmpdir(), 'overleaf-native-workflows-'));
 const name = 'Recovery-' + Date.now();
@@ -59,14 +60,14 @@ async function compile(page) {
 }
 function passed(step) { metrics.steps.push(step); console.log('Passed: ' + step); }
 try {
-  const a = await account('alice@example.test', process.env.OVERLEAF_TEST_ALICE_PASSWORD), b = await account('bob@example.test', process.env.OVERLEAF_TEST_BOB_PASSWORD);
+  const a = await account(aliceEmail, process.env.OVERLEAF_TEST_ALICE_PASSWORD), b = await account(bobEmail, process.env.OVERLEAF_TEST_BOB_PASSWORD);
   await a.getByRole('button', { name: 'New project', exact: true }).click(); await a.getByText('Existing project (.zip)', { exact: true }).click();
   await a.locator('input[type=file]').first().setInputFiles(join(work, name + '.zip')); await a.waitForURL(/\/project\/[a-f0-9]+/); projectUrl = a.url();
   console.log('Task-created synthetic project for scoped cleanup: ' + projectUrl);
   await editor(a).waitFor(); await autoOff(a); assert.equal(await buffer(a), source);
   await a.getByRole('button', { name: /Share/ }).click(); const dialog = a.getByRole('dialog');
-  await dialog.locator('input[type=email]').fill('bob@example.test'); await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
-  await dialog.getByText('bob@example.test', { exact: true }).waitFor(); await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+  await dialog.locator('input[type=email]').fill(bobEmail); await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
+  await dialog.getByText(bobEmail, { exact: true }).waitFor(); await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
   await b.reload(); const invite = b.getByRole('alert').filter({ hasText: name });
   await invite.getByRole('button', { name: 'Join Project', exact: true }).click(); await invite.getByText('Open Project', { exact: true }).click();
   await b.waitForURL(projectUrl); await editor(b).waitFor(); await autoOff(b); await converged(a, b); passed('native import/share/two identities');
