@@ -126,7 +126,7 @@ try {
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('dialog');
-  await settings.getByRole('tab', { name: 'Appearance', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Editor', exact: true }).click(); // GH-09: Appearance is stacked under Editor
   await settings.locator('#fontSize').selectOption('16');
   await page.waitForFunction(async () => JSON.parse((await overleafLocalProjects.read(location.hash.slice(1))).project.native.meta.find(meta => meta.name === 'ol-userSettings').content).fontSize === 16);
   await page.keyboard.press('Escape');
