@@ -32,7 +32,7 @@ export function miniLz4(runtime) {
 
 function readTier(dir, name, lz4, given = null) {
   const js = given?.js ?? readFileSync(join(dir, `texlive-${name}.js`), 'utf8'), data = given?.data ?? readFileSync(join(dir, `texlive-${name}.data`));
-  const packed = js.match(/var compressedData = (\{.*?\});\n/), meta = js.slice(js.lastIndexOf('loadPackage({"files"') + 12).match(/^(\{.*\})\);/s);
+  const packed = js.match(/var compressedData = (\{.*?\})\s*;\n/), meta = js.slice(js.lastIndexOf('loadPackage({"files"') + 12).match(/^(\{.*\})\);/s);
   assert(packed && meta, `texlive-${name}.js has an unexpected layout`);
   const compressed = JSON.parse(packed[1]), metadata = JSON.parse(meta[1]), { offsets, sizes, successes } = compressed, CHUNK = lz4.CHUNK_SIZE;
   assert.equal(metadata.remote_package_size, data.length, `texlive-${name}.data size differs from its loader`);
@@ -78,7 +78,7 @@ export function dedupeTiers(dir, { packs = ICON_PACKS } = {}) {
     // tier (so it decides exactly as before) and remove those of dropped packages (so the installer offers them instead).
     const head = tier.js.slice(0, tier.js.indexOf('\n  var Module')).split('\n').filter(line => !droppedSty.has(line.match(/\\ProvidesPackage\{(.+?)\}/)?.[1]?.toLowerCase().trim()));
     const body = tier.js.slice(tier.js.indexOf('\n  var Module'))
-      .replace(/var compressedData = \{.*?\};\n/, () => `var compressedData = ${JSON.stringify(compressedData)};\n`);
+      .replace(/var compressedData = \{.*?\}\s*;\n/, () => `var compressedData = ${JSON.stringify(compressedData)};\n`);
     const tail = body.lastIndexOf('loadPackage({"files"');
     const script = [...head, ...skippedSty.map(path => `// "filename": "${path}"`)].join('\n') + body.slice(0, tail) + 'loadPackage(' + JSON.stringify(metadata) + body.slice(tail).replace(/^loadPackage\(\{.*\}\);/s, ');');
     outputs.push({ tier, data, script, kept });
