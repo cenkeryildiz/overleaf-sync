@@ -26,6 +26,18 @@ export function patchPackageCatalog(source) {
   assert.equal(source.split(before).length - 1, 1, 'Pinned package catalog anchor changed');
   return source.replace(before, after);
 }
+// SIZE-03: each tier holds only what differs from the tier below (dedupe-tiers.mjs), so a higher tier always brings the lower ones,
+// in order basic, recommended, extra; a later tier's file replaces an earlier one at the same path (LZ4.createNode), as before.
+export function patchTierClosure(source) {
+  const before = '    async reload_module_if_needed(cond, env, project_dir, data_packages_js) {\n';
+  assert.equal(source.split(before).length - 1, 1, 'Pinned reload anchor changed');
+  return source.replace(before, before + `        data_packages_js = Array.from(data_packages_js);
+        for (const [higher, lower] of [['texlive-extra.js', 'texlive-recommended.js'], ['texlive-recommended.js', 'texlive-basic.js']]) {
+            const at = data_packages_js.findIndex(p => p.endsWith(higher));
+            if (at >= 0 && !data_packages_js.some(p => p.endsWith(lower))) data_packages_js.splice(at, 0, data_packages_js[at].slice(0, -higher.length) + lower);
+        }
+`);
+}
 // A pdflatex pass that needs no rerun and changed nothing TeX reads back (latexmk's fixed point) is final; the pinned
 // pipeline always typeset it once more in nonstopmode. Other drivers and every changed .aux/.toc/.bbl keep that final pass.
 export function patchPasses(source) {
