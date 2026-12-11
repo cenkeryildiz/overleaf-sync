@@ -378,7 +378,7 @@ try {
           for (let wait = 0; editors.get(doc)?.container.doc?.hasBufferedOps(); wait++) { if (wait > 50) throw Error('Finish typing, then approve again'); editors.get(doc).container.flush(); await new Promise(resolve => setTimeout(resolve, 100)); }
         },
         flush: async doc => { if (lan) return editors.get(doc)?.container.flush(); await flush(); }, // alone: until the text is stored; sharing: send it now, never wait for the owner
-        savingHeld: () => !!failure, file: doc => doc === undefined ? current() : [...files.values()].find(file => file.doc === doc), // no argument: the open file for Run cell (cells-ui); a doc id: that file for suggestions named: path => files.get(path),
+        savingHeld: () => !!failure, file: doc => doc === undefined ? current() : [...files.values()].find(file => file.doc === doc), named: path => files.get(path), // file(): the open file for Run cell (cells-ui); file(doc): that file for suggestions
         taken: path => files.has(path) || [...folders.values()].some(folder => folder.path === path), live: doc => !!editors.get(doc)?.container.doc,
         chip: node => chips.before(node), toolbar: node => opener.before(node), onShared: listener => shareWatch.add(listener),
         fs: ({ source, file, ...op }) => lan ? lan.fs({ ...op, src: `a:${source.agent}`, ...(op.kind === 'put' ? { bytes: new TextEncoder().encode(file.content) } : {}) }) : fsApply({ ...op, file, source }),

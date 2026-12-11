@@ -15,7 +15,7 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { helperPath, HOST_NAME, hostManifest } from '../helper-env.mjs';
-import { assetName, patchEditorUnicode, pathnameAssets, patchPathnameUnicode } from '../../runtime/browser-recovery/apply.mjs';
+import { assetName, patchEditorUnicode, pathnameAssets, patchPathnameUnicode, patchLanRecovery } from '../../runtime/browser-recovery/apply.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const RUNS = Number(process.env.LAN_RUNS || 10);
 const repository = resolve(import.meta.dirname, '../..'), base = resolve(process.env.LATEX_EXTENSION_BASE), helper = helperPath();
@@ -28,9 +28,7 @@ for (const name of readdirSync(join(repository, 'runtime/chrome-extension'))) if
 mkdirSync(join(extension, 'extension/research'), { recursive: true }); for (const name of ['outputs.mjs', 'notebook.mjs']) cpSync(join(repository, 'runtime/research', name), join(extension, 'extension/research', name));
 for (const name of ['native-workspace.html', 'project-workspace.html']) { const path = join(extension, 'recovery', name); writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', '<head><script src="/extension/bootstrap.js"></script>')); }
 { const editorPath = join(extension, 'js', assetName), raw = readFileSync(editorPath, 'utf8'), editor = raw.includes(String.raw`/[\0\uD800-\uDFFF]/gu`) ? raw : patchEditorUnicode(raw);
-  const header = 'function extension(State, Transaction, container, name) {\n    return State.transactionFilter.of(';
-  assert.equal(editor.split(header).length - 1, 1, 'base editor asset has an unexpected recovery extension');
-  writeFileSync(editorPath, editor.replace(header, 'function extension(State, Transaction, container, name) {\n    if (globalThis.overleafLanGate) return [];\n    return State.transactionFilter.of(')); }
+  writeFileSync(editorPath, patchLanRecovery(editor)); } // a packaged base is already gated; an unpatched one gets the gate
 cpSync(join(repository, 'runtime/participant-compile/worker.js'), join(extension, 'recovery/busytex/busytex_worker.js'));
 for (const name of Object.keys(pathnameAssets)) { const path = join(extension, 'js', name), raw = readFileSync(path, 'utf8'); if (!raw.includes(pathnameAssets[name][1])) writeFileSync(path, patchPathnameUnicode(name, raw)); }
 const manifest = JSON.parse(readFileSync(join(repository, 'runtime/chrome-extension/manifest.json'), 'utf8'));

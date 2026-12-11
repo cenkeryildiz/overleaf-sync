@@ -40,7 +40,7 @@ try {
   }, compileAvailable);
   await context.route('**/*', route => {
     const url = route.request().url();
-    if (/busytex|native-compiler|setup\.mjs|\.wasm(?:$|\?)/i.test(url)) engines.push(new URL(url).pathname);
+    if (/busytex|native-compiler|setup\.mjs|\.wasm(?:$|\?)/i.test(url) && !/\/core\.wasm(?:$|\?)/.test(url)) engines.push(new URL(url).pathname); // core.wasm is latex-core, not a compiler
     if (/^(https?|wss?):/.test(url)) { external.push(new URL(url).origin); return route.abort(); }
     return route.continue();
   });

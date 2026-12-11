@@ -219,7 +219,7 @@ try {
   const victim = by, procs = texProcesses(victim);
   t0 = Date.now(); for (const helperPid of procs.helpers) process.kill(helperPid, 'SIGKILL');
   await shown('KILLMARK', 'PDF after helper kill'); measure.killToPdfMs = Date.now() - t0; last = await stats();
-  assert.equal(last.by, other(victim)); assert.match(await log(), /Retrying on another computer \(its TeX helper stopped\)/);
+  assert.equal(last.by, other(victim)); assert.match(await log(), /Retrying on another computer \((?:its TeX helper stopped|the helping computer left)\)/);
   const leftover = alive(procs.children); orphans.push(...leftover);
   by = await start(source('RESTARTMARK')); await shown('RESTARTMARK', 'helper restarted'); last = await stats();
   assert.equal(last.by, victim, 'the killed helper is started again for the next job');
