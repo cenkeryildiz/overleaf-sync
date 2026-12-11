@@ -64,7 +64,7 @@ try {
   page.on('requestfailed', request => { missing.push(new URL(request.url()).pathname); if (missing.length > 12) missing.shift(); });
   await page.goto(root + '/extension/index.html');
   await page.waitForURL(root + '/recovery/project-workspace.html');
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Offline compilation fixture');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Offline compilation fixture');
   const initial = performance.now();
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   let editor = page.getByRole('textbox', { name: /^Source Editor/ }); await editor.waitFor({ timeout: 45000 });

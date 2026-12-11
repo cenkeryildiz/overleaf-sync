@@ -69,7 +69,7 @@ async function profileRun(name, { installed }) {
   const t0 = Date.now();
   await page.goto(`chrome-extension://${id}/extension/index.html`);
   await page.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Absent tools ' + name);
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Absent tools ' + name);
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(page).waitFor({ timeout: 60000 }); measures[name + 'OpenMs'] = Date.now() - t0;
   const atOpen = requests.filter(url => /\/extension\/(cells-ui|research-ui|this-computer)\.mjs|\/research\//.test(url)).map(url => url.split('/extension/')[1]);

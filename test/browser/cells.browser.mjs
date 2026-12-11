@@ -95,7 +95,7 @@ try {
   const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message.slice(0, 200)));
   await page.goto(`chrome-extension://${id}/extension/index.html`);
   await page.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic cells project');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic cells project');
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(page).waitFor({ timeout: 60000 });
   for (const [path, text] of [['analysis.py', analysis], ['slow.py', slow], ['model.R', model]]) assert.match(await upload(page, path, text), /^200 /, path);
@@ -197,7 +197,7 @@ try {
   assert.equal(createHash('sha1').update(png).digest('hex'), saved[graphic].slice(5), 'figure bytes match the project file (history hash = sha1)');
   note('Download project (.zip) holds every script, notebook, data and generated file exactly', `${listed.length} files`);
   await page.goto(`chrome-extension://${id}/recovery/project-workspace.html`);   // the saved-projects page, where ZIPs are imported
-  await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(zip);
+  await page.getByRole('button', { name: 'Import files or a ZIP', exact: true }).click(); await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(zip); for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Reopened cells project');
   await page.getByRole('button', { name: 'Import local project', exact: true }).click(); await editorOf(page).waitFor({ timeout: 60000 });
   await until(async () => { const now = await files(page); return Object.keys(now).length === Object.keys(saved).length && Object.keys(saved).every(k => now[k] === saved[k]); }, 'reopened project matches');

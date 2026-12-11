@@ -95,7 +95,7 @@ try {
   const owner = await ctx.owner.newPage(); owner.on('pageerror', e => errors.push('owner: ' + e.message.slice(0, 200)));
   await owner.goto(root + '/extension/index.html');
   await owner.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group faults');
+  await owner.getByRole('button', { name: 'Blank project', exact: true }).click(); await owner.getByRole('button', { name: 'Next', exact: true }).click(); await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group faults');
   await owner.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(owner).waitFor({ timeout: 60000 });
   await setDoc(owner, source('BASEMARK'));

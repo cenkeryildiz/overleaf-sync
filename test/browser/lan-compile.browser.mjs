@@ -67,7 +67,7 @@ try {
   const owner = await ownerContext.newPage(); owner.on('pageerror', e => errors.push('owner: ' + e.message.slice(0, 200)));
   await owner.goto(root + '/extension/index.html');
   await owner.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group compile');
+  await owner.getByRole('button', { name: 'Blank project', exact: true }).click(); await owner.getByRole('button', { name: 'Next', exact: true }).click(); await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group compile');
   await owner.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(owner).waitFor({ timeout: 60000 });
   const ownerTex = await owner.evaluate(() => new Promise(resolve => { try { const port = chrome.runtime.connectNative('com.cenker.latex_local'); port.onDisconnect.addListener(() => resolve('absent')); port.onMessage.addListener(message => resolve(message.result?.directory ?? 'none chosen')); port.postMessage({ id: 1, op: 'status' }); } catch { resolve('absent'); } }));

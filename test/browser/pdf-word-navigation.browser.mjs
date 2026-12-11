@@ -38,7 +38,7 @@ try {
   if (!template) await context.route(/^https?:/, r => r.abort());
   const page = await context.newPage(); page.setDefaultTimeout(60000); page.on('pageerror', e => errors.push(e.name));
   await page.goto(`chrome-extension://${id}/extension/index.html`); await page.waitForURL(/project-workspace\.html$/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('word navigation');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('word navigation');
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   const editor = page.getByRole('textbox', { name: /^Source Editor/ }); await editor.waitFor();
   await editor.evaluate((n, text) => { const v = n.cmView.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } }); }, source);
