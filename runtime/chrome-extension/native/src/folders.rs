@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Helper-backed project folders: the user picks a folder in the helper's own macOS dialog and gets an opaque grant token; every later
+//! operation names that token plus a relative path and can never reach outside the granted folder. Writes are staged in a temp file in the
+//! target's directory and renamed over it only if the target still has the hash the browser last saw (no lost updates, no partial files).
+use super::{settings_path, text};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, fs::{self, File, OpenOptions, Permissions}, io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}};
+
+const CHUNK: usize = 256 * 1024;
+const FILE_MAX: u64 = 64 * 1024 * 1024;
+const GRANTS_MAX: usize = 256;
+const STAGED_MAX: usize = 16;
+const LIST_MAX: usize = 800_000; // a reply must stay under one frame (main.rs send: 900 kB)
+type Fail = (&'static str, String); // (kind, message); kind is one of not_found | conflict | denied | invalid | io
+type Res<T> = Result<T, Fail>;
+fn fail<T>(kind: &'static str, message: &str) -> Res<T> { Err((kind, message.into())) }
+fn io_err(error: io::Error) -> Fail {
+    if error.kind() == io::ErrorKind::NotFound { ("not_found", "Not found".into()) } else { ("io", "Folder operation failed".into()) }
+}
+fn arg<'a>(value: &'a Value, key: &str) -> Res<&'a str> { text(value, key).map_err(|message| ("invalid", message)) }
+fn is_hex64(value: &str) -> bool { value.len() == 64 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) }
+fn random_hex() -> Res<String> {
+    let mut random = [0u8; 16];
+    File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).map_err(|_| ("io", "Random source unavailable".to_string()))?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(random)))
+}
+/// Same rules as local-disk-core.mjs parts(): no empty, dot-leading or backslash/NUL parts, at most 1024 characters and 16 levels.
+fn parts(path: &str) -> Res<Vec<&str>> {
+    let names: Vec<&str> = path.split('/').collect();
+    if path.len() > 1024 || path.contains(['\\', '\0']) || names.len() > 16 || names.iter().any(|name| name.is_empty() || name.starts_with('.')) { return fail("invalid", "Invalid project path"); }
+    Ok(names)
+}
+/// The directory chain below `root`; each component must exist, be a real directory and not a link.
+fn dir(root: &Path, names: &[&str]) -> Res<PathBuf> {
+    let mut current = root.to_path_buf();
+    for name in names {
+        current.push(name);
+        let meta = fs::symlink_metadata(&current).map_err(io_err)?;
+        if meta.file_type().is_symlink() { return fail("denied", "Symbolic links are not allowed"); }
+        if !meta.is_dir() { return fail("invalid", "Not a folder"); }
+    }
+    Ok(current)
+}
+fn split<'a>(root: &Path, path: &'a str) -> Res<(PathBuf, &'a str)> {
+    let mut names = parts(path)?; let name = names.pop().unwrap_or_default();
+    Ok((dir(root, &names)?, name))
+}
+/// An existing entry (file or directory, never a link); "" is the root itself when `root_ok`.
+fn entry(root: &Path, path: &str, root_ok: bool) -> Res<(PathBuf, fs::Metadata)> {
+    let found = if root_ok && path.is_empty() { root.to_path_buf() } else { let (parent, name) = split(root, path)?; parent.join(name) };
+    let meta = fs::symlink_metadata(&found).map_err(io_err)?;
+    if meta.file_type().is_symlink() { return fail("denied", "Symbolic links are not allowed"); }
+    Ok((found, meta))
+}
+fn open(path: &Path, write: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new(); options.read(!write).custom_flags(libc::O_NOFOLLOW);
+    if write { options.write(true).create_new(true).mode(0o600); }
+    options.open(path)
+}
+fn sha_file(path: &Path) -> Res<String> {
+    let mut file = open(path, false).map_err(io_err)?; let mut hash = Sha256::new(); let mut buffer = vec![0; 64 * 1024];
+    loop { match file.read(&mut buffer).map_err(io_err)? { 0 => break, n => hash.update(&buffer[..n]) } }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn mtime_ms(meta: &fs::Metadata) -> i64 { meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000 }
+
+struct Stage { root: String, rel: String, file: File, temp: PathBuf, size: u64, written: u64, hash: Sha256 }
+pub struct Folders { store: PathBuf, home: PathBuf, staged: HashMap<String, Stage>, kind: Option<&'static str> }
+impl Drop for Folders { fn drop(&mut self) { for stage in self.staged.values() { let _ = fs::remove_file(&stage.temp); } } }
+impl Folders {
+    pub fn production() -> Self { Self::new(settings_path().with_file_name("folders.json"), PathBuf::from(std::env::var_os("HOME").unwrap_or_default())) }
+    fn new(store: PathBuf, home: PathBuf) -> Self {
+        let home = fs::canonicalize(&home).unwrap_or(home); // an empty HOME matches nothing: only /Volumes can then be granted
+        Folders { store, home, staged: HashMap::new(), kind: None }
+    }
+    /// The error kind of the last failed operation, for the reply frame.
+    pub fn failure(&self) -> Option<&'static str> { self.kind }
+    pub fn handle(&mut self, op: &str, value: &Value) -> Result<Value, String> {
+        self.kind = None;
+        self.run(op, value).map_err(|(kind, message)| { self.kind = Some(kind); message })
+    }
+    /// Under $HOME (not $HOME itself, ~/Library or ~/.*) or under /Volumes/<x>/; Downloads, Desktop and Documents themselves are allowed.
+    fn allowed(&self, path: &Path) -> bool {
+        if let Ok(rel) = path.strip_prefix(&self.home) {
+            return !self.home.as_os_str().is_empty() && rel.components().next().is_some_and(|first| { let name = first.as_os_str().to_string_lossy(); !name.starts_with('.') && name != "Library" });
+        }
+        path.strip_prefix("/Volumes").is_ok_and(|rel| rel.components().count() >= 2)
+    }
+    fn grants(&self) -> Map<String, Value> {
+        fs::read(&self.store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+    fn save(&self, grants: &Map<String, Value>) -> Res<()> {
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(self.store.parent().unwrap_or(Path::new(".")))?;
+            let temporary = self.store.with_extension("json.new"); let _ = fs::remove_file(&temporary);
+            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+            file.write_all(Value::Object(grants.clone()).to_string().as_bytes())?; file.sync_all()?;
+            fs::rename(temporary, &self.store)
+        };
+        write().map_err(|_| ("io", "Folder list unavailable".to_string()))
+    }
+    /// The granted folder for a token, re-checked on every call: still the same canonical path, still an allowed place.
+    fn root(&self, token: &str) -> Res<PathBuf> {
+        let stored = if token.len() == 32 { self.grants().get(token).and_then(Value::as_str).map(PathBuf::from) } else { None };
+        match stored {
+            Some(path) if fs::canonicalize(&path).ok().as_deref() == Some(path.as_path()) && path.is_dir() && self.allowed(&path) => Ok(path),
+            _ => fail("denied", "This folder is no longer available; choose it again"),
+        }
+    }
+    fn grant(&mut self, selected: &Path) -> Res<Value> {
+        let path = fs::canonicalize(selected).map_err(|_| ("not_found", "Folder unavailable".to_string()))?;
+        let text = path.to_str().ok_or(("invalid", "Unsupported folder name".to_string()))?;
+        if !path.is_dir() || !self.allowed(&path) { return fail("denied", "This folder cannot be used as a project folder"); }
+        let mut grants = self.grants();
+        let token = match grants.iter().find(|(_, stored)| stored.as_str() == Some(text)) {
+            Some((token, _)) => token.clone(),
+            None => {
+                if grants.len() >= GRANTS_MAX { return fail("invalid", "Too many project folders; forget one first"); }
+                let token = random_hex()?; grants.insert(token.clone(), json!(text)); self.save(&grants)?; token
+            }
+        };
+        Ok(json!({"root": token, "name": path.file_name().and_then(|name| name.to_str()).unwrap_or(""), "path": text}))
+    }
+    fn run(&mut self, op: &str, value: &Value) -> Res<Value> {
+        match op {
+            "folder_choose" => {
+                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "POSIX path of (choose folder with prompt \"Choose your LaTeX project folder\")"]).output()
+                    .map_err(|_| ("io", "Folder picker unavailable".to_string()))?;
+                if !picked.status.success() { return fail("denied", "Folder selection canceled"); }
+                self.grant(Path::new(String::from_utf8_lossy(&picked.stdout).trim()))
+            },
+            "folder_check" => Ok(match self.root(arg(value, "root")?) {
+                Ok(path) => json!({"granted": true, "name": path.file_name().and_then(|name| name.to_str()), "path": path.to_str()}),
+                Err(_) => json!({"granted": false, "name": null, "path": null}),
+            }),
+            "folder_forget" => {
+                let token = arg(value, "root")?; let mut grants = self.grants();
+                if grants.remove(token).is_some() { self.save(&grants)?; }
+                self.abort_where(|stage| stage.root == token); Ok(json!({"forgotten": true}))
+            },
+            "folder_write_chunk" => self.chunk(value),
+            "folder_write_commit" => self.commit(value),
+            "folder_write_abort" => { if let Some(stage) = self.staged.remove(arg(value, "token")?) { let _ = fs::remove_file(stage.temp); } Ok(json!({"aborted": true})) },
+            _ => { let root = self.root(arg(value, "root")?)?; self.on_root(op, &root, value) },
+        }
+    }
+    fn abort_where(&mut self, selected: impl Fn(&Stage) -> bool) {
+        self.staged.retain(|_, stage| { if selected(stage) { let _ = fs::remove_file(&stage.temp); false } else { true } });
+    }
+    fn on_root(&mut self, op: &str, root: &Path, value: &Value) -> Res<Value> {
+        match op {
+            "folder_list" => {
+                let (path, meta) = entry(root, arg(value, "dir")?, true)?;
+                if !meta.is_dir() { return fail("invalid", "Not a folder"); }
+                let (mut entries, mut bytes) = (Vec::new(), 0);
+                for item in fs::read_dir(path).map_err(io_err)?.flatten() {
+                    let (Some(name), Ok(meta)) = (item.file_name().to_str().map(String::from), fs::symlink_metadata(item.path())) else { continue };
+                    if name.starts_with(".latex-local-") && name.ends_with(".tmp") || !(meta.is_file() || meta.is_dir()) { continue; } // our staging files, links, special files
+                    let record = json!({"name": name, "kind": if meta.is_dir() { "directory" } else { "file" }, "size": if meta.is_dir() { 0 } else { meta.len() }, "mtime_ms": mtime_ms(&meta)});
+                    bytes += record.to_string().len() + 1;
+                    if bytes > LIST_MAX { return fail("invalid", "This folder has too many entries"); }
+                    entries.push(record);
+                }
+                Ok(json!({"entries": entries}))
+            },
+            "folder_stat" => {
+                let (_, meta) = entry(root, arg(value, "path")?, true)?;
+                if !(meta.is_file() || meta.is_dir()) { return fail("invalid", "Unsupported file type"); }
+                Ok(json!({"kind": if meta.is_dir() { "directory" } else { "file" }, "size": if meta.is_dir() { 0 } else { meta.len() }, "mtime_ms": mtime_ms(&meta), "id": format!("{}:{}", meta.dev(), meta.ino())}))
+            },
+            "folder_read" => {
+                let (path, meta) = entry(root, arg(value, "path")?, false)?;
+                let (Some(offset), Some(length)) = (value["offset"].as_u64(), value["length"].as_u64().filter(|length| *length <= CHUNK as u64)) else { return fail("invalid", "Invalid range") };
+                if !meta.is_file() { return fail("invalid", "Not a file"); }
+                let file = open(&path, false).map_err(io_err)?; let mut data = vec![0; length as usize]; let mut have = 0;
+                while have < data.len() { match file.read_at(&mut data[have..], offset + have as u64).map_err(io_err)? { 0 => break, n => have += n } }
+                data.truncate(have);
+                Ok(json!({"data": STANDARD.encode(&data), "size": meta.len(), "eof": offset + have as u64 >= meta.len()}))
+            },
+            "folder_mkdir" => {
+                let (mut current, mut created) = (root.to_path_buf(), false);
+                for name in parts(arg(value, "path")?)? {
+                    current.push(name);
+                    match fs::symlink_metadata(&current) {
+                        Ok(meta) if meta.file_type().is_symlink() => return fail("denied", "Symbolic links are not allowed"),
+                        Ok(meta) if !meta.is_dir() => return fail("invalid", "A file is in the way"),
+                        Ok(_) => created = false,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => { fs::DirBuilder::new().mode(0o755).create(&current).map_err(io_err)?; created = true; },
+                        Err(error) => return Err(io_err(error)),
+                    }
+                }
+                Ok(json!({"created": created}))
+            },
+            "folder_write_begin" => {
+                let (token, rel) = (arg(value, "root")?, arg(value, "path")?);
+                let size = value["size"].as_u64().filter(|size| *size <= FILE_MAX).ok_or(("invalid", "File exceeds 64 MB".to_string()))?;
+                if self.staged.len() >= STAGED_MAX { return fail("invalid", "Too many writes in progress"); }
+                let (parent, name) = split(root, rel)?;
+                match fs::symlink_metadata(parent.join(name)) {
+                    Ok(meta) if meta.file_type().is_symlink() => return fail("denied", "Symbolic links are not allowed"),
+                    Ok(meta) if !meta.is_file() => return fail("invalid", "Not a file"),
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_err(error)),
+                    _ => (),
+                }
+                let temp = parent.join(format!(".latex-local-{}.tmp", random_hex()?));
+                let file = open(&temp, true).map_err(io_err)?; let handle = random_hex()?;
+                self.staged.insert(handle.clone(), Stage { root: token.into(), rel: rel.into(), file, temp, size, written: 0, hash: Sha256::new() });
+                Ok(json!({"token": handle}))
+            },
+            "folder_remove" => {
+                let before = arg(value, "before")?;
+                let (path, meta) = entry(root, arg(value, "path")?, false)?;
+                if !meta.is_file() { return fail("invalid", "Not a file"); }
+                if !is_hex64(before) || sha_file(&path)? != before { return fail("conflict", "File changed on disk"); }
+                fs::remove_file(path).map_err(io_err)?; Ok(json!({"removed": true}))
+            },
+            _ => fail("invalid", "Unknown folder operation"),
+        }
+    }
+    fn chunk(&mut self, value: &Value) -> Res<Value> {
+        let stage = self.staged.get_mut(arg(value, "token")?).ok_or(("invalid", "Unknown write".to_string()))?;
+        let data = arg(value, "data")?;
+        if data.len() > CHUNK * 4 / 3 + 4 || value["offset"].as_u64() != Some(stage.written) { return fail("invalid", "Invalid write chunk"); }
+        let bytes = STANDARD.decode(data).map_err(|_| ("invalid", "Invalid chunk encoding".to_string()))?;
+        if bytes.len() > CHUNK || bytes.len() as u64 > stage.size - stage.written { return fail("invalid", "Write exceeds the declared size"); }
+        stage.file.write_all(&bytes).map_err(io_err)?;
+        stage.hash.update(&bytes); stage.written += bytes.len() as u64; Ok(json!({"saved": true}))
+    }
+    fn commit(&mut self, value: &Value) -> Res<Value> {
+        let stage = self.staged.remove(arg(value, "token")?).ok_or(("invalid", "Unknown write".to_string()))?;
+        let result = self.finish(&stage, value);
+        if result.is_err() { let _ = fs::remove_file(&stage.temp); } // after a rename the temp name no longer exists
+        result
+    }
+    fn finish(&self, stage: &Stage, value: &Value) -> Res<Value> {
+        let hash = arg(value, "hash")?;
+        let before = match &value["before"] { Value::Null => None, Value::String(text) if is_hex64(text) => Some(text.as_str()), _ => return fail("invalid", "Invalid expected hash") };
+        if !is_hex64(hash) || stage.written != stage.size || format!("{:x}", stage.hash.clone().finalize()) != hash { return fail("invalid", "Incomplete or mismatched write"); }
+        let root = self.root(&stage.root)?; let (parent, name) = split(&root, &stage.rel)?; let target = parent.join(name);
+        let (current, mode) = match fs::symlink_metadata(&target) { // re-hashed here, immediately before the rename
+            Ok(meta) if meta.file_type().is_symlink() => return fail("denied", "Symbolic links are not allowed"),
+            Ok(meta) if !meta.is_file() => return fail("invalid", "Not a file"),
+            Ok(meta) => (Some((sha_file(&target)?, meta.len())), meta.mode() & 0o7777),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (None, 0o644),
+            Err(error) => return Err(io_err(error)),
+        };
+        if !match (before, &current) { (None, None) | (None, Some((_, 0))) => true, (Some(expected), Some((now, _))) => expected == now, _ => false } { return fail("conflict", "File changed on disk"); }
+        stage.file.set_permissions(Permissions::from_mode(mode)).and_then(|_| stage.file.sync_all()).map_err(io_err)?;
+        fs::rename(&stage.temp, &target).map_err(io_err)?;
+        File::open(&parent).and_then(|directory| directory.sync_all()).map_err(io_err)?;
+        if sha_file(&target)? != hash { return fail("io", "Written file failed verification"); }
+        Ok(json!({"hash": hash}))
+    }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    struct Rig { folders: Folders, token: String, root: PathBuf, base: PathBuf }
+    impl Drop for Rig { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.base); } }
+    fn rig(name: &str) -> Rig {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("latex-local-folders-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base); let root = base.join("home/Downloads"); fs::create_dir_all(&root).unwrap(); fs::create_dir_all(base.join("outside")).unwrap();
+        let mut folders = Folders::new(base.join("store/folders.json"), base.join("home"));
+        let token = folders.grant(&root).unwrap()["root"].as_str().unwrap().to_string();
+        Rig { folders, token, root, base }
+    }
+    impl Rig {
+        fn call(&mut self, op: &str, mut args: Value) -> Result<Value, String> { args["root"] = json!(self.token); self.folders.handle(op, &args) }
+        fn kind(&self) -> Option<&'static str> { self.folders.failure() }
+        /// Whole-file write through the protocol; returns the commit result.
+        fn put(&mut self, path: &str, bytes: &[u8], before: Value) -> Result<Value, String> {
+            let token = self.call("folder_write_begin", json!({"path": path, "size": bytes.len()}))?["token"].as_str().unwrap().to_string();
+            for (n, part) in bytes.chunks(4).enumerate() { self.call("folder_write_chunk", json!({"token": token, "offset": n * 4, "data": STANDARD.encode(part)}))?; }
+            self.call("folder_write_commit", json!({"token": token, "before": before, "hash": format!("{:x}", Sha256::digest(bytes))}))
+        }
+        fn temps(&self) -> usize { fs::read_dir(&self.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".latex-local-")).count() }
+    }
+    fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+
+    #[test] fn paths_cannot_escape_the_granted_folder() {
+        let mut rig = rig("escape");
+        fs::write(rig.base.join("outside/secret.txt"), "secret").unwrap(); fs::create_dir_all(rig.base.join("outside/dir")).unwrap();
+        symlink(rig.base.join("outside/secret.txt"), rig.root.join("link.txt")).unwrap(); symlink(rig.base.join("outside/dir"), rig.root.join("linkdir")).unwrap();
+        fs::write(rig.root.join(".hidden"), "x").unwrap(); fs::write(rig.root.join("ok.tex"), "ok").unwrap();
+        for path in ["../outside/secret.txt", "a/../../outside", "/etc/passwd", "a//b", ".hidden", "a/.hidden", "a\\b", "a\0b", ".", "..", ""] {
+            assert!(rig.call("folder_read", json!({"path": path, "offset": 0, "length": 10})).is_err(), "{path:?}"); assert_eq!(rig.kind(), Some("invalid"), "{path:?}");
+        }
+        assert!(rig.call("folder_stat", json!({"path": "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q"})).is_err()); assert_eq!(rig.kind(), Some("invalid")); // 17 levels
+        assert!(rig.call("folder_stat", json!({"path": "x".repeat(1025)})).is_err());
+        for (op, args) in [("folder_read", json!({"path": "link.txt", "offset": 0, "length": 10})), ("folder_stat", json!({"path": "link.txt"})), ("folder_list", json!({"dir": "linkdir"})),
+            ("folder_stat", json!({"path": "linkdir/x"})), ("folder_mkdir", json!({"path": "linkdir/new"})), ("folder_write_begin", json!({"path": "link.txt", "size": 1})),
+            ("folder_write_begin", json!({"path": "linkdir/f.tex", "size": 1})), ("folder_remove", json!({"path": "link.txt", "before": sha(b"secret")}))] {
+            assert!(rig.call(op, args).is_err(), "{op}"); assert_eq!(rig.kind(), Some("denied"), "{op}");
+        }
+        assert_eq!(fs::read_to_string(rig.base.join("outside/secret.txt")).unwrap(), "secret"); assert!(!rig.base.join("outside/dir/new").exists());
+        let listed = rig.call("folder_list", json!({"dir": ""})).unwrap(); let names: Vec<&str> = listed["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"ok.tex") && !names.contains(&"link.txt") && !names.contains(&"linkdir"), "{names:?}");
+    }
+    #[test] fn list_stat_read_mkdir_remove() {
+        let mut rig = rig("basic");
+        assert_eq!(rig.call("folder_mkdir", json!({"path": "a/b"})).unwrap()["created"], true); assert_eq!(rig.call("folder_mkdir", json!({"path": "a/b"})).unwrap()["created"], false);
+        fs::write(rig.root.join("a/f.tex"), "hello world").unwrap();
+        let stat = rig.call("folder_stat", json!({"path": "a/f.tex"})).unwrap(); assert_eq!((stat["kind"].as_str(), stat["size"].as_u64()), (Some("file"), Some(11))); assert!(stat["id"].as_str().unwrap().contains(':'));
+        assert_eq!(rig.call("folder_stat", json!({"path": "a"})).unwrap()["kind"], "directory");
+        assert!(rig.call("folder_stat", json!({"path": "a/missing"})).is_err()); assert_eq!(rig.kind(), Some("not_found"));
+        let read = rig.call("folder_read", json!({"path": "a/f.tex", "offset": 6, "length": 100})).unwrap(); assert_eq!((read["data"].as_str(), read["eof"].as_bool()), (Some(STANDARD.encode("world").as_str()), Some(true)));
+        assert_eq!(rig.call("folder_read", json!({"path": "a/f.tex", "offset": 0, "length": 5})).unwrap()["eof"], false);
+        assert!(rig.call("folder_read", json!({"path": "a/f.tex", "offset": 0, "length": CHUNK + 1})).is_err());
+        assert!(rig.call("folder_remove", json!({"path": "a/f.tex", "before": sha(b"other")})).is_err()); assert_eq!(rig.kind(), Some("conflict")); assert!(rig.root.join("a/f.tex").exists());
+        rig.call("folder_remove", json!({"path": "a/f.tex", "before": sha(b"hello world")})).unwrap(); assert!(!rig.root.join("a/f.tex").exists());
+        assert!(rig.call("folder_remove", json!({"path": "a", "before": sha(b"")})).is_err()); assert_eq!(rig.kind(), Some("invalid")); // files only
+    }
+    #[test] fn commit_is_atomic_and_conflict_checked() {
+        let mut rig = rig("commit");
+        fs::write(rig.root.join("keep.tex"), "keep").unwrap();
+        assert_eq!(rig.put("new.tex", b"abcdefghij", Value::Null).unwrap()["hash"], sha(b"abcdefghij")); // two chunks of 4 plus a short one
+        assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"abcdefghij"); assert_eq!(rig.temps(), 0); assert_eq!(fs::metadata(rig.root.join("new.tex")).unwrap().mode() & 0o777, 0o644);
+        rig.put("new.tex", b"second", json!(sha(b"abcdefghij"))).unwrap(); assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"second");
+        fs::set_permissions(rig.root.join("new.tex"), Permissions::from_mode(0o600)).unwrap(); rig.put("new.tex", b"third", json!(sha(b"second"))).unwrap();
+        assert_eq!(fs::metadata(rig.root.join("new.tex")).unwrap().mode() & 0o777, 0o600, "the target's mode survives a rewrite");
+        // changed outside after the browser read it: refused, the outside edit and no temp file remain
+        assert!(rig.put("new.tex", b"mine", json!(sha(b"second"))).is_err()); assert_eq!(rig.kind(), Some("conflict")); assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"third"); assert_eq!(rig.temps(), 0);
+        // absent-or-empty rule for before = null
+        assert!(rig.put("keep.tex", b"x", Value::Null).is_err()); assert_eq!(rig.kind(), Some("conflict")); assert_eq!(fs::read(rig.root.join("keep.tex")).unwrap(), b"keep");
+        fs::write(rig.root.join("empty.tex"), "").unwrap(); rig.put("empty.tex", b"filled", Value::Null).unwrap(); assert_eq!(fs::read(rig.root.join("empty.tex")).unwrap(), b"filled");
+        assert!(rig.put("gone.tex", b"x", json!(sha(b"x"))).is_err()); assert_eq!(rig.kind(), Some("conflict")); assert!(!rig.root.join("gone.tex").exists());
+        // staged bytes must match the declared hash; a missing parent is not created
+        let token = rig.call("folder_write_begin", json!({"path": "bad.tex", "size": 2})).unwrap()["token"].as_str().unwrap().to_string();
+        rig.call("folder_write_chunk", json!({"token": token, "offset": 0, "data": STANDARD.encode("ab")})).unwrap();
+        assert!(rig.call("folder_write_commit", json!({"token": token, "before": null, "hash": sha(b"zz")})).is_err()); assert_eq!(rig.temps(), 0); assert!(!rig.root.join("bad.tex").exists());
+        assert!(rig.call("folder_write_begin", json!({"path": "nodir/f.tex", "size": 1})).is_err()); assert_eq!(rig.kind(), Some("not_found"));
+    }
+    #[test] fn writes_are_bounded_sequential_and_cleaned_up() {
+        let mut rig = rig("chunks");
+        let begin = |rig: &mut Rig, size: u64| rig.call("folder_write_begin", json!({"path": "f.tex", "size": size})).map(|v| v["token"].as_str().unwrap().to_string());
+        assert!(begin(&mut rig, FILE_MAX + 1).is_err());
+        let token = begin(&mut rig, 4).unwrap(); assert_eq!(rig.temps(), 1);
+        assert!(rig.call("folder_write_chunk", json!({"token": token, "offset": 0, "data": STANDARD.encode("12345")})).is_err(), "overrun");
+        assert!(rig.call("folder_write_chunk", json!({"token": token, "offset": 2, "data": STANDARD.encode("12")})).is_err(), "gap");
+        rig.call("folder_write_chunk", json!({"token": token, "offset": 0, "data": STANDARD.encode("12")})).unwrap();
+        assert!(rig.call("folder_write_chunk", json!({"token": token, "offset": 0, "data": STANDARD.encode("12")})).is_err(), "rewind");
+        assert!(rig.call("folder_write_commit", json!({"token": token, "before": null, "hash": sha(b"12")})).is_err(), "incomplete"); assert_eq!(rig.temps(), 0); // a failed commit removes the temp file
+        assert!(rig.call("folder_write_chunk", json!({"token": token, "offset": 2, "data": STANDARD.encode("34")})).is_err(), "token is spent");
+        let token = begin(&mut rig, 4).unwrap(); assert_eq!(rig.temps(), 1);
+        assert!(rig.call("folder_write_chunk", json!({"token": token, "offset": 0, "data": "x".repeat(CHUNK * 2)})).is_err());
+        rig.call("folder_write_abort", json!({"token": token})).unwrap(); assert_eq!(rig.temps(), 0);
+        let _ = begin(&mut rig, 4).unwrap(); assert_eq!(rig.temps(), 1); // an unfinished write ends with the connection
+        let Rig { folders, root, base, .. } = &mut rig; let taken = std::mem::replace(folders, Folders::new(base.join("x.json"), base.clone())); drop(taken);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+    #[test] fn grants_are_checked_on_every_call() {
+        let mut rig = rig("grants");
+        assert_eq!(rig.call("folder_check", json!({})).unwrap()["granted"], true);
+        assert_eq!(rig.folders.grant(&rig.root.clone()).unwrap()["root"], json!(rig.token), "the same folder keeps its grant");
+        assert_eq!(fs::metadata(&rig.folders.store).unwrap().mode() & 0o777, 0o600);
+        let mut other = Folders::new(rig.folders.store.clone(), rig.base.join("home")); // a later connection reads the same grants
+        assert_eq!(other.handle("folder_check", &json!({"root": rig.token})).unwrap()["granted"], true);
+        for token in ["", "zz", &"0".repeat(32), "../../etc"] {
+            assert_eq!(rig.folders.handle("folder_check", &json!({"root": token})).unwrap()["granted"], false);
+            assert!(rig.folders.handle("folder_list", &json!({"root": token, "dir": ""})).is_err()); assert_eq!(rig.kind(), Some("denied"));
+        }
+        fs::remove_dir_all(&rig.root).unwrap(); // the folder vanished
+        assert_eq!(rig.call("folder_check", json!({})).unwrap()["granted"], false);
+        assert!(rig.call("folder_list", json!({"dir": ""})).is_err()); assert_eq!(rig.kind(), Some("denied"));
+        fs::create_dir_all(&rig.root).unwrap(); rig.call("folder_forget", json!({})).unwrap();
+        assert_eq!(rig.call("folder_check", json!({})).unwrap()["granted"], false); assert!(rig.call("folder_list", json!({"dir": ""})).is_err());
+    }
+    #[test] fn only_user_areas_can_be_granted() {
+        let mut rig = rig("areas"); let home = rig.base.join("home");
+        for place in ["Library/x", ".ssh", ".config/y", ""] { fs::create_dir_all(home.join(place)).unwrap(); assert!(rig.folders.grant(&home.join(place)).is_err(), "{place:?}"); }
+        for place in ["/", "/usr", "/etc", "/System", "/private/tmp", "/Volumes", "/nonexistent-dir"] { assert!(rig.folders.grant(Path::new(place)).is_err(), "{place}"); }
+        assert!(rig.folders.grant(&rig.base.join("outside")).is_err(), "outside the home folder");
+        symlink(rig.base.join("outside"), home.join("viaLink")).unwrap(); assert!(rig.folders.grant(&home.join("viaLink")).is_err(), "a link to outside is judged by its target");
+        assert!(rig.folders.grant(&rig.root.join("missing")).is_err());
+        assert!(rig.folders.allowed(Path::new("/Volumes/Disk/proj")) && !rig.folders.allowed(Path::new("/Volumes/Disk")));
+        for place in ["Desktop", "Documents", "Downloads/proj"] { fs::create_dir_all(home.join(place)).unwrap(); assert!(rig.folders.grant(&home.join(place)).is_ok(), "{place}"); }
+        assert!(rig.folders.grant(&rig.root.join("a/b/c")).is_err()); // not a folder yet
+        fs::write(home.join("file.tex"), "x").unwrap(); assert!(rig.folders.grant(&home.join("file.tex")).is_err());
+        let mut tight = Folders::new(rig.base.join("s.json"), PathBuf::new()); assert!(tight.grant(&home.join("Desktop")).is_err(), "no HOME: nothing under it is granted");
+        let mut grants = Map::new(); for n in 0..GRANTS_MAX { grants.insert(format!("{n:032x}"), json!(format!("/x/{n}"))); } rig.folders.save(&grants).unwrap();
+        assert!(rig.folders.grant(&home.join("Desktop")).is_err(), "grant limit");
+    }
+}

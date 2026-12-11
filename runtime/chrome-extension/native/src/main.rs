@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 mod agent;
+mod folders;
 mod github;
 mod lan;
 mod research;
@@ -189,6 +190,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
     let mut stage: Option<Job> = None;
     let mut running: Option<Running> = None;
     let mut github = github::Github::production(settings_path().with_file_name("github.json"));
+    let mut folders = folders::Folders::production();
     let settings = migrate_settings(); // once per connection; a current record is only read
     loop {
         let mut header = [0; 4];
@@ -243,6 +245,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
                 },
                 // shortcut: GitHub calls run on this loop (each at most 30 s), so a cancel waits for one; move to a thread if that is felt
                 op if op.starts_with("github_") => github.handle(op, &value),
+                op if op.starts_with("folder_") => folders.handle(op, &value), // helper-backed project folders (folders.rs)
                 _ => Err("Unknown local TeX operation".into()),
             }
         })();
@@ -251,6 +254,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
             Err(error) => { // a GitHub failure also says which kind it is, and how long GitHub asked to wait (github.rs `failure`)
                 let mut frame = json!({"id": id, "error": error});
                 if let Some((kind, wait)) = github.failure().filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("github_"))) { frame["kind"] = json!(kind); if let Some(wait) = wait { frame["retry_after"] = json!(wait); } }
+                if let Some(kind) = folders.failure().filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("folder_"))) { frame["kind"] = json!(kind); }
                 send(&output, frame).map_err(|_| "Output closed")?;
             }, _ => (),
         }
