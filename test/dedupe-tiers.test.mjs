@@ -20,5 +20,6 @@ test('loading extra also loads recommended and basic first; nothing is loaded tw
     call(['/r/texlive-extra.js']).then(v => assert.deepEqual(v, ['/r/texlive-basic.js', '/r/texlive-recommended.js', '/r/texlive-extra.js'])),
     call(['/r/texlive-basic.js', '/r/texlive-recommended.js']).then(v => assert.deepEqual(v, ['/r/texlive-basic.js', '/r/texlive-recommended.js'])),
     call(['/r/texlive-basic.js']).then(v => assert.deepEqual(v, ['/r/texlive-basic.js'])),
+    call(['/r/texlive-extra.js', '/r/texlive-recommended.js']).then(v => assert.deepEqual(v, ['/r/texlive-basic.js', '/r/texlive-recommended.js', '/r/texlive-extra.js'])),   // compile() hands them over sorted by name
   ]);
 });

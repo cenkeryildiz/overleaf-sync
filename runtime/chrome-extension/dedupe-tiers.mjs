@@ -77,8 +77,15 @@ export function dedupeTiers(dir, { packs = ICON_PACKS } = {}) {
     // The resolver reads \ProvidesPackage comments and .sty file names from this script: keep those of files now served by a lower
     // tier (so it decides exactly as before) and remove those of dropped packages (so the installer offers them instead).
     const head = tier.js.slice(0, tier.js.indexOf('\n  var Module')).split('\n').filter(line => !droppedSty.has(line.match(/\\ProvidesPackage\{(.+?)\}/)?.[1]?.toLowerCase().trim()));
-    const body = tier.js.slice(tier.js.indexOf('\n  var Module'))
+    let body = tier.js.slice(tier.js.indexOf('\n  var Module'))
       .replace(/var compressedData = \{.*?\}\s*;\n/, () => `var compressedData = ${JSON.stringify(compressedData)};\n`);
+    // Tiers unpack in the order their loaders were registered (basic, recommended, extra), not in the order their data arrives:
+    // a later tier's ls-R, maps and formats must replace the earlier ones (pipeline patch patchTierClosure keeps that order).
+    const gate = (text, from, to) => { assert.equal(text.split(from).length - 1, 1, `texlive-${tier.name}.js: loader anchor changed`); return text.replace(from, to); };
+    body = gate(gate(body, '    async function runWithFS(Module) {\n',
+      "    async function runWithFS(Module) {\n      var olxPrev = Module['olxTierChain'] || Promise.resolve(), olxDone; Module['olxTierChain'] = new Promise(resolve => olxDone = resolve);\n"),
+      '      async function processPackageData(arrayBuffer) {\n',
+      '      async function processPackageData(arrayBuffer) { try { await olxPrev; await processPackageDataNow(arrayBuffer); } finally { olxDone(); } }\n      async function processPackageDataNow(arrayBuffer) {\n');
     const tail = body.lastIndexOf('loadPackage({"files"');
     const script = [...head, ...skippedSty.map(path => `// "filename": "${path}"`)].join('\n') + body.slice(0, tail) + 'loadPackage(' + JSON.stringify(metadata) + body.slice(tail).replace(/^loadPackage\(\{.*\}\);/s, ');');
     outputs.push({ tier, data, script, kept });

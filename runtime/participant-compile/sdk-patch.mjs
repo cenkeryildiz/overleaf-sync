@@ -36,6 +36,8 @@ export function patchTierClosure(source) {
             const at = data_packages_js.findIndex(p => p.endsWith(higher));
             if (at >= 0 && !data_packages_js.some(p => p.endsWith(lower))) data_packages_js.splice(at, 0, data_packages_js[at].slice(0, -higher.length) + lower);
         }
+        const rank = p => { const r = ['texlive-basic.js', 'texlive-recommended.js', 'texlive-extra.js'].findIndex(t => p.endsWith(t)); return r < 0 ? 3 : r; };
+        data_packages_js.sort((a, b) => rank(a) - rank(b));   // compile() sorts tiers by name (extra before recommended); mount order decides which ls-R wins
 `);
 }
 // A pdflatex pass that needs no rerun and changed nothing TeX reads back (latexmk's fixed point) is final; the pinned
