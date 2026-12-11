@@ -174,10 +174,11 @@ function dependencies(name, all, cat) {
 /** Cache or Offline for one installed package. Offline also makes its installed dependencies offline; Cache is refused while an offline package needs it. */
 export async function setKeep(name, keep) {
   if (!KEEP.includes(keep)) throw Error('Choose Cache or Offline');
-  const all = await read('packages'), cat = await catalog(), p = all.find(x => x.name === name); if (!p) throw Error(`${name} is not installed`);
+  const cat = await catalog(), tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
+  const all = await request(store.getAll()), p = all.find(x => x.name === name);   // read and written in one transaction: another tab may have installed or updated packages since
+  if (!p) throw Error(`${name} is not installed`);
   if (keep === 'cache') { const by = all.filter(q => keepOf(q) === 'offline' && dependencies(q.name, all, cat).includes(name)).map(q => q.name); if (by.length) throw Error(`${by.join(', ')} ${by.length === 1 ? 'is' : 'are'} kept offline and need${by.length === 1 ? 's' : ''} ${name}; set ${by.length === 1 ? 'it' : 'them'} to Cache first`); }
   const names = keep === 'offline' ? [name, ...dependencies(name, all, cat)] : [name];
-  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
   for (const q of all) if (names.includes(q.name) && keepOf(q) !== keep) store.put({ ...q, keep });
   await done(tx); if (keep === 'offline') persist();
 }
@@ -185,20 +186,20 @@ export async function setKeep(name, keep) {
  *  cached package (Clear cache). A package another remaining package needs, or one just installed, stays. Returns the removed names. */
 export async function evict({ all: everything = false, keepNames = [], compiling = false } = {}) {
   if (compiling || installing && !keepNames.length) return [];   // a running compile or another installation keeps its packages
-  const all = await read('packages'), cat = await catalog(), removed = [];
+  const cat = await catalog(), estimate = await navigator.storage?.estimate?.().catch(() => null), removed = [], full = () => estimate?.quota && estimate.usage > 0.9 * estimate.quota;
+  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
+  const all = await request(store.getAll());   // decided from what this transaction reads: another tab may have installed or re-marked packages since the last look
   const cached = all.filter(p => keepOf(p) === 'cache' && !keepNames.includes(p.name)).sort((a, b) => a.current.installedAt - b.current.installedAt);
+  const needed = new Set(); for (const root of all.filter(p => keepOf(p) === 'offline' || keepNames.includes(p.name))) for (const d of dependencies(root.name, all, cat)) needed.add(d);   // everything an offline or just-installed package needs
   let total = all.filter(p => keepOf(p) === 'cache').reduce((s, p) => s + p.current.size, 0);
-  const estimate = await navigator.storage?.estimate?.().catch(() => null), full = () => estimate?.quota && estimate.usage > 0.9 * estimate.quota;
   for (const p of cached) {
     if (!everything && total <= CACHE_LIMIT && !full()) break;
-    const left = all.filter(q => q.name !== p.name && !removed.includes(q.name));
-    if (left.some(q => dependencies(q.name, left, cat).includes(p.name) && !(everything && keepOf(q) === 'cache'))) continue;
+    if (needed.has(p.name)) continue;
+    if (!everything && all.some(q => q.name !== p.name && !removed.includes(q.name) && dependencies(q.name, all, cat).includes(p.name))) continue;   // a package that stays needs it (Clear cache removes the cached dependents too)
     removed.push(p.name); total -= p.current.size; if (estimate) estimate.usage -= p.current.size;
   }
-  if (!removed.length) return removed;
-  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
   for (const name of removed) store.delete(name);
-  await done(tx); compileSetCache = null; return removed;
+  await done(tx); if (removed.length) compileSetCache = null; return removed;
 }
 /** Asks the browser not to clear this extension's storage on its own; Offline packages rely on it. Refusal changes nothing else. */
 function persist() { navigator.storage?.persist?.().catch(() => {}); }
