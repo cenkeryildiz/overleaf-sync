@@ -71,7 +71,7 @@ export function removeDialog({ host, store, project, title, sync = null, done = 
     const picked = () => dialog.querySelector('input[name="remove-choice"]:checked')?.value;
     const copy = el('input', { type: 'checkbox', checked: true }), typed = el('input', { type: 'text', ariaLabel: 'Repository name', spellcheck: false, autocomplete: 'off', oninput: () => update() });
     const copyRow = el('label', {}, copy, ' Download a ZIP copy first'), typedRow = el('label', {}, `To delete it on GitHub, type its name there (${info.name ?? ''}): `, typed);
-    const go = button(info.deleting ? 'Retry' : 'Remove', async () => {
+    const go = button(info.plan.deleting ? 'Retry' : 'Remove', async () => {
       go.disabled = true; say('Working…');
       try {
         const r = await removeProject({ host, store, project, choice: picked(), typed: typed.value, zip: copy.checked && picked() !== 'stop' ? zip : null, sync });
@@ -80,7 +80,7 @@ export function removeDialog({ host, store, project, title, sync = null, done = 
       } catch (error) { await render(); say(`Not finished: ${error.message}`); }
     }, 'primary');
     function update() { const github = picked()?.startsWith('github_'); typedRow.hidden = !github; copyRow.hidden = picked() === 'stop'; go.disabled = !picked() || (github && typed.value !== info.name); }
-    const unfinished = info.deleting ? [el('p', { textContent: 'Deleting on GitHub did not finish. It is not shown as deleted until GitHub confirms it. Retry, or take the deletion back.' }), button('Take the deletion back', async () => { try { await resumeSaving(host, project); await render(); } catch (error) { say(error.message); } })] : [];
+    const unfinished = info.plan.deleting ? [el('p', { textContent: 'Deleting on GitHub did not finish. It is not shown as deleted until GitHub confirms it. Retry, or take the deletion back.' }), button('Take the deletion back', async () => { try { await resumeSaving(host, project); await render(); } catch (error) { say(error.message); } })] : [];
     body.replaceChildren(...unfinished, ...radios, copyRow, typedRow, el('p', { className: 'library-note', textContent: 'Copies other people have, on their computers or in their GitHub accounts, are not deleted.' }), go, button('Cancel', close));
     update();
   };
