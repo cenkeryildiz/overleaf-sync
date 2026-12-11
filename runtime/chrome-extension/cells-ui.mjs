@@ -9,7 +9,7 @@ import { settingRow } from './this-computer.mjs';
 import { toNotebook, fromNotebook, convertedPath } from './research/notebook.mjs';
 
 export const HOST = 'com.cenker.latex_local'; // the one helper; its research operations are all named research_*
-export const HINT = 'Install the helper once on this computer: in the folder you loaded this extension from, double-click "Install Sharing Helper", then quit and reopen the browser.';
+export const HINT = 'Install the helper once on this computer: in the folder you loaded this extension from, double-click "Install LaTeX Local", then quit and reopen the browser.';
 const TIMEOUT_S = 60;
 // S3-07: the owner while sharing and every participant (the project is the owner's); comes back when sharing stops
 const SHARED = 'Not run: code never runs while this project is shared on the network or opened from a shared session. Stop sharing to run it on this computer.';

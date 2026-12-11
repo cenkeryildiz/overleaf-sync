@@ -146,7 +146,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 
 ### 6.1 Two-Mac acceptance (S2-01…S2-07, S3-01…S3-05, S5-06; CEX-LAN-FINAL-01 + LAN-COMPILE-01)
 
-- **Prerequisite:** two physical Macs on a network that allows device-to-device traffic; both install the helper (`Install Sharing Helper.command`; uninstall with `Uninstall Sharing Helper.command`).
+- **Prerequisite:** two physical Macs on a network that allows device-to-device traffic; both run `Install LaTeX Local.command` (helper + opens Chrome Extensions with the folder path copied); uninstall with `Uninstall Sharing Helper.command`).
 - **Run once on both Macs:** share/join with link + passcode + name; concurrent Unicode edits, undo, carets; byte-exact binary/PDF transfer; wrong passcode, revoked and forged joins refused; host loss → lock → rejoin; restricted participant leaves no project after reload; permitted participant saves a copy, edits offline and merges back (SU-11); downgrade; stop sharing with a connected guest (removed-guest page). Then shared compilation: host without TeX, one contributor and one non-contributor; only opted-in workers claim jobs; opt-out/loss/cancel/retry never duplicate or publish stale results; a second contributor joins fairly; PKG-T04 install from a helping participant's page and reopen.
 - **Record:** join time, request → visible PDF, queue wait, bytes, memory.
 - **Pass:** all of the above on physical devices. **On failure:** keep Stage 1 usable, disable sharing or contribution, preserve owner projects and repair.

@@ -23,7 +23,7 @@ const LOCAL = 'owner';
 export const LOOPBACK = '127.0.0.1';
 
 /** Shown wherever the helper is missing: the one install step, in the words the package uses. */
-export const HELPER_HINT = 'Install the sharing helper once on this computer: in the folder you loaded this extension from, double-click "Install Sharing Helper", then quit and reopen the browser.';
+export const HELPER_HINT = 'Install the sharing helper once on this computer: in the folder you loaded this extension from, double-click "Install LaTeX Local", then quit and reopen the browser.';
 /** Where a failed same-network join points the person. `fast` = Chrome's own connection failed within seconds; a refusal or a dropped packet cannot be told apart from the page, so the macOS cause is named as a likely one, not the only one. */
 export function joinFailure(message, { viaHelper, fast, loopback }) {
   if (viaHelper) return message; // the helper's own message already names the cause

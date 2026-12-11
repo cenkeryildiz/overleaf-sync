@@ -5,7 +5,7 @@
 import { run } from './core.mjs';
 // RC-06: the tool allow-list, the argument checks and the agent's name are latex-core policy (runtime/core/src/policy/agent.rs); the native helper applies the same ones.
 const HOST = 'com.cenker.latex_local', PAGE = 100_000, MAX_LINES = 2000, SEARCH_MS = 2000, MAX_ACTIVE = 8;
-const HINT = 'Run "Install Sharing Helper" in the extension folder once, then quit and reopen Chrome.';
+const HINT = 'Run "Install LaTeX Local" in the extension folder once, then quit and reopen Chrome.';
 const refuse = message => { throw Error(message); };
 
 /** The token a later change must name: it stands for exactly this text. */
