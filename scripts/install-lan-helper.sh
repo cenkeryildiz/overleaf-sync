@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs LaTeX Local's one helper program (sharing on this network, your TeX installation, GitHub, AI agents, Run cells /
 # Settings > This computer) on macOS for every Chrome-family browser that is present.
-# Every computer that shares or joins needs it once. From the extension package double-click "Install Sharing Helper",
+# Every computer that shares or joins needs it once. From the extension package double-click "Install LaTeX Local",
 # or run  sh sharing-helper/install.sh   (repository: sh scripts/install-lan-helper.sh)   [--uninstall]
 set -eu
 NAME=com.cenker.latex_local   # the one native-messaging host name; the program serves every purpose (it picks by operation)
