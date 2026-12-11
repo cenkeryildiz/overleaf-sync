@@ -139,7 +139,10 @@ globalThis.ask = id => chrome.runtime.sendMessage(id, 'hello').then(() => 'answe
   await page.goto(root + '/extension/index.html'); const own = await page.evaluate(() => new Promise(res => { const p = chrome.runtime.connectNative('com.cenker.latex_local'); p.onMessage.addListener(m => { res(m.ev); p.disconnect(); }); p.onDisconnect.addListener(() => res('closed: ' + chrome.runtime.lastError?.message)); p.postMessage({ op: 'agent_serve' }); }));
   check(own === 'ready', 'this extension reaches its helper (control)', own);
   await page.goto(`chrome-extension://${idOf(key)}/other.html`);
-  for (const host of ['com.cenker.latex_local']) { const r = await page.evaluate(h => connect(h), host); check(/closed: .*forbidden/i.test(r), `another extension cannot start ${host}`, r); }
+  for (const host of ['com.cenker.latex_local']) {
+    // Chrome refuses with "forbidden" or (Chromium 1194) never answers; either way the other extension must get no reply and no helper may run for its origin.
+    const r = await page.evaluate(h => connect(h, 10000), host), started = spawnSync('/bin/ps', ['-Ao', 'args'], { encoding: 'utf8' }).stdout.includes(`chrome-extension://${idOf(key)}/`);
+    check((/closed: .*forbidden/i.test(r) || r === 'open') && !started, `another extension cannot start ${host}`, { r, started }); }
   const r = await page.evaluate(id => ask(id), idOf(manifest.key)); check(/^refused/.test(r), 'another extension cannot message this extension', r);
   await page.goto(`http://127.0.0.1:${site.address().port}/`);
   const web = await page.evaluate(async ([root]) => ({ connectNative: typeof chrome?.runtime?.connectNative, send: typeof chrome?.runtime?.sendMessage, file: await fetch(root + '/extension/agent.mjs').then(r => 'status ' + r.status, e => 'blocked'), page: await fetch(root + '/extension/index.html').then(r => 'status ' + r.status, e => 'blocked') }), [root]);
