@@ -93,12 +93,13 @@
     addEventListener('overleaf-durability', event => set(event.detail?.state));
     return node;
   }
-  // CE+ overallTheme: 'light-' is light, '' is the dark default, 'system' follows the OS.
+  // CE+ overallTheme: 'light-' is light, '' is the dark default, 'system' follows the OS; nothing saved yet means dark.
   const themeKey = 'overleaf-offline-theme';
   function theme(value) {
     if (value === undefined) { try { value = localStorage.getItem(themeKey); } catch { value = null; } }
     else { try { localStorage.setItem(themeKey, value); } catch { /* storage may be unavailable; theme still applies */ } }
     const root = document.documentElement;
+    if (value === null) value = '';
     if (value === 'light-') root.dataset.theme = 'light'; else if (value === '') root.dataset.theme = 'dark'; else delete root.dataset.theme;
   }
   theme();

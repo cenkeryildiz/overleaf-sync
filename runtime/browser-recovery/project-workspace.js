@@ -217,7 +217,8 @@
       }
       if (!saved.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = bundled ? 'Your next project starts here. Create a blank document above, or bring in your LaTeX files.' : 'No saved projects yet. Open a shared project while connected and choose Offline → Work offline.'; host.after(empty); }
       for (const id of ['connect', 'export-project', 'export-file', 'export-pdf', 'undo', 'redo', 'compile', 'to-pdf']) document.querySelector('#' + id).disabled = true;
-      report(bundled ? '' : saved.length ? 'Choose a saved project or create a local project. Files remain in this browser; export a ZIP to transfer them.' : 'No saved projects. Connect to a shared project and choose Work offline.'); return;
+      // Keep a folder-opening error from the chooser visible instead of clearing it.
+      if (document.querySelector('#status').dataset.error !== 'true') report(bundled ? '' : saved.length ? 'Choose a saved project or create a local project. Files remain in this browser; export a ZIP to transfer them.' : 'No saved projects. Connect to a shared project and choose Work offline.'); return;
     }
     ({ project, files } = await api.read(location.hash.slice(1))); files = new Map(files.map(file => [file.path, file]));
     self.webpackChunk_overleaf_web.push([[989002], {}, require => {

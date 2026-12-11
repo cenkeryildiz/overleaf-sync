@@ -17,20 +17,22 @@ const quoted = value => '"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"')+
 // The sheet sometimes selects on the first Return; the loop handles both states. Chrome's prompt ignores AXPress, so click its centre.
 async function chooseFolder(path) {
   await new Promise(resolve => setTimeout(resolve,1000));
-  const result = execFileSync('osascript',['-e',`tell application "System Events" to tell process "Chromium"
-    set frontmost to true
-    keystroke "g" using {command down, shift down}
+  const pick = path ? `keystroke "g" using {command down, shift down}
     delay 0.5
     keystroke ${quoted(path)}
     delay 0.3
     key code 36
-    delay 1.5
-    set ok to false
+    delay 1.5` : 'delay 0.5';
+  // Any window that is not a browser tab window is Chrome's permission prompt (its title varies by prompt kind).
+  const result = execFileSync('osascript',['-e',`tell application "System Events" to tell process "Chromium"
+    set frontmost to true
+    ${pick}
+    set prompt to missing value
     repeat 60 times
-      if exists window "Allow this site to edit files?" then
-        set ok to true
-        exit repeat
-      end if
+      repeat with w in windows
+        if (name of w as text) does not end with "- Chromium" then set prompt to contents of w
+      end repeat
+      if prompt is not missing value then exit repeat
       try
         if exists sheet 1 of sheet 1 of window 1 then
           key code 36
@@ -40,29 +42,33 @@ async function chooseFolder(path) {
       end try
       delay 0.25
     end repeat
-    if not ok then
-      set info to "no edit-permission prompt; windows: " & (name of every window as text)
-      try
-        set info to info & "; sheet buttons: " & (name of every button of sheet 1 of window 1 as text)
-      end try
-      return info
-    end if
-    set c to entire contents of window "Allow this site to edit files?"
+    if prompt is missing value then return "no permission prompt; windows: " & (name of every window as text)
+    set promptName to name of prompt as text
+    set c to entire contents of prompt
     repeat with e in c
-      if (role of e as text) is "AXButton" and (description of e as text) is "Allow" then
+      if (role of e as text) is "AXButton" and ((description of e as text) is "Allow" or (description of e as text) is "Allow this time" or (description of e as text) is "Edit files") then
         set {px, py} to position of e
         set {sx, sy} to size of e
-        click at {px + sx div 2, py + sy div 2}
-        return "allowed"
+        repeat 10 times
+          set frontmost to true
+          click at {px + sx div 2, py + sy div 2}
+          delay 0.5
+          if not (exists window promptName) then return "allowed"
+        end repeat
+        return "click did not close " & promptName
       end if
     end repeat
-    return "no Allow button"
-  end tell`],{timeout:30000,encoding:'utf8'}).trim();
+    set names to {}
+    repeat with e in c
+      if (role of e as text) is "AXButton" then set end of names to (description of e as text)
+    end repeat
+    return "no allow button in " & promptName & ": " & (names as text)
+  end tell`],{timeout:40000,encoding:'utf8'}).trim();
   assert.equal(result,'allowed');
 }
 const context = await chromium.launchPersistentContext(profile, { executablePath: executable, headless:false, ignoreDefaultArgs:['--disable-extensions'],
   args:['--disable-extensions-except='+extension,'--load-extension='+extension], viewport:{width:1280,height:900} });
-let page;
+let page; const errors=[];
 try {
   await context.addInitScript(() => {
     chrome.runtime.connectNative = () => { throw Error('Native services disabled in the synthetic filesystem check'); };
@@ -70,7 +76,7 @@ try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   const id = worker.url().split('/')[2], base='chrome-extension://'+id;
   page = await context.newPage();
-  const errors=[]; page.on('pageerror',error=>errors.push(error.message));
+  page.on('pageerror',error=>errors.push(error.message));
   await page.goto(base+'/recovery/project-workspace.html?open='+encodeURIComponent(join(project,'main.tex')));
   await page.getByRole('button',{name:'Choose this project’s folder',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>typeof showDirectoryPicker),'function');
@@ -112,8 +118,8 @@ try {
   console.log('New project asked for its folder and saved main.tex; Mac/GitHub destination selector verified');
   console.log('Page errors:',errors.length); assert.equal(errors.length,0);
 } catch(error) {
-  if(page) console.log('Browser status:',await page.locator('#status').textContent().catch(()=>''));
-  if(page) await page.screenshot({path:join(work,'disk-failure.png')}).catch(()=>{});
+  if(page) console.log('Browser status:',await page.locator('#status').textContent().catch(()=>''),'/ save status:',await page.locator('#local-status').textContent().catch(()=>''));
+  console.log('Page errors:',errors);
   throw error;
 } finally {
   await context.close(); rmSync(profile,{recursive:true,force:true});
