@@ -138,14 +138,19 @@ export async function install(names, { signal, progress = () => {}, keep = 'offl
     }
     signal?.throwIfAborted();
     progress('Activating…');
-    const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
-    for (const next of staged) { const was = installed.get(next.name); store.put({ name: next.name, keep: was && keepOf(was) === 'offline' ? 'offline' : keep, current: { ...next, installedAt: Date.now() }, previous: was?.current ?? null }); }
-    await done(tx); compileSetCache = null;
+    await activate(staged, keep);
     if (keep === 'offline') { for (const n of names) await setKeep(n, 'offline'); persist(); }
     await evict({ keepNames: staged.map(p => p.name) }).catch(() => {});   // never fails an installation that succeeded
     return staged.map(({ name, revision, size }) => ({ name, revision, size }));
   })();
   try { return await mine; } finally { if (installing === mine) installing = null; }
+}
+/** Writes downloaded packages in one transaction. What each replaces (its Keep choice, the revision it keeps as previous) is read inside it: another tab may have changed it during the downloads. */
+export async function activate(staged, keep) {
+  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
+  const was = await Promise.all(staged.map(next => request(store.get(next.name))));
+  staged.forEach((next, i) => store.put({ name: next.name, keep: was[i] && keepOf(was[i]) === 'offline' ? 'offline' : keep, current: { ...next, installedAt: Date.now() }, previous: was[i]?.current ?? null }));
+  await done(tx); compileSetCache = null;
 }
 /** Packages installed here and which installed packages depend on each. */
 export async function installed() {

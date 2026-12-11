@@ -32,7 +32,7 @@ globalThis.fetch = async () => ({ text: async () => '' }); // the compiler bundl
 const record = (name, depends = [], extra = {}) => ({ name, revision: 1, category: 'Package', depends, runfiles: [], size: 100, sha512: 'a'.repeat(128), license: 'lppl1.3c', shortdesc: '', executes: [], ...extra });
 const installed = (name, keep, revision = 1, installedAt = 1) => ({ name, keep, current: { name, revision, size: 100, files: [], installedAt }, previous: null });
 fake.stores.catalog.set('current', { fetchedAt: 1, mirror: 'https://m.example/tlnet', packages: [record('P'), record('X', ['P'])], bundled: [] });
-const { evict, setKeep, installed: listInstalled } = await import('../runtime/packages/store.mjs');
+const { evict, setKeep, activate, installed: listInstalled } = await import('../runtime/packages/store.mjs');
 const reset = rows => { fake.stores.packages.clear(); for (const row of rows) fake.stores.packages.set(row.name, row); fake.before = null; };
 const names = () => [...fake.stores.packages.keys()].sort();
 
@@ -55,4 +55,11 @@ test('setKeep: a package that another tab updated meanwhile is not put back to i
   fake.before = () => { fake.before = null; fake.stores.packages.set('P', installed('P', 'cache', 2)); }; // another tab installs revision 2
   await setKeep('P', 'offline');
   const [row] = await listInstalled(); assert.deepEqual([row.keep, row.revision], ['offline', 2]);
+});
+
+test('activate: a package that another tab marked Offline during the download stays Offline, and the revision it replaces is the one stored now', async () => {
+  reset([installed('P', 'cache', 1)]);
+  fake.before = () => { fake.before = null; fake.stores.packages.set('P', installed('P', 'offline', 2)); }; // another tab installed revision 2 and kept it offline
+  await activate([{ name: 'P', revision: 3, size: 100, files: [] }], 'cache');
+  const row = fake.stores.packages.get('P'); assert.deepEqual([row.keep, row.current.revision, row.previous.revision], ['offline', 3, 2]);
 });
