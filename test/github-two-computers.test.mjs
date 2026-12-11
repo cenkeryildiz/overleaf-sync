@@ -81,7 +81,7 @@ test('GH-06: both computers edit offline and save; nothing is lost, the second v
   // Review conflict changes nothing; Apply and save on A adds both versions to history
   const [found] = await listConflicts(a.host, ID), before = [...a.files], review = await reviewConflict(a.host, ID, found, await a.snapshot());
   assert.deepEqual([...a.files], before, 'review applies nothing'); assert.equal(repo.branches.size, 1);
-  assert.equal((await resolve(a, review, a.apply)).ok, true);
+  assert.equal((await resolve(a, review, a.apply, a.snapshot)).ok, true);
   assert.equal(repo.branches.size, 0); assert.deepEqual(repo.versions.get(commit(repo.commits)).parents.length, 2);
   assert.ok(a.files.has('b.tex') && a.files.get('refs.bib') === '@misc{b}\n' && [...a.files.keys()].some(p => p.startsWith('main (from GitHub)')), 'B\'s work is in the merged project: ' + [...a.files.keys()]);
   assert.ok(!repo.versions.has('x'), 'no version was deleted');
