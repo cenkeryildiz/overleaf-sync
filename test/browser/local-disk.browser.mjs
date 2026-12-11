@@ -14,32 +14,53 @@ const source = '\\documentclass{article}\n\\begin{document}\nOriginal source.\\i
 mkdirSync(join(project,'sections'),{recursive:true}); mkdirSync(fresh,{recursive:true});
 writeFileSync(join(project,'main.tex'),source); writeFileSync(join(project,'sections/part.tex'),'A dependency.\n');
 const quoted = value => '"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"')+'"';
+// The sheet sometimes selects on the first Return; the loop handles both states. Chrome's prompt ignores AXPress, so click its centre.
 async function chooseFolder(path) {
-  await new Promise(resolve => setTimeout(resolve,500));
-  const picker = execFileSync('osascript',['-e',`tell application "System Events"
-    tell process "Chromium"
-      set frontmost to true
-      keystroke "g" using {command down, shift down}
-      delay 0.3
-      keystroke ${quoted(path)}
-      key code 36
-      delay 0.4
-      key code 36
-      delay 1.0
-      repeat with axNode in (entire contents of window 1)
-        try
-          if role of axNode is "AXButton" and (name of axNode is "Edit files" or name of axNode is "Allow" or name of axNode is "Allow this time" or name of axNode is "Allow on every visit") then
-            click axNode
-            exit repeat
-          end if
-        end try
-      end repeat
-      return "Picker sheets remaining: " & (count of sheets of window 1)
-    end tell
-  end tell`],{timeout:15000,encoding:"utf8"});
-  console.log(picker.trim());
+  await new Promise(resolve => setTimeout(resolve,1000));
+  const result = execFileSync('osascript',['-e',`tell application "System Events" to tell process "Chromium"
+    set frontmost to true
+    keystroke "g" using {command down, shift down}
+    delay 0.5
+    keystroke ${quoted(path)}
+    delay 0.3
+    key code 36
+    delay 1.5
+    set ok to false
+    repeat 60 times
+      if exists window "Allow this site to edit files?" then
+        set ok to true
+        exit repeat
+      end if
+      try
+        if exists sheet 1 of sheet 1 of window 1 then
+          key code 36
+        else
+          click button "Select" of sheet 1 of window 1
+        end if
+      end try
+      delay 0.25
+    end repeat
+    if not ok then
+      set info to "no edit-permission prompt; windows: " & (name of every window as text)
+      try
+        set info to info & "; sheet buttons: " & (name of every button of sheet 1 of window 1 as text)
+      end try
+      return info
+    end if
+    set c to entire contents of window "Allow this site to edit files?"
+    repeat with e in c
+      if (role of e as text) is "AXButton" and (description of e as text) is "Allow" then
+        set {px, py} to position of e
+        set {sx, sy} to size of e
+        click at {px + sx div 2, py + sy div 2}
+        return "allowed"
+      end if
+    end repeat
+    return "no Allow button"
+  end tell`],{timeout:30000,encoding:'utf8'}).trim();
+  assert.equal(result,'allowed');
 }
-const context = await chromium.launchPersistentContext(profile, { executablePath: executable, headless:false,
+const context = await chromium.launchPersistentContext(profile, { executablePath: executable, headless:false, ignoreDefaultArgs:['--disable-extensions'],
   args:['--disable-extensions-except='+extension,'--load-extension='+extension], viewport:{width:1280,height:900} });
 let page;
 try {
@@ -61,8 +82,11 @@ try {
   await editor.waitFor({timeout:30000});
   const changed=source.replace('Original source.','Chrome edit saved to disk.');
   const started=Date.now(); await editor.fill(changed);
-  for(let n=0;n<100 && readFileSync(join(project,'main.tex'),'utf8')!==changed;n++) await page.waitForTimeout(100);
-  assert.equal(readFileSync(join(project,'main.tex'),'utf8'),changed);
+  // The editor may keep a trailing empty line after fill(); disk must equal what the browser stored, byte for byte.
+  const stored = () => page.evaluate(async()=>(await overleafLocalProjects.read(location.hash.slice(1))).files.find(f=>f.path==='main.tex').content);
+  for(let n=0;n<100 && !(readFileSync(join(project,'main.tex'),'utf8').includes('Chrome edit saved to disk.') && readFileSync(join(project,'main.tex'),'utf8')===await stored());n++) await page.waitForTimeout(100);
+  assert.equal(readFileSync(join(project,'main.tex'),'utf8'),await stored());
+  assert.match(readFileSync(join(project,'main.tex'),'utf8'),/Chrome edit saved to disk\./);
   console.log('Real Chrome edit saved to original file; latency ms',Date.now()-started);
   writeFileSync(join(project,'main.tex'),source.replace('Original source.','Outside edit is protected.'));
   await editor.fill(changed.replace('Chrome edit saved to disk.','Conflicting browser edit.'));
