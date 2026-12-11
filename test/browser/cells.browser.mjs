@@ -191,7 +191,7 @@ try {
   const saved = await files(page), opsAtExport = ops.length;
   const zip = join(work, 'export.zip'); await downloadProjectFile(page, 'Download as source (.zip)', zip);
   const listed = execFileSync('/usr/bin/unzip', ['-Z1', zip], { encoding: 'utf8' }).trim().split('\n').filter(p => !p.endsWith('/')).sort();
-  assert.deepEqual(listed, Object.keys(saved).sort(), 'the ZIP holds exactly the project files');
+  assert.deepEqual(listed.filter(p => p !== '.latex-local/history.json'), Object.keys(saved).sort(), 'the ZIP holds exactly the project files (plus the project history)');   // history.json: the ZIP carries the project history (history-zip.browser.mjs)
   for (const [path, value] of Object.entries(saved)) if (!value.startsWith('hash:')) assert.equal(execFileSync('/usr/bin/unzip', ['-p', zip, path], { encoding: 'utf8' }), value, path);
   const png = execFileSync('/usr/bin/unzip', ['-p', zip, graphic]); assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'figure bytes are a PNG');
   assert.equal(createHash('sha1').update(png).digest('hex'), saved[graphic].slice(5), 'figure bytes match the project file (history hash = sha1)');
