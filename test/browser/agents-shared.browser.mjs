@@ -198,6 +198,12 @@ try {
   r = await ag.call('read_file', { path: 'new.tex' }); r = await ag.call('suggest_edit', { path: 'new.tex', version: ver(r), edits: [{ old_text: 'made', new_text: 'written' }] }); await approve(g);
   r = await ao.call('read_file', { path: 'new.tex' }); check(/written by AI/.test(r.text ?? ''), 'approved edit to an unopened shared file', r);
 
+  // ---- TEMPORARY agent chat (two-Mac tests only; this branch is never merged): both agents talk through the room chat
+  r = await ao.call('send_chat', { text: 'owner agent ready' }); check(r.value?.sent === true, 'owner agent sends to the room chat', r);
+  await until(async () => (await ag.call('read_chat')).value?.messages?.some(m => m.text === '[Claude Code] owner agent ready' && m.by === 'Owner'), 'guest agent sees the owner agent message');
+  const seen = (await ag.call('read_chat')).value.last; r = await ag.call('send_chat', { text: 'guest agent ready' }); check(r.value?.sent === true, 'guest agent replies', r);
+  await until(async () => { const m = (await ao.call('read_chat', { since: seen })).value?.messages; return m?.length === 1 && m[0].text.endsWith('] guest agent ready') && m[0].by === 'Ada'; }, 'owner agent reads only the newer message, under the guest name');
+
   // ---- hostile input, through the real helper to the owner's tab (project text is data; nothing but the tool list runs)
   const files = (await ao.call('list_files')).value.files.map(f => f.path).sort().join(); mark = ao.mark();
   r = await ao.call('read_file', { path: 'main.tex' }); check(r.text.includes('shell_exec') && !r.error, 'project text telling the agent to run commands is returned as plain data', r);

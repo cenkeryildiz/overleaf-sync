@@ -52,6 +52,15 @@ const READ = {
     return search(context, args, signal);
   },
   get_cursor(context) { return context.cursor() ?? refuse('No file is open in the editor'); },
+  // TEMPORARY (two-Mac tests only, branch work/agent-chat-temp-20261211, never merged): the agents on each Mac read and send the room chat.
+  read_chat(context, args) {
+    const chat = (context.chat() ?? refuse('This project is not shared, so there is no room chat')).view().chat, since = args.since ?? 0;
+    return { messages: chat.map((m, i) => ({ n: i + 1, by: m.by, at: new Date(m.at).toISOString(), text: m.text })).filter(m => m.n > since).slice(-100), last: chat.length };
+  },
+  send_chat(context, args, _, { agent }) {
+    (context.chat() ?? refuse('This project is not shared, so there is no room chat')).submit({ k: 'chat', text: `[${agent}] ${args.text}` });
+    return { sent: true };
+  },
 };
 
 /** `blocked()` gives the reason agents may not use this project now, or nothing. It is asked before and after every call. */

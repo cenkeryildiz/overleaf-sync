@@ -69,6 +69,11 @@ mod tests {
         assert_eq!(bad("search", json!({"query": "x".repeat(1001)})), "Invalid query");
         assert_eq!(bad("search", json!({"query": "x", "regex": 1})), "Invalid search options");
         assert_eq!(bad("view_pdf", json!({"page": 0})), "Invalid page");
+        assert!(agent::validate("read_chat", &json!({})).is_ok() && agent::validate("read_chat", &json!({"since": 3})).is_ok());
+        assert_eq!(bad("read_chat", json!({"since": -1})), "Invalid since");
+        assert!(agent::validate("send_chat", &json!({"text": "hi"})).is_ok());
+        for text in [json!(""), json!("x".repeat(7901)), json!("a\0b"), json!(1)] { assert_eq!(bad("send_chat", json!({"text": text})), "Invalid text"); }
+        assert_eq!(bad("send_chat", json!({"text": "hi", "as": "Owner"})), "Unknown argument");
         assert_eq!(bad("locate", json!({})), "Give path and line, or page, x and y");
         assert_eq!(bad("locate", json!({"path": "a", "line": 1, "page": 1})), "Give path and line, or page, x and y");
         assert_eq!(bad("locate", json!({"path": "a"})), "Invalid path or line");

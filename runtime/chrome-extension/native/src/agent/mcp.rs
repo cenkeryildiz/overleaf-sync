@@ -50,6 +50,10 @@ fn tools() -> Value {
             schema(json!({"project": project, "checkpoint": checkpoint, "path": path}), &["checkpoint"])),
         suggest("suggest_restore", "Suggests restoring one file (path) or the whole project to a saved version. It changes nothing: it becomes ordinary suggestions that a person approves or rejects in LaTeX Local, and nothing is deleted from GitHub. Text files only, at most 50 changed files.",
             schema(json!({"project": project, "checkpoint": checkpoint, "path": path}), &["checkpoint"]), false),
+        tool("read_chat", "TEMPORARY (two-Mac tests). The shared room's chat, oldest first: n, by, at, text. Give since = the last n you saw to get only newer messages. Refused when the project is not shared.",
+            schema(json!({"project": project, "since": {"type": "integer", "minimum": 0}}), &[])),
+        suggest("send_chat", "TEMPORARY (two-Mac tests). Sends one message to the shared room's chat, shown to everyone in the room under this person's name with your agent name in front. Refused when the project is not shared.",
+            schema(json!({"project": project, "text": {"type": "string", "minLength": 1, "maxLength": 7900}}), &["text"]), false),
         tool("locate", "From a source line (path, line) to its place in the PDF, or from a PDF place (page, x, y in points from the top left) to its source line.",
             schema(json!({"project": project, "path": path, "line": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}, "x": {"type": "number"}, "y": {"type": "number"}}), &[])),
     ])
@@ -210,7 +214,7 @@ mod tests {
             assert_eq!(input["additionalProperties"], false, "{name}");
             assert!(!["push", "restore_", "delete_check", "token", "admin", "permission", "transfer", "github"].iter().any(|bad| name.starts_with(bad) || name.contains("token")), "{name}");
             let read_only = tool["annotations"]["readOnlyHint"] == true;
-            assert_eq!(read_only, !matches!(name, "suggest_edit" | "suggest_create" | "suggest_rename" | "suggest_delete" | "withdraw_suggestion" | "compile" | "suggest_restore"), "{name}");
+            assert_eq!(read_only, !matches!(name, "suggest_edit" | "suggest_create" | "suggest_rename" | "suggest_delete" | "withdraw_suggestion" | "compile" | "suggest_restore" | "send_chat"), "{name}");
         }
         let restore = list.as_array().unwrap().iter().find(|t| t["name"] == "suggest_restore").unwrap();
         assert_eq!((restore["annotations"]["destructiveHint"].clone(), restore["inputSchema"]["required"].clone()), (json!(false), json!(["checkpoint"])));

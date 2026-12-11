@@ -364,6 +364,7 @@ try {
         blockedNow: () => policy.run('policy.agentBlocked', access(true)).reason,
         blocked: async () => { const first = policy.run('policy.agentBlocked', access()); return first.needTex ? policy.run('policy.agentBlocked', access(await (await import('/extension/lan-compile-ui.mjs')).texReady())).reason : first.reason; },
         // A participant's unopened files are kept current only when asked for; the owner's are always current.
+        chat: () => lan ? ((joined?.room ?? lan.internetRoom)?.review ?? lan.review ?? null) : null, // TEMPORARY agent chat (two-Mac tests); an internet room's review follows its coordinator
         refresh: async path => {
           if (!joined || !lan) return;
           const paths = path === undefined ? [...files.values()].filter(file => file.doc).map(file => file.path) : [path];

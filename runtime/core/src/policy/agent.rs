@@ -6,14 +6,16 @@ use super::text::{is_hidden, safe_int, units};
 use serde_json::{Map, Value};
 
 /// The complete tool list (plan 6A.3); anything else is refused. There is deliberately no tool that approves.
-pub const TOOLS: [&str; 18] = ["list_projects", "list_files", "read_file", "search", "get_cursor", "suggest_edit", "suggest_create", "suggest_rename", "suggest_delete",
+pub const TOOLS: [&str; 20] = ["list_projects", "list_files", "read_file", "search", "get_cursor", "suggest_edit", "suggest_create", "suggest_rename", "suggest_delete",
     "list_suggestions", "withdraw_suggestion", "compile", "view_pdf", "locate",
-    "list_checkpoints", "read_checkpoint_file", "compare_checkpoint", "suggest_restore"]; // GH-07: this project's own saved versions on GitHub; reading, and a suggestion to restore
+    "list_checkpoints", "read_checkpoint_file", "compare_checkpoint", "suggest_restore", // GH-07: this project's own saved versions on GitHub; reading, and a suggestion to restore
+    "read_chat", "send_chat"]; // TEMPORARY (two-Mac tests only, never merged): the shared room's chat
 pub fn known(tool: &str) -> bool { TOOLS.contains(&tool) }
 
 const MAX_EDITS: usize = 100;
 const MAX_TEXT: usize = 200_000;
 const MAX_QUERY: usize = 1000;
+const MAX_CHAT: usize = 7900; // the room log takes 8000; the agent's name is put in front
 type Check = Result<(), String>;
 fn refuse(message: &str) -> Check { Err(message.into()) }
 
@@ -66,6 +68,8 @@ pub fn validate(tool: &str, args: &Value) -> Check {
         "list_checkpoints" => { only(args, &["page", "per_page"])?; crate::github::history::page(&Value::Object(args.clone())).map(|_| ()) }
         "read_checkpoint_file" => { only(args, &["checkpoint", "path", "from_line", "to_line"])?; checkpoint(args)?; file_path(args.get("path"))?; line(args, "from_line")?; line(args, "to_line") }
         "compare_checkpoint" | "suggest_restore" => { only(args, &["checkpoint", "path"])?; checkpoint(args)?; if args.contains_key("path") { file_path(args.get("path"))?; } Ok(()) }
+        "read_chat" => { only(args, &["since"])?; match args.get("since") { None => Ok(()), Some(v) if safe_int(v).is_some_and(|n| n >= 0) => Ok(()), _ => refuse("Invalid since") } }
+        "send_chat" => { only(args, &["text"])?; match args.get("text") { Some(Value::String(s)) if (1..=MAX_CHAT).contains(&units(s)) && !s.contains('\0') => Ok(()), _ => refuse("Invalid text") } }
         "view_pdf" => {
             only(args, &["page"])?;
             match args.get("page") { None | Some(Value::Null) => Ok(()), Some(v) if safe_int(v).is_some_and(|n| n >= 1) => Ok(()), _ => refuse("Invalid page") }

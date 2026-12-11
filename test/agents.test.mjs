@@ -52,6 +52,20 @@ test('policy refuses unknown tools, malformed arguments, forged sources and clea
   assert.equal(validSource('a:\u202eX'), false); assert.equal(validSource('a:Codex'), true); assert.equal(validSource('b'), false);
 });
 
+test('TEMPORARY agent chat: refused when not shared; sends under the agent name; reads only newer messages', async () => {
+  const port = { sent: [], on: [], onMessage: { addListener(f) { port.on.push(f); } }, onDisconnect: { addListener() {} }, disconnect() {}, postMessage(m) { port.sent.push(m); } };
+  let room = null; const log = [{ by: 'Ann', at: 0, text: 'hello' }];
+  const agent = createAgent({ info: () => ({ id: 1 }), chat: () => room }, { blocked: async () => '', connect: () => port });
+  const starting = agent.start(); await new Promise(r => setTimeout(r)); port.on[0]({ ev: 'ready' }); await starting;
+  const call = async (id, tool, args) => { port.on[0]({ ev: 'call', id, client: 'c', agent: 'Claude', tool, args }); await new Promise(r => setTimeout(r, 10)); return port.sent.find(m => m.id === id); };
+  assert.match((await call(1, 'read_chat', {})).error, /not shared/);
+  room = { view: () => ({ chat: log }), submit: item => { assert.equal(item.k, 'chat'); log.push({ by: 'Bob', at: 1, text: item.text }); } };
+  assert.equal((await call(2, 'send_chat', { text: 'ready on Mac B' })).result.sent, true);
+  const read = (await call(3, 'read_chat', { since: 1 })).result;
+  assert.deepEqual(read.messages.map(m => [m.n, m.by, m.text]), [[2, 'Bob', '[Claude] ready on Mac B']]); assert.equal(read.last, 2);
+  assert.equal((await call(4, 'send_chat', { text: '' })).error, 'Invalid text');
+});
+
 // AG-07: history in the project ZIP. The worker is run here as it runs in the extension, on ZIPs made by projectZip.
 globalThis.self = globalThis; const answers = []; globalThis.postMessage = message => answers.push(message);
 await import('../runtime/chrome-extension/zip-worker.mjs');
