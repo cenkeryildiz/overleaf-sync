@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { applyChanges, bytesOf, digest, scan, stampsFor, parent } from './local-disk-core.mjs';
 import { readProject } from './imports.mjs';
+import { NativeDirectory, pickNative, revive, stored } from './native-folder.mjs';
 
 const database = new Promise((resolve, reject) => {
   const request = indexedDB.open('latex-local-disk', 1);
@@ -15,9 +16,22 @@ async function record(mode, operation) {
     tx.oncomplete = () => resolve(result); tx.onabort = tx.onerror = () => reject(tx.error || Error('Folder link could not be saved'));
   });
 }
-const all = () => record('readonly', store => store.getAll());
-const get = id => record('readonly', store => store.get(id));
-const put = link => record('readwrite', store => store.put(link));
+// One helper connection serves every helper folder: its staged writes belong to the connection that began them.
+let host;
+const helper = async () => host ??= (await import('./lan-compile.mjs')).texHost();
+const wake = async link => link?.dir?.native ? revive(await helper(), link) : link;
+const all = async () => Promise.all((await record('readonly', store => store.getAll())).map(wake));
+const get = async id => wake(await record('readonly', store => store.get(id)));
+const put = link => record('readwrite', store => store.put(stored(link)));
+// The installed helper lets a project live in any folder (even Downloads); without it Chrome's own picker is used.
+const chooseDirectory = async () => await pickNative(await helper()) ?? showDirectoryPicker({ mode: 'readwrite', id: 'latex-local-project' });
+// A Chrome handle rejects a foreign object, so handles of different kinds are never compared.
+const same = (a, b) => a instanceof NativeDirectory === b instanceof NativeDirectory && a.isSameEntry(b);
+// Folder part of a `?open=` request: helper folders know their real path, Chrome handles only their name.
+const rootOf = (dir, request) => {
+  if (dir.path) return request.startsWith(dir.path + '/') ? dir.path : null;
+  const at = request.lastIndexOf('/' + dir.name + '/'); return at < 0 ? null : request.slice(0, at + dir.name.length + 1);
+};
 const locked = (id, work) => navigator.locks.request('latex-local-disk:' + id, work);
 const el = (tag, properties = {}, ...children) => { const node = Object.assign(document.createElement(tag), properties); node.append(...children); return node; };
 const permitted = async dir => { if (await dir.queryPermission({ mode: 'readwrite' }) !== 'granted') throw Error('Folder access ended. Open the project folder again to allow saving.'); };
@@ -56,16 +70,16 @@ export async function connect(api) {
     return locked('bind', async () => {
       const imported = await importFolder(dir);
       let link;
-      for (const candidate of await all()) if (await candidate.dir.isSameEntry(dir)) { link = candidate; break; }
-      let relative = request ? request.slice(request.lastIndexOf('/' + dir.name + '/') + dir.name.length + 2) : '';
-      if (request && (!request.includes('/' + dir.name + '/') || !imported.resources.some(f => f.path === relative)))
+      for (const candidate of await all()) if (await same(candidate.dir, dir)) { link = candidate; break; }
+      const found = request ? rootOf(dir, request) : null, relative = found ? request.slice(found.length + 1) : '', root = dir.path ?? found;
+      if (request && (!found || !imported.resources.some(f => f.path === relative)))
         throw Error('Choose the project folder containing the requested .tex file');
       const textFiles = imported.resources.filter(f => typeof f.content === 'string' && /\.tex$/i.test(f.path));
       const main = relative || textFiles.find(f => f.path === 'main.tex')?.path || textFiles[0]?.path;
       if (!main || !textFiles.some(f => f.path === main)) throw Error('The folder needs a readable .tex document');
       if (!link) {
         const id = await api.local(native, dir.name, imported.resources, main, 'pdflatex', undefined, imported.folders);
-        link = { id, dir, stamps: imported.stamps, root: request ? request.slice(0, request.length - relative.length - 1) : null };
+        link = { id, dir, stamps: imported.stamps, root };
         await put(link); linked.add(id); return id;
       }
       return locked(link.id, async () => {
@@ -93,23 +107,23 @@ export async function connect(api) {
         }
         if (current.project.main !== main) await api.change(current.project, current.files, { kind: 'settings', main });
         link.stamps = imported.stamps;
-        if (request) link.root = request.slice(0, request.length - relative.length - 1);
+        if (root) link.root = root;
         await put(link); return link.id;
       });
     });
   }
 
   async function createLocal(native, name, resources, main, compiler, folders) {
-    const dir = await showDirectoryPicker({ mode: 'readwrite', id: 'latex-local-project' });
+    const dir = await chooseDirectory();
     return locked('bind', async () => {
-      for (const candidate of await all()) if (await candidate.dir.isSameEntry(dir)) throw Error('This folder is already linked. Open its existing project instead.');
+      for (const candidate of await all()) if (await same(candidate.dir, dir)) throw Error('This folder is already linked. Open its existing project instead.');
       // Check every destination before making the browser recovery or the first disk file.
       for (const resource of resources) {
         try { const at = await parent(dir, resource.path); await at.dir.getFileHandle(at.name); throw Error(`${resource.path} already exists. Open that folder or choose a new project folder.`); }
         catch (error) { if (error.name !== 'NotFoundError') throw error; }
       }
       const id = await api.local(native, name, resources, main, compiler, undefined, folders);
-      const link = { id, dir, stamps: {}, root: null }; await put(link); linked.add(id);
+      const link = { id, dir, stamps: {}, root: dir.path ?? null }; await put(link); linked.add(id);
       await sync(link, [], (await api.read(id)).files); return id;
     });
   }
@@ -155,7 +169,7 @@ export async function connect(api) {
       const go = id => location.assign('/recovery/native-workspace.html#' + id);
       button.onclick = async () => {
         try {
-          const dir = await showDirectoryPicker({ mode: 'readwrite', id: 'latex-local-project' });
+          const dir = await chooseDirectory();
           go(await openFolder(dir, native, requested));
         } catch (error) { if (error.name !== 'AbortError') report(error.message, true); }
       };

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parts, digest, bytesOf, write, applyChanges } from '../runtime/chrome-extension/local-disk-core.mjs';
+import { parts, digest, bytesOf, write, applyChanges, scan } from '../runtime/chrome-extension/local-disk-core.mjs';
 import { configureSettings, jsonView } from '../runtime/chrome-extension/desktop/settings.mjs';
+import { NativeDirectory, pickNative } from '../runtime/chrome-extension/native-folder.mjs';
+import { texHost } from '../runtime/chrome-extension/lan-compile.mjs';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, lstat, stat, unlink, open as openFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, basename, dirname } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 
 const encode = text => new TextEncoder().encode(text);
 const missing = () => Object.assign(Error('Missing'), { name: 'NotFoundError' });
@@ -133,7 +139,8 @@ test('a file changed outside is never deleted by a retried removal', async () =>
 // local-disk.mjs needs IndexedDB and Web Locks: minimal fakes, with the link record cloned like a real store would.
 const records = new Map(), held = new Set(), queues = new Map();
 const later = fn => { const r = {}; setTimeout(() => { r.result = fn(); r.onsuccess?.(); setTimeout(() => r.tx?.oncomplete?.()); }); return r; };
-const copy = link => link && { ...link, stamps: structuredClone(link.stamps) };
+// A real store cannot clone the helper adapter: it must be saved as its plain record.
+const copy = link => { if (link?.dir instanceof NativeDirectory) throw Error('DataCloneError'); return link && { ...link, stamps: structuredClone(link.stamps) }; };
 globalThis.indexedDB = { open: () => later(() => ({ createObjectStore() {}, transaction: () => { const tx = {}, wrap = fn => { const r = later(fn); r.tx = tx; return r; };
   tx.objectStore = () => ({ getAll: () => wrap(() => [...records.values()].map(copy)), get: id => wrap(() => copy(records.get(id))),
     put: link => wrap(() => records.set(link.id, copy(link))), delete: id => wrap(() => records.delete(id)) }); return tx; } })) };
@@ -172,4 +179,158 @@ test('VS Code uses the installed launcher without changing unrelated JSONC setti
   assert.equal(data['latex-workshop.latex.recipes'][1].name, 'original');
   assert.equal(data['latex-workshop.latex.autoBuild.run'], 'never');
   assert.equal(configureSettings(result, '/Applications/LaTeX Local.app'), result);
+});
+
+// ---- Helper-backed folders: a fake native helper (the folder_* protocol of native/src/folders.rs) over a temp directory ----
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const fault = (kind, message) => Object.assign(Error(message), { kind });
+const helperState = { grants: new Map(), staged: new Map(), picks: [], lost: false, beforeCommit: null, frames: [] };
+async function absent(path) { try { await lstat(path); return false; } catch { return true; } }
+const ops = {
+  async choose() { // one grant per folder
+    const next = helperState.picks.shift(); if (!next) throw fault('io', 'Folder selection canceled');
+    const root = [...helperState.grants].find(([, path]) => path === next)?.[0] ?? randomBytes(8).toString('hex'); helperState.grants.set(root, next); return { root, name: basename(next), path: next };
+  },
+  async check({ root }) { const path = helperState.grants.get(root); return { granted: !!path && !await absent(path), name: path && basename(path), path }; },
+  async list({ root, dir }) {
+    const base = resolve(root, dir, true), out = [];
+    for (const e of await readdir(base, { withFileTypes: true })) {
+      if (!e.isFile() && !e.isDirectory()) continue; // symlinks and special files are omitted
+      const info = await stat(join(base, e.name)); out.push({ name: e.name, kind: e.isDirectory() ? 'directory' : 'file', size: info.size, mtime_ms: info.mtimeMs });
+    }
+    return { entries: out };
+  },
+  async stat({ root, path }) {
+    try { const info = await lstat(resolve(root, path)); return { kind: info.isDirectory() ? 'directory' : 'file', size: info.size, mtime_ms: info.mtimeMs, id: `${info.dev}:${info.ino}` }; }
+    catch (error) { throw error.code === 'ENOENT' ? fault('not_found', 'Not found') : error; }
+  },
+  async read({ root, path, offset, length }) {
+    if (length > 262144) throw fault('invalid', 'chunk too large');
+    const handle = await openFile(resolve(root, path)); try {
+      const { size } = await handle.stat(), buffer = Buffer.alloc(Math.min(length, Math.max(0, size - offset))); await handle.read(buffer, 0, buffer.length, offset);
+      return { data: buffer.toString('base64'), size, eof: offset + buffer.length >= size };
+    } finally { await handle.close(); }
+  },
+  async mkdir({ root, path }) { const at = resolve(root, path), fresh = await absent(at); await mkdir(at, { recursive: true }); return { created: fresh }; },
+  async write_begin({ root, path, size }) {
+    const target = resolve(root, path), token = randomBytes(8).toString('hex');
+    if (await absent(dirname(target))) throw fault('not_found', 'Parent folder is missing');
+    helperState.staged.set(token, { target, temp: join(dirname(target), `.latex-local-${token}.tmp`), size, chunks: [], received: 0 }); return { token };
+  },
+  async write_chunk({ token, offset, data }) {
+    const w = helperState.staged.get(token), bytes = Buffer.from(data, 'base64');
+    if (!w || offset !== w.received || w.received + bytes.length > w.size || bytes.length > 262144) throw fault('invalid', 'bad chunk');
+    w.chunks.push(bytes); w.received += bytes.length; return { saved: true };
+  },
+  async write_commit({ token, before, hash }) {
+    const w = helperState.staged.get(token); helperState.staged.delete(token);
+    const data = Buffer.concat(w.chunks); if (data.length !== w.size || sha(data) !== hash) throw fault('invalid', 'staged bytes do not match');
+    await writeFile(w.temp, data); await helperState.beforeCommit?.(w.target);
+    const now = await absent(w.target) ? null : await readFile(w.target), current = now && now.length ? sha(now) : null;
+    if (before === null ? current !== null : current !== before) { await unlink(w.temp); throw fault('conflict', 'changed'); }
+    const { rename } = await import('node:fs/promises'); await rename(w.temp, w.target); return { hash };
+  },
+  async write_abort({ token }) { helperState.staged.delete(token); return { aborted: true }; },
+  async remove({ root, path, before }) {
+    const target = resolve(root, path); if (sha(await readFile(target)) !== before) throw fault('conflict', 'changed');
+    await unlink(target); return { removed: true };
+  },
+};
+function resolve(root, path, dirOk = false) {
+  const base = helperState.grants.get(root); if (!base) throw fault('denied', 'Unknown folder grant');
+  const names = path === '' ? [] : path.split('/');
+  if (!dirOk && !names.length || names.some(n => !n || n.startsWith('.') || /[\\\0]/.test(n))) throw fault('invalid', 'Invalid project path');
+  return join(base, ...names);
+}
+globalThis.chrome = { runtime: { connectNative: () => {
+  const listeners = [], gone = [];
+  return { onMessage: { addListener: f => listeners.push(f) }, onDisconnect: { addListener: f => gone.push(f) }, disconnect() {},
+    postMessage(m) { setImmediate(async () => {
+      if (helperState.lost) return gone.forEach(f => f());
+      let reply; try { reply = { id: m.id, result: await ops[m.op.slice(7)](m) }; } catch (error) { reply = { id: m.id, error: error.message, kind: error.kind }; }
+      helperState.frames.push(JSON.stringify(reply).length); listeners.forEach(f => f(reply));
+    }); } };
+} } };
+const tex = texHost();
+async function picked(t) {
+  const base = await mkdtemp(join(tmpdir(), 'll-folder-')); t.after(() => rm(base, { recursive: true, force: true }));
+  helperState.picks.push(base); const dir = await pickNative(tex);
+  return { base, dir, stamps: {} };
+}
+const textOf = async handle => (await handle.getFile()).text();
+
+test('helper folder: create, edit, rename and remove files with the same safety as a Chrome handle', async t => {
+  const { base, dir, stamps } = await picked(t);
+  assert.ok(dir instanceof NativeDirectory); assert.equal(dir.path, base); assert.equal(await dir.queryPermission({ mode: 'readwrite' }), 'granted');
+  const big = new Uint8Array(600000).map((_, i) => i * 7 % 256);
+  const a = { path: 'main.tex', content: 'one' }, b = { path: 'sections/part.tex', content: 'İlk' }, image = { path: 'figs/big.png', data: Buffer.from(big).toString('base64') };
+  await applyChanges(dir, stamps, [], [a, b, image]);
+  assert.equal(await readFile(join(base, 'sections/part.tex'), 'utf8'), 'İlk');
+  assert.deepEqual(new Uint8Array(await readFile(join(base, 'figs/big.png'))), big); // several 256 KiB chunks
+  assert.deepEqual((await readdir(base, { recursive: true })).filter(n => n.endsWith('.tmp')), []);
+  await applyChanges(dir, stamps, [a], [{ ...a, content: 'two' }]);
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'two');
+  await applyChanges(dir, stamps, [b], [{ path: 'sections/renamed.tex', content: 'İlk' }]);
+  assert.equal(await absent(join(base, 'sections/part.tex')), true);
+  assert.equal(await readFile(join(base, 'sections/renamed.tex'), 'utf8'), 'İlk');
+  const scanned = await scan(dir); assert.deepEqual(scanned.files.map(f => f.name).sort(), ['figs/big.png', 'main.tex', 'sections/renamed.tex']);
+  assert.equal(await scanned.files.find(f => f.name === 'main.tex').text(), 'two');
+  assert.ok(Math.max(...helperState.frames) < 1048576);
+});
+test('helper folder: outside changes are conflicts, never overwritten or deleted', async t => {
+  const { base, dir, stamps } = await picked(t), file = { path: 'main.tex', content: 'one' };
+  await applyChanges(dir, stamps, [], [file]);
+  await writeFile(join(base, 'main.tex'), 'outside');
+  await assert.rejects(applyChanges(dir, stamps, [file], [{ ...file, content: 'browser' }]), { name: 'ConflictError', message: /changed outside Chrome/ });
+  await assert.rejects(applyChanges(dir, stamps, [file], [], true), { name: 'ConflictError' });
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'outside');
+  // A change that lands after the adapter's checks is caught by the helper at commit time; the staged file is removed.
+  await writeFile(join(base, 'main.tex'), 'one'); stamps['main.tex'] = { hash: await digest(encode('one')) };
+  helperState.beforeCommit = async target => { await writeFile(target, 'raced'); }; t.after(() => { helperState.beforeCommit = null; });
+  await assert.rejects(applyChanges(dir, stamps, [file], [{ ...file, content: 'browser' }]), { name: 'ConflictError' });
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'raced');
+  assert.deepEqual((await readdir(base)).filter(n => n.endsWith('.tmp')), []);
+});
+test('helper folder: a missing file or folder is a NotFoundError and an empty leftover file can be filled', async t => {
+  const { base, dir } = await picked(t);
+  await assert.rejects(dir.getFileHandle('nope.tex'), { name: 'NotFoundError' });
+  await assert.rejects(dir.getDirectoryHandle('nope'), { name: 'NotFoundError' });
+  await writeFile(join(base, 'empty.tex'), '');
+  const stamps = {}; await applyChanges(dir, stamps, [], [{ path: 'empty.tex', content: 'filled' }]);
+  assert.equal(await readFile(join(base, 'empty.tex'), 'utf8'), 'filled');
+  const handle = await dir.getFileHandle('new.tex', { create: true }); // created by its first write, not before
+  assert.equal(await absent(join(base, 'new.tex')), true); assert.equal((await handle.getFile()).size, 0);
+  assert.equal(await dir.isSameEntry(await dir.getDirectoryHandle('sub', { create: true })), false);
+  assert.equal(await handle.isSameEntry(await dir.getFileHandle('empty.tex')), false);
+  assert.equal(await (await dir.getFileHandle('empty.tex')).isSameEntry(await dir.getFileHandle('empty.tex')), true);
+});
+test('helper folder: picker cancel is silent, a missing helper falls back, other helper refusals are shown', async () => {
+  await assert.rejects(pickNative(tex), { name: 'AbortError', message: 'Folder selection canceled' });
+  helperState.lost = true; try { assert.equal(await pickNative(tex), null); } finally { helperState.lost = false; }
+  assert.equal(await pickNative({ folder: async () => { throw Error('Unknown operation'); } }), null); // older helper without folders
+  await assert.rejects(pickNative({ folder: async () => { throw fault('denied', 'This folder is not allowed'); } }), /not allowed/);
+  assert.equal(await dirPermission(), 'denied'); // lost helper: access has ended, not an exception
+  async function dirPermission() { helperState.lost = true; try { return await new NativeDirectory(tex, 'gone', '', 'x').queryPermission(); } finally { helperState.lost = false; } }
+});
+test('helper folders are linked, saved and rehydrated from IndexedDB; Chrome handles still work when the helper is lost', async t => {
+  const { base, dir } = await picked(t); helperState.picks.push(base);
+  let current = [];
+  const api = { local: async (native, name, resources) => { current = resources; return 'n1'; }, read: async () => ({ project: { id: 'n1', folders: [] }, files: current }),
+    save: async (file, text) => ({ ...file, content: text }), remove: async () => {}, add: async () => {}, change: async () => {} };
+  await connect(api);
+  const disk = globalThis.overleafLocalDisk;
+  await disk.create('disk', false, 'proj', [{ path: 'main.tex', content: 'hello' }], 'main.tex', 'pdflatex', []);
+  const record = records.get('n1');
+  assert.equal(record.root, base); assert.equal(record.dir.native.length, 16); assert.equal(record.dir instanceof NativeDirectory, false);
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'hello');
+  helperState.picks.push(base);
+  await assert.rejects(disk.create('disk', false, 'again', [{ path: 'x.tex', content: 'x' }], 'x.tex', 'pdflatex', []), /already linked/);
+  const saved = await globalThis.overleafLocalProjects.save({ workspace: 'n1', path: 'main.tex', content: 'hello' }, 'edited');
+  assert.equal(saved.content, 'edited'); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'edited');
+  // No helper: Chrome's own picker is used exactly as before.
+  const chrome = directory(); chrome.queryPermission = async () => 'granted'; let asked = 0;
+  globalThis.showDirectoryPicker = async () => { asked++; return chrome; };
+  helperState.lost = true; t.after(() => { helperState.lost = false; delete globalThis.showDirectoryPicker; });
+  await disk.create('disk', false, 'proj2', [{ path: 'main.tex', content: 'chrome' }], 'main.tex', 'pdflatex', []);
+  assert.equal(asked, 1); assert.equal(await textOf(await chrome.getFileHandle('main.tex')), 'chrome');
 });

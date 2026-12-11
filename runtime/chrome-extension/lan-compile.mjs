@@ -316,6 +316,7 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
   const join = list => { const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0)); let at = 0; for (const b of list) { out.set(b, at); at += b.length; } return out; };
   return {
     status: () => call('status'), select: path => call('select', { path }), choose: () => call('choose'), cancel: () => call('cancel'),
+    folder: (op, args) => call('folder_' + op, args), // helper-backed project folders (native-folder.mjs, native/src/folders.rs)
     github: (op, args) => { usedGitHub(); return call('github_' + op, args); }, // GH-01 (native/src/github.rs); results never carry credentials
     async compile(files, main, compiler) {
       const manifest = await Promise.all(files.map(async f => ({ path: f.path, size: f.bytes.length, digest: await sha256(f.bytes) })));
