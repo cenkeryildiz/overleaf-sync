@@ -17,7 +17,7 @@ Revision 10 December 2026 (Europe/Madrid). Rewritten at the user's request to re
 | 1 — Offline editor | Create/import/edit, autocompile to a real PDF, word/math-level source↔PDF navigation, files, preferences, export, recovery, in-app TeX package install. | Complete and verified for Chrome/macOS. |
 | 2 — LAN collaboration and shared compilation | Share on this network with link + passcode + names; owner permissions; opted-in participants compile for others; optional Python/R/Jupyter. | Built. Partly verified on two physical Macs (28 November); simultaneous edits/carets, shared compilation and the newest changes not yet run on two Macs. |
 | 3 — Internet rooms | `#room=` link + passcode, verified snapshot, live editing, any online peer coordinates, owner-signed membership, each peer compiles locally. | Built, verified on one Mac with the real MQTT/STUN services; two-network matrix and the hostile-peer canary run open. |
-| 4 — Release and size | Download the latest version from GitHub Releases; lower memory use. | Memory release (SIZE-02 b) done; package split (SIZE-02 a) awaits the user's choice; REL-01 postponed by the user. |
+| 4 — Release and size | Download the latest version from GitHub Releases; lower memory use. | Memory release (SIZE-02 b) done; per-library Cache/Offline (SIZE-02 a) built 11 Dec, untested; REL-01 postponed by the user. |
 | 5 — VS Code AI agents | Claude Code, Codex or Copilot read and compile the open project and suggest edits; the history records typed vs AI text. | Built and verified offline and on two profiles; one live Claude Code run (8 December); full real-agent acceptance (AG-06) open. |
 | 6 — Persistent GitHub projects | Private repository per project, automatic saves, discovery on a new computer, co-owners, conflict preservation, history and restore, removal/transfer, redesigned Settings. | Built (GH-01…GH-09). GH-10 real-account run: 15/15 core checks passed (10 December); co-owner, transfer, restore and UI runs open. |
 
@@ -73,12 +73,12 @@ For a Claude or Codex agent on a computer other than the owner's Mac.
 | 1 — Offline editor | 154 | 154 | 100% |
 | 2 — LAN and shared compilation | 279 | 245 | 87.8% |
 | 3 — Internet rooms | 168 | 106.25 | 63.2% |
-| 4 — Release and size | 16 | 6 | 37.5% |
+| 4 — Release and size | 16 | 9 | 56.3% |
 | 5 — VS Code AI agents | 51 | 48.1 | 94.3% |
 | 6 — Persistent GitHub projects | 118 | 83.5 | 70.8% |
-| **Total** | **786** | **642.85** | **81.8%** |
+| **Total** | **786** | **645.85** | **82.2%** |
 
-Implementation alone (counting work whose only gap is testing as done): about 99%; not built are REL-01 (postponed) and SIZE-02 part (a) (user choice).
+Implementation alone (counting work whose only gap is testing as done): about 99.5%; not built is REL-01 (after the two-Mac tests).
 
 **Stage 1 (154/154):** S1-01…S1-10, S5-01…S5-05, S5-07, S6-01…S6-03 at 100% for packaged Chrome/macOS. Physical accessibility, other OS/browsers and native-TeX package installation (S5-06, Stage 2) not covered.
 
@@ -123,7 +123,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 | SU-11 | Copy merge-back and offline status | 5 | 50% | Built 10 Dec with a stable LAN project id, untested. |
 | SU-12 | Real network matrix | 6 | 0% | Not run. |
 
-**Stage 4 (6/16):** REL-01 4 points, 0% (postponed). SIZE-02 12 points, 50%: part (b) memory release done and measured (idle footprint about 2.2 → 1.07 GiB; first compile after release +1.3–1.7 s); part (a) awaits the user's choice.
+**Stage 4 (6/16):** REL-01 4 points, 0% (postponed). SIZE-02 12 points, 75%: part (b) memory release done and measured (idle footprint about 2.2 → 1.07 GiB; first compile after release +1.3–1.7 s); part (a) per-library Cache/Offline built 11 Dec, untested.
 
 **Stage 5 (48.1/51):** AG-01…AG-05 (38) 100%. AG-06 (4) 50%: installer sets up Claude, Codex and VS Code; one live Claude Code run 8 Dec; full acceptance open. AG-07 (9) 90%: "Save a copy" in a shared session and disk growth untested.
 
@@ -251,7 +251,7 @@ State of each row: section 5. SU-03 is in 6.4.
 
 - **Baseline (SIZE-01):** installed 722,049,254 B; median browser process-tree RSS ≈ 1,540 MiB in use.
 - **Part (b), done:** old PDF pages/canvases outside the visible window and idle compiler/worker buffers are released; measured idle footprint about 2.2 → 1.07 GiB, first compile after a release +1.3–1.7 s.
-- **Part (a), user choice pending:** (1) all segments stay in the package and load lazily from disk (memory falls, size does not), or (2) non-executable TeX data segments download on first need from a pinned, verified source (size falls; unavailable offline until fetched).
+- **Part (a), built 11 Dec, untested (user decision 11 Dec, section 12):** reuses the signed TeX Live package installer (`runtime/packages/store.mjs`). Each install asks Cache or Download for offline, with Remember my choice; each package record carries `keep` (records without it are offline). Offline makes its installed dependencies offline and asks the browser for persistent storage; Cache is refused while an offline package needs it. Cached packages are removed oldest first when they pass 512 MB or storage is over 90% of quota (never one another package needs, never during another install). Settings › Packages: per-package Cache/Offline, Cache/Offline totals with Clear cache, and the default for new libraries (Ask each time / Cache / Offline, kept in `localStorage`). Check: `test/browser/packages.browser.mjs` (new SIZE-02 (a) step; install buttons renamed). The compiler bundles shipped in the package are unchanged (install size stays about 722 MB).
 - **Measure in one pass, same machine and fixtures as the current package:** installed/ZIP bytes, cold/warm first PDF, median and peak RSS over a long session (repeated compiles, a 100+ page PDF), optional TikZ + BibLaTeX/Biber, offline main/fault/export/recovery/navigation.
 - **Pass:** memory falls measurably with no compile, offline or package regression. Reject any size gain that raises RSS or latency. Two more aggressive cuts (115 MB / 181 MB) were rejected earlier for exactly that.
 
@@ -460,6 +460,7 @@ Implement overlapping behaviour once, in its owner. LaTeX owns compile, preview,
 
 ## 15. Checkpoint log (newest first; one entry per session)
 
+- **2026-12-11, owner's Mac (Claude):** user decisions recorded (section 12); SIZE-02 (a) per-library Cache/Offline built on `work/size02a-20261211` and merged; `node --check`, typecheck and validate only. Next: the temporary agent-chat branch, then the test round when the user says so.
 - **2026-12-10, owner's Mac (Claude):** implementation without tests. Merged into `work/agents-20261201`: SU-04 + S4-10 (`74ece7f`), one helper + SU-03 installer + GitHub test temp-folder fix + LAN-DIRECT-01 (`77fed61`), GH-08 (`bcfbd12`), GH-07 (`b63b55f`), SU-05 away list (`c0566d1`), SU-11 (`92f61f5`), share panels: QR, removed guest, offline pill, People list (`92a1913`), GH-09 (`d034134`), View right + room protocol 3 + stable LAN project id + LAN owner name (`68a09c4`, `2f0123c`, `2d3c95d`; a guest cannot take the owner's name). Each compile-checked (`build-core`, typecheck, validate, `node --check`, cargo build, `cargo test --no-run`); no test suites run. Bugs fixed on the way: an agent could read `.latex-local/history.json` through a single-file GitHub read; `applyIncoming` used an undefined `at` for the open file (any restore of the open file would have failed); snapshot reads are now serialised. GH-10 real run 15/15 (section 10.5). Pushed with this plan.
 - **2026-12-09, second computer (Claude):** GH-06 (`79ee367`), GH-05 (`6fb7e8e`) merged; LAN-R02 closed without code change (21.6 MiB transfer: 106–107 MiB before RC-03, 58–70 MiB after; test asserts `peak < 5 × total`); GH-07/GH-08 left as unreviewed WIP and finished on 10 Dec. `npm test` 440/1 skip/0 fail; core cargo 107; helper cargo 52.
 - **2026-12-09, owner's Mac (Claude):** all nine Rust parts merged into `latex-core`; GH-01…GH-04, GH-03 merged; fixes: the import worker dropped its message while `core.wasm` loaded (every upload/ZIP import timed out), agent names with hidden characters were refused as "No project is available", a Settings row stayed empty when TeX status settled before the tab attached, the strict-NAT test was timing-flaky. Browser suites passing then: lan-native 27, history-zip 9, p2p-room 8, agents-shared 98, lan-compile 9, native-packages 6, agents 24, pdf-word-navigation, native-host-errors, share-panel, offline-store, packages, project-library. Branch first pushed to GitHub (`64c1dd6`).

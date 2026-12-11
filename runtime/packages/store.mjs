@@ -12,6 +12,13 @@ export const MIRRORS = ["https://ftp.fau.de/ctan", "https://mirror.init7.net/cta
 const LIMIT = { catalogXz: 16 << 20, catalog: 64 << 20, archive: 64 << 20, unpacked: 256 << 20 };
 const BUNDLES = ['basic', 'recommended', 'extra'].map(name => `/recovery/busytex/texlive-${name}.txt`);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
+// SIZE-02 (a), user 11 Dec: each downloaded package is kept as 'offline' (until removed) or 'cache' (removed automatically, oldest
+// first, when cached packages pass CACHE_LIMIT or the browser's storage is nearly full). Records without `keep` predate this: offline.
+// An offline package's installed dependencies are offline too, so automatic removal never breaks a package kept offline.
+// shortcut: fixed 512 MB cache limit with no Settings control, add one if users ask.
+export const CACHE_LIMIT = 512 << 20;
+export const KEEP = Object.freeze(['cache', 'offline']);
+const keepOf = p => p.keep === 'cache' ? 'cache' : 'offline';
 
 // ---------------------------------------------------------------- IndexedDB: catalog (one record) and packages (active + previous)
 let opened = null;
@@ -107,14 +114,15 @@ export async function resolve(files, projectPaths = new Set()) {
 // ---------------------------------------------------------------- install / uninstall
 let installing = null;
 /** Installs `names` and their missing dependencies as one set: all activate together or nothing changes. */
-export async function install(names, { signal, progress = () => {} } = {}) {
+export async function install(names, { signal, progress = () => {}, keep = 'offline' } = {}) {
+  if (!KEEP.includes(keep)) throw Error('Choose Cache or Offline');
   if (installing) throw Error('Another installation is running; wait for it or cancel it');
   const mine = installing = (async () => {
     const cat = await catalog(); if (!cat) throw Error('Refresh the package list first (needs a connection)');
     if (!names.every(n => NAME.test(n))) throw Error('Invalid package name');
     const installed = new Map((await read('packages')).map(p => [p.name, p]));
     const plan = closure(cat.db, names, n => cat.bundled.has(n) || installed.get(n)?.current.revision === cat.db.get(n)?.revision);
-    if (!plan.install.length) return [];   // already installed at this revision: no download, no write
+    if (!plan.install.length) { if (keep === 'offline') for (const n of names) if (installed.has(n)) await setKeep(n, 'offline'); return []; }   // already installed at this revision: no download; an Offline choice still applies
     if (plan.blocked.length) throw Error('Cannot install: ' + plan.blocked.map(b => `${b.name} (${b.reason})`).join('; '));
     const staged = [];
     for (const [i, pkg] of plan.install.entries()) {
@@ -131,8 +139,10 @@ export async function install(names, { signal, progress = () => {} } = {}) {
     signal?.throwIfAborted();
     progress('Activating…');
     const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
-    for (const next of staged) store.put({ name: next.name, current: { ...next, installedAt: Date.now() }, previous: installed.get(next.name)?.current ?? null });
+    for (const next of staged) { const was = installed.get(next.name); store.put({ name: next.name, keep: was && keepOf(was) === 'offline' ? 'offline' : keep, current: { ...next, installedAt: Date.now() }, previous: was?.current ?? null }); }
     await done(tx); compileSetCache = null;
+    if (keep === 'offline') { for (const n of names) await setKeep(n, 'offline'); persist(); }
+    await evict({ keepNames: staged.map(p => p.name) }).catch(() => {});   // never fails an installation that succeeded
     return staged.map(({ name, revision, size }) => ({ name, revision, size }));
   })();
   try { return await mine; } finally { if (installing === mine) installing = null; }
@@ -140,7 +150,7 @@ export async function install(names, { signal, progress = () => {} } = {}) {
 /** Packages installed here and which installed packages depend on each. */
 export async function installed() {
   const all = await read('packages'), cat = await catalog();
-  return all.map(p => ({ name: p.name, revision: p.current.revision, size: p.current.size, license: p.current.license, hasPrevious: !!p.previous,
+  return all.map(p => ({ name: p.name, keep: keepOf(p), revision: p.current.revision, size: p.current.size, license: p.current.license, hasPrevious: !!p.previous,
     neededBy: all.filter(q => q.name !== p.name && cat?.db.get(q.name)?.depends.includes(p.name)).map(q => q.name) })).sort((a, b) => a.name.localeCompare(b.name));
 }
 export async function uninstall(name, { compiling = false } = {}) {
@@ -152,8 +162,46 @@ export async function uninstall(name, { compiling = false } = {}) {
 export async function rollback(name) {
   const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages'), p = await request(store.get(name));
   if (!p?.previous) throw Error('There is no earlier version to go back to');
-  store.put({ name, current: p.previous, previous: null }); await done(tx); compileSetCache = null;
+  store.put({ name, keep: keepOf(p), current: p.previous, previous: null }); await done(tx); compileSetCache = null;
 }
+
+/** Installed packages that `name` depends on, directly or not (by the catalog; without one, none are known). */
+function dependencies(name, all, cat) {
+  const have = new Map(all.map(p => [p.name, p])), seen = new Set(), queue = [name];
+  while (queue.length) for (const d of cat?.db.get(queue.shift())?.depends ?? []) if (have.has(d) && !seen.has(d)) { seen.add(d); queue.push(d); }
+  return [...seen];
+}
+/** Cache or Offline for one installed package. Offline also makes its installed dependencies offline; Cache is refused while an offline package needs it. */
+export async function setKeep(name, keep) {
+  if (!KEEP.includes(keep)) throw Error('Choose Cache or Offline');
+  const all = await read('packages'), cat = await catalog(), p = all.find(x => x.name === name); if (!p) throw Error(`${name} is not installed`);
+  if (keep === 'cache') { const by = all.filter(q => keepOf(q) === 'offline' && dependencies(q.name, all, cat).includes(name)).map(q => q.name); if (by.length) throw Error(`${by.join(', ')} ${by.length === 1 ? 'is' : 'are'} kept offline and need${by.length === 1 ? 's' : ''} ${name}; set ${by.length === 1 ? 'it' : 'them'} to Cache first`); }
+  const names = keep === 'offline' ? [name, ...dependencies(name, all, cat)] : [name];
+  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
+  for (const q of all) if (names.includes(q.name) && keepOf(q) !== keep) store.put({ ...q, keep });
+  await done(tx); if (keep === 'offline') persist();
+}
+/** Removes cached packages, oldest first, until the cache is under the limit and storage is not nearly full; `all: true` removes every
+ *  cached package (Clear cache). A package another remaining package needs, or one just installed, stays. Returns the removed names. */
+export async function evict({ all: everything = false, keepNames = [], compiling = false } = {}) {
+  if (compiling || installing && !keepNames.length) return [];   // a running compile or another installation keeps its packages
+  const all = await read('packages'), cat = await catalog(), removed = [];
+  const cached = all.filter(p => keepOf(p) === 'cache' && !keepNames.includes(p.name)).sort((a, b) => a.current.installedAt - b.current.installedAt);
+  let total = all.filter(p => keepOf(p) === 'cache').reduce((s, p) => s + p.current.size, 0);
+  const estimate = await navigator.storage?.estimate?.().catch(() => null), full = () => estimate?.quota && estimate.usage > 0.9 * estimate.quota;
+  for (const p of cached) {
+    if (!everything && total <= CACHE_LIMIT && !full()) break;
+    const left = all.filter(q => q.name !== p.name && !removed.includes(q.name));
+    if (left.some(q => dependencies(q.name, left, cat).includes(p.name) && !(everything && keepOf(q) === 'cache'))) continue;
+    removed.push(p.name); total -= p.current.size; if (estimate) estimate.usage -= p.current.size;
+  }
+  if (!removed.length) return removed;
+  const tx = (await db()).transaction('packages', 'readwrite'), store = tx.objectStore('packages');
+  for (const name of removed) store.delete(name);
+  await done(tx); compileSetCache = null; return removed;
+}
+/** Asks the browser not to clear this extension's storage on its own; Offline packages rely on it. Refusal changes nothing else. */
+function persist() { navigator.storage?.persist?.().catch(() => {}); }
 
 // ---------------------------------------------------------------- what a compile receives
 let compileSetCache = null;

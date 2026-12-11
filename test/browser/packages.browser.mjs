@@ -97,13 +97,13 @@ try {
 
   // ---- PKG-T03 refusals before a good install
   await context.route('**/archive/accents.tar.xz', async route => { const r = await route.fetch(), b = Buffer.from(await r.body()); b[100] ^= 1; await route.fulfill({ response: r, body: b }); });
-  await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Confirm install' }).click();
+  await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Download for offline' }).click();
   await until(async () => /not the version in the package list/.test(await note_(page).innerText()), 'tampered archive refused', 60000); await context.unroute('**/archive/accents.tar.xz');
   assert.deepEqual(await installed(page), []); assert.match(await pane(page).locator('ul[aria-label="Installed packages"]').innerText(), /Nothing installed yet/); note('PKG-T03: altered archive bytes are refused; nothing installed');
-  await context.setOffline(true); await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Confirm install' }).click();
+  await context.setOffline(true); await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Download for offline' }).click();
   await until(async () => /Could not reach a TeX Live mirror/.test(await note_(page).innerText()), 'offline refused'); await context.setOffline(false); note('PKG-T03: offline install is refused with the reason');
   let release; await context.route('**/archive/accents.tar.xz', async route => { await new Promise(r => { release = r; }); await route.continue().catch(() => {}); });
-  await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Confirm install' }).click();
+  await requirement(page, 'accents.sty').getByRole('button', { name: 'Install' }).click(); await requirement(page, 'accents.sty').getByRole('button', { name: 'Download for offline' }).click();
   await until(async () => /Downloading accents/.test(await note_(page).innerText()), 'download started');
   const second = await page.evaluate(() => import('/extension/packages/store.mjs').then(m => m.install(['algxpar'])).then(() => 'installed', e => e.message)); assert.match(second, /Another installation is running/);
   await note_(page).getByRole('button', { name: 'Cancel' }).click(); release?.(); await until(async () => /Canceled; nothing was changed/.test(await note_(page).innerText()), 'cancel');
@@ -121,7 +121,7 @@ try {
   const t1 = Date.now(), b1 = measures.downloadedBytes ?? 0;
   await pane(page).locator('#setting-packages-needed').getByRole('button', { name: 'Install all missing' }).click();
   const plan = await pane(page).locator('#setting-packages-needed').innerText(); assert.match(plan, /Install accents, algxpar, .*download\)\?/);
-  await pane(page).locator('#setting-packages-needed').getByRole('button', { name: 'Confirm install' }).click();
+  await pane(page).locator('#setting-packages-needed').getByRole('button', { name: 'Download for offline' }).click();
   await until(async () => { await sample(page); if ((await installed(page)).includes('algxpar') && !(await note_(page).innerText())) return true; throw Error(await note_(page).innerText()); }, 'installed', 180000);
   measures.installMs = Date.now() - t1; measures.installBytes = (measures.downloadedBytes ?? 0) - b1; const list = await installed(page);
   assert.ok(list.includes('accents') && list.includes('algxpar') && list.length >= 3, list.join(',')); note('PKG-T02: Install all missing installs accents, algxpar and its missing dependencies as one set', `${list.join(', ')}; ${measures.installMs} ms, ${measures.installBytes} B`);
@@ -170,6 +170,18 @@ try {
   measures.warmRegression = +(median(packagedWarm) / median(plainWarm) - 1).toFixed(3); note('warm compile of the same plain document with packages installed', `median ${median(plainWarm)} → ${median(packagedWarm)} ms (${(measures.warmRegression * 100).toFixed(1)}%, 3 samples each)`);
   { const close = await packagesTab(page); const count = (await installed(page)).length; await pane(page).locator('li', { has: page.locator('code', { hasText: /^accents$/ }) }).getByRole('button', { name: 'Remove' }).click();
     await until(async () => !(await installed(page)).includes('accents'), 'removed'); assert.equal((await installed(page)).length, count - 1); await close(); note('Remove deletes one package; the others stay'); }
+  { // SIZE-02 (a): Cache/Offline per package; an offline package's dependencies stay offline; Clear cache removes only cached ones
+    const out = await page.evaluate(async () => {
+      const m = await import('/extension/packages/store.mjs'), cat = await m.catalog(), keeps = async () => Object.fromEntries((await m.installed()).map(p => [p.name, p.keep]));
+      const before = await keeps(), dep = cat.db.get('algxpar').depends.find(d => d in before);
+      const refused = await m.setKeep(dep, 'cache').then(() => 'set', e => e.message);
+      await m.setKeep('algxpar', 'cache'); await m.setKeep(dep, 'cache'); const mixed = await keeps();
+      const gone = await m.evict({ all: true }); return { before, dep, refused, mixed, gone, after: await keeps() };
+    });
+    assert.ok(Object.values(out.before).every(k => k === 'offline'), JSON.stringify(out.before)); assert.ok(out.dep, 'algxpar has an installed dependency');
+    assert.match(out.refused, /algxpar is kept offline and needs/); assert.equal(out.mixed.algxpar, 'cache'); assert.equal(out.mixed[out.dep], 'cache');
+    assert.deepEqual([...out.gone].sort(), Object.keys(out.mixed).filter(n => out.mixed[n] === 'cache').sort()); assert.ok(!('algxpar' in out.after) && !(out.dep in out.after));
+    assert.ok(Object.values(out.after).every(k => k === 'offline'), 'offline packages stay'); note('SIZE-02 (a): Download for offline keeps packages offline; Cache is refused while an offline package needs it; Clear cache removes only cached packages', JSON.stringify(out.gone)); }
   assert.deepEqual(errors, [], 'no page errors');
   console.log(JSON.stringify({ packagesBrowser: { passed: results.length, measures } }));
 } catch (error) { console.log('page errors:', errors); console.log('status:', await context?.pages().at(-1)?.locator('#local-status').textContent().catch(() => null)); throw error; } finally {
