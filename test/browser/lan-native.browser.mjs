@@ -95,7 +95,7 @@ try {
   for (const [path, bytes] of Object.entries(fixture)) assert.equal(ownerFiles[path], sha(bytes), path);
   const projectBytes = Object.values(ownerFiles).reduce((n, d) => n + Number(d.split(':')[1]), 0);
   // ---- Share on this network
-  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim() || (await owner.locator('#local-status').getAttribute('data-error')) === 'true', 'share link or error');
   assert.equal(await panel.count(), 1, await owner.locator('#local-status').textContent());
@@ -201,7 +201,7 @@ try {
   const again = await ownerContext.newPage(); await again.goto(projectUrl); await editorOf(again).waitFor({ timeout: 60000 });
   assert.equal(await docOf(again), ownerText); note('owner data intact after host loss');
   // ---- rejoin: new room, new passcode; the old code no longer works; the participant gets the owner's current text
-  await again.getByRole('button', { name: 'Share on this network' }).click(); await again.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await again.getByRole('button', { name: 'Share on this network' }).click(); await again.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await again.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const panel2 = again.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel2.locator('code').nth(0).textContent()).trim(), 'second share link');
   const link2 = (await panel2.locator('code').nth(0).textContent()).trim(), passcode2 = (await panel2.locator('code').nth(1).textContent()).trim();
@@ -278,7 +278,7 @@ try {
     await until(async () => (await panel2.locator('code').nth(1).textContent()).trim() !== passcode2, 'new code after Remove');
     // the list, not the whole panel: the status line names the removed person on purpose
     await until(async () => !(await panel2.locator('ul').textContent()).includes('Temp'), 'Temp no longer listed');
-    await until(async () => /removed you/i.test(await temp.locator('[role=alert]').textContent()), 'Temp is told it was removed and is locked out');
+    await until(async () => /You were removed from .* by Owner/.test(await temp.locator('[role=alert]').textContent()) && await temp.getByRole('button', { name: 'Back to my projects' }).count() === 1, 'Temp is told it was removed and is locked out');
     const late = await ctx.newPage(); await late.goto(link2);
     await late.getByLabel('Passcode').fill(passcode2); await late.getByLabel('Your name for this session').fill('Temp again'); await late.getByRole('button', { name: 'Join' }).click();
     await until(async () => /replaced/i.test(await late.locator('.lan-panel [role=status]').textContent()), 'old code refused after Remove'); await ctx.close();
@@ -291,7 +291,7 @@ try {
   // ---- S2-05 lock and reconcile dialogs: two host losses with the
   // owner editing while the participant is away; the lock offers Rejoin/Leave and covers the editor; a new room then asks keep or discard.
   { const share = async page => {
-      await page.getByRole('button', { name: 'Share on this network' }).click(); await page.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click(); const p = page.getByRole('dialog', { name: 'Share on this network' });
+      await page.getByRole('button', { name: 'Share on this network' }).click(); await page.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await page.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click(); const p = page.getByRole('dialog', { name: 'Share on this network' });
       await until(async () => (await p.locator('code').nth(0).textContent()).trim(), 'share link');
       return { link: (await p.locator('code').nth(0).textContent()).trim(), code: (await p.locator('code').nth(1).textContent()).trim() };
     };
