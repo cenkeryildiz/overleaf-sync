@@ -48,6 +48,7 @@ try {
   await owner.locator('#local-share').click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('button', { name: /^Over the internet/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Internet room' }); await panel.waitFor();
   const link = await panel.locator('code').first().getAttribute('title'), passcode = await panel.locator('.lan-pass').textContent();
+  assert.equal(await owner.locator('#local-share .olx-button-label').textContent(), 'Share'); // an owner alone right after sharing is not offline
   const start = performance.now();
   stage = 'join';
   await guest.goto(link); await guest.getByRole('textbox', { name: 'Passcode', exact: true }).fill(passcode);
@@ -77,6 +78,7 @@ try {
   const handover = performance.now(); await ownerContext.close();
   stage = 'handover';
   await memberPanel.getByText('This computer coordinates the room now.', { exact: false }).waitFor();
+  await guest.locator('#local-share .olx-button-label').filter({ hasText: /^Offline · syncs when someone joins$/ }).waitFor(); // S4-07: alone after others were here
   await append(guest, '\n% after handover');
   assert.equal(await text(guest), expected + '\n% after handover');
   assert.deepEqual(external, []);
