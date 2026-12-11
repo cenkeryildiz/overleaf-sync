@@ -69,7 +69,7 @@ try {
   await context.route('**/*', route => { if (/^(https?|wss?):/.test(route.request().url())) { external.push(route.request().url().slice(0, 80)); return route.abort(); } return route.continue(); }); await context.setOffline(true);
   let page = watch(await context.newPage()); await one.start(); await two.start();
   await page.goto(root + '/extension/index.html'); await page.waitForURL(/project-workspace/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Agents'); await page.getByRole('button', { name: 'Create local project', exact: true }).click();
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Agents'); await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editor(page).waitFor({ timeout: 60000 }); await page.locator('.textLayer span').filter({ hasText: 'Hello world.' }).first().waitFor({ timeout: 120000 });
   await page.locator('button.compile-dropdown-toggle').click(); await page.getByRole('menuitem', { name: 'Off', exact: true }).click();
   await put(page, base); await saved(page, base);

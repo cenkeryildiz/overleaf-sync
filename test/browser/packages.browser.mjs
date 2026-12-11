@@ -50,7 +50,7 @@ const requirement = (page, file) => pane(page).locator('li', { has: page.locator
 const installed = page => pane(page).locator('ul[aria-label="Installed packages"] li code').allTextContents();
 async function newProject(page, name, text) {
   await page.goto(`chrome-extension://${id}/extension/index.html`); await page.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill(name); await page.getByRole('button', { name: 'Create local project', exact: true }).click();
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill(name); await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(page).waitFor({ timeout: 60000 }); await setDoc(page, text); await until(async () => (await files(page))['main.tex'] === text, 'saved');
 }
 

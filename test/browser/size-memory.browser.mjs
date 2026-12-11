@@ -64,7 +64,7 @@ try {
   };
   phase = 'cold-first-pdf';
   await page.goto(root + '/extension/index.html'); await page.waitForURL(root + '/recovery/project-workspace.html');
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Size fixture');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Size fixture');
   const initial = performance.now();
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   const editor = page.getByRole('textbox', { name: /^Source Editor/ }); await editor.waitFor({ timeout: 60000 });

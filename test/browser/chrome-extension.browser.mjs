@@ -52,13 +52,13 @@ try {
   await page.goto(root + '/extension/index.html');
   assert.equal(await page.locator('#tex-status').count(), 0);
   await page.waitForURL(root + '/recovery/project-workspace.html');
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Blank offline project');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Blank offline project');
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   const editor = page.getByRole('textbox', { name: /^Source Editor/ }); await editor.waitFor({ timeout: 45000 });
   const blankVisibleMs = performance.now() - started;
   assert((await editor.evaluate(node => node.cmView.view.state.doc.toString())).includes('Hello world.'));
   await page.goto(root + '/recovery/project-workspace.html');
-  await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(join(work, 'fixture.zip'));
+  await page.getByRole('button', { name: 'Import files or a ZIP', exact: true }).click(); await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(join(work, 'fixture.zip')); for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Imported offline project');
   const imported = performance.now();
   await page.getByRole('button', { name: 'Import local project', exact: true }).click();

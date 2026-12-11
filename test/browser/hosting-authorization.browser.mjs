@@ -454,7 +454,7 @@ try {
         console.log('Checking offline project and native file creation');
         await alice.getByRole('button', { name: 'Local only options', exact: true }).click();
         await alice.getByRole('menuitem', { name: 'Saved projects', exact: true }).click();
-        await alice.getByRole('textbox', { name: 'New local project name' }).fill('Synthetic local project');
+        await alice.getByRole('button', { name: 'Blank project', exact: true }).click(); await alice.getByRole('textbox', { name: 'New local project name' }).fill('Synthetic local project');
         await alice.getByRole('button', { name: 'Create local project', exact: true }).click();
         await nativeEditor.waitFor();
         assert((await nativeEditor.evaluate(element => element.cmView.view.state.doc.toString())).includes('Hello world.'));

@@ -95,7 +95,7 @@ try {
   await helperCall(page, 'select', { kind: 'python', path: pick(status.python, python, 'Python') }); await helperCall(page, 'select', { kind: 'r', path: pick(status.r, rscript, 'R') });
   for (const name of ['math-check', 'python-analysis', 'r-analysis']) await helperCall(page, 'feature', { name, on: true });
   await page.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic research project');
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic research project');
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(page).waitFor({ timeout: 60000 });
   for (const [path, text] of [['data/wages.csv', csv(educ, wage)], ['data/scores.csv', 'score\n' + score.join('\n') + '\n']]) assert.match(await upload(page, path, text), /^200 /, path);

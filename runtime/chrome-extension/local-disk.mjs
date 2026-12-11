@@ -148,11 +148,10 @@ export async function connect(api) {
     has: id => linked.has(id),
     status: text => linked.has(location.hash.slice(1)) ? text.replace('Saved in this browser', 'Saved to your project folder') : text,
     create: (destination, ...args) => destination === 'github' ? createGitHub(...args) : createLocal(...args),
-    async chooser(native, host, report) {
-      const requested = new URL(location.href).searchParams.get('open');
-      const button = el('button', { type: 'button', textContent: requested ? 'Choose this project’s folder' : 'Open a folder from this Mac' });
-      const note = el('p', { textContent: requested ? `Open ${requested}. Chrome will ask once for access to its project folder.` : 'Edits in folder projects save to the original files on this Mac.' });
-      host.prepend(button, note);
+    /** Drives the projects page's folder card ({button, title(text), note(text)}); a `?open=` request from Finder/VS Code retitles it. */
+    async chooser(native, card, report) {
+      const requested = new URL(location.href).searchParams.get('open'), { button } = card;
+      if (requested) { card.title('Choose this project’s folder'); card.note(`Open ${requested}. Chrome will ask once for access to its project folder.`); button.classList.add('requested'); }
       const go = id => location.assign('/recovery/native-workspace.html#' + id);
       button.onclick = async () => {
         try {
@@ -167,7 +166,7 @@ export async function connect(api) {
         if (link && await link.dir.queryPermission({ mode: 'readwrite' }) === 'granted') {
           try { go(await openFolder(link.dir, native, requested)); } catch (error) { report(error.message, true); }
         } else if (link) {
-          button.textContent = 'Allow this project folder';
+          card.title('Allow this project folder');
           button.onclick = async () => {
             try {
               if (await link.dir.requestPermission({ mode: 'readwrite' }) !== 'granted') throw Error('Folder permission was not granted; original files were not changed.');

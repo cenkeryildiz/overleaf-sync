@@ -145,54 +145,104 @@
       document.body.dataset.view = 'chooser'; chooser.hidden = false; chooser.querySelector('.chooser-inner').append(document.querySelector('#status'));
       const latest = [...saved].sort((a, b) => b.preparedAt - a.preparedAt);
       try { const settings = JSON.parse(latest.find(p => p.native)?.native.meta.find(m => m.name === 'ol-userSettings')?.content || '{}'); if (typeof settings.overallTheme === 'string') globalThis.overleafOfflineToolbar?.theme(settings.overallTheme); } catch { /* theme is cosmetic */ }
-      const template = saved.find(project => project.native);
+      const template = saved.find(project => project.native), createHost = document.querySelector('#chooser-create');
       if (template || bundled) {
-        const form = document.createElement('form'), name = document.createElement('input'), create = document.createElement('button');
-        const destination = document.createElement('select'); destination.setAttribute('aria-label', 'Save project to');
-        for (const [value, label] of [['disk', 'This Mac — choose a project folder'], ['github', 'GitHub — private repository']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; destination.append(option); }
-        let imported;
-        name.setAttribute('aria-label', 'New local project name'); name.placeholder = 'Give your project a name'; name.required = true; name.maxLength = 200;
-        create.textContent = 'Create local project';
-        const nameLabel = document.createElement('label'); nameLabel.textContent = 'Project name'; nameLabel.append(name);
-        if (bundled) { const label = document.createElement('label'); label.textContent = 'Save to'; label.append(destination); form.append(label); }
-        form.append(nameLabel, create); document.querySelector('#chooser-create').append(form);
-        const main = document.createElement('select'), compiler = document.createElement('select');
-        main.setAttribute('aria-label', 'Main document'); compiler.setAttribute('aria-label', 'Compiler');
-        for (const value of ['pdflatex', 'xelatex', 'lualatex']) { const option = document.createElement('option'); option.value = value; option.textContent = { pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX' }[value]; compiler.append(option); }
-        if (bundled) {
-          const label = document.createElement('label'); label.className = 'project-import'; label.textContent = 'Bring an existing project';
-          const input = document.createElement('input'); input.type = 'file'; input.multiple = true; input.setAttribute('aria-label', 'Open source files or a ZIP project'); const hint = document.createElement('span'); hint.textContent = 'Choose LaTeX source files or a ZIP archive'; label.append(hint, input);
-          const options = document.createElement('div'); options.hidden = true; options.append(main);
-          document.querySelector('#chooser-create').append(label, options);
-          import('/extension/github-open.mjs').then(m => document.querySelector('#chooser-create').append(m.githubProjects(api, bundled)), () => {}); // GH-04: needs the extension's helper; absent elsewhere
-          input.onchange = async () => {
-            create.disabled = true;
-            try {
-              const { readProject } = await import('/extension/imports.mjs'); imported = await readProject(input.files);
-              main.replaceChildren();
-              for (const file of imported.resources.filter(file => typeof file.content === 'string' && /\.tex$/i.test(file.path))) {
-                const option = document.createElement('option'); option.value = option.textContent = file.path; main.append(option);
-              }
-              if (!main.options.length) throw Error('The project needs a supported text .tex main document');
-              if ([...main.options].some(option => option.value === 'main.tex')) main.value = 'main.tex';
-              name.value ||= input.files[0].name.replace(/\.(zip|tex)$/i, ''); options.hidden = false; create.textContent = 'Import local project';
-              report('Choose the main document, then import. Existing projects are kept.');
-            } catch (error) { imported = undefined; report(error.message, true); }
-            finally { create.disabled = false; }
-          };
+        // New project (user design, 11 Dec 2026): start cards; Blank and Import open one dialog of steps (files → where to save → details) with Back/Next.
+        const el = (tag, props = {}, ...kids) => { const node = Object.assign(document.createElement(tag), props); node.append(...kids); return node; };
+        const ICONS = { blank: 'M12 5v14M5 12h14', import: 'M12 16V4m0 0-5 5m5-5 5 5M4 20h16', folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', github: 'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm12-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 0a9 9 0 0 1-9 9' };
+        const cards = el('div', { className: 'start-cards' }); createHost.append(cards);
+        const card = (key, title, text) => {
+          const describe = el('span', { className: 'card-text', textContent: text, id: 'card-' + key }), button = el('button', { type: 'button', className: 'start-card' });
+          const icon = el('span', { className: 'card-icon' }); icon.setAttribute('aria-hidden', 'true'); icon.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[key]}"/></svg>`; // constant markup, no data
+          const label = el('span', { className: 'card-title', textContent: title });
+          button.append(icon, label, describe); button.setAttribute('aria-label', title); button.setAttribute('aria-describedby', describe.id); cards.append(button);
+          return { button, title: text => { label.textContent = text; button.setAttribute('aria-label', text); }, note: text => { describe.textContent = text; } };
+        };
+        const blankCard = card('blank', 'Blank project', 'Start from an empty document.');
+        const importCard = bundled ? card('import', 'Import files or a ZIP', 'Bring LaTeX sources or a ZIP archive.') : null;
+        const folderCard = bundled ? card('folder', 'Open a folder from this Mac', 'Edits save to the original files on this Mac.') : null;
+        const githubCard = bundled ? card('github', 'Open from GitHub', 'A project saved in one of your private repositories.') : null;
+        if (githubCard) githubCard.button.hidden = true; // shown once the GitHub module loads (it needs the extension)
+
+        const dialog = el('dialog', { className: 'new-project' }), heading = el('h2', { id: 'new-project-title' }), progress = el('p', { className: 'step-progress' });
+        dialog.setAttribute('aria-labelledby', heading.id);
+        const close = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' }); close.setAttribute('aria-label', 'Close'); close.onclick = () => dialog.close();
+        const form = el('form', { method: 'dialog', noValidate: true }), body = el('div', { className: 'step-body' }), footer = el('div', { className: 'step-footer' });
+        const back = el('button', { type: 'button', className: 'ghost', textContent: 'Back' }), next = el('button', { type: 'button', className: 'primary', textContent: 'Next' }), create = el('button', { type: 'submit', className: 'primary', textContent: 'Create local project' });
+        footer.append(back, el('span', { className: 'spacer' }), next, create); form.append(body, footer);
+        dialog.append(el('div', { className: 'dialog-head' }, el('div', {}, progress, heading), close), form); document.body.append(dialog);
+
+        // Step: files (import only)
+        const input = el('input', { type: 'file', multiple: true }); input.setAttribute('aria-label', 'Open source files or a ZIP project');
+        const drop = el('label', { className: 'drop-zone' }, el('strong', { textContent: 'Choose files' }), el('span', { textContent: 'LaTeX sources or one ZIP archive. Existing projects are kept.' }), input);
+        const picked = el('p', { className: 'step-note', role: 'status' });
+        const filesStep = el('section', {}, drop, picked);
+        // Step: where to save (a radio group; Mac first)
+        const destinations = el('div', { className: 'choice-tiles', role: 'radiogroup' }); destinations.setAttribute('aria-label', 'Save project to');
+        const destination = { value: 'disk' };
+        for (const [value, title, text] of [['disk', 'This Mac', 'Choose a project folder. Your .tex files are ordinary files there.'], ['github', 'GitHub', 'A new private repository. No local .tex copy.']]) {
+          const radio = el('input', { type: 'radio', name: 'destination', value, checked: value === 'disk' }); radio.onchange = () => { destination.value = value; };
+          destinations.append(el('label', { className: 'choice-tile' }, radio, el('span', {}, el('strong', { textContent: title }), el('span', { textContent: text }))));
         }
+        const saveStep = el('section', {}, destinations);
+        // Step: details
+        const name = el('input', { placeholder: 'Give your project a name', required: true, maxLength: 200 }); name.setAttribute('aria-label', 'New local project name');
+        const main = el('select'), compiler = el('select'); main.setAttribute('aria-label', 'Main document'); compiler.setAttribute('aria-label', 'Compiler');
+        for (const value of ['pdflatex', 'xelatex', 'lualatex']) compiler.append(el('option', { value, textContent: { pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX' }[value] }));
+        const mainField = el('label', { className: 'field', textContent: 'Main document' }, main);
+        const detailsStep = el('section', {}, el('label', { className: 'field', textContent: 'Project name' }, name), ...(bundled ? [el('label', { className: 'field', textContent: 'Compiler' }, compiler), mainField] : []));
+
+        let imported, steps = [], at = 0;
+        const TITLES = new Map([[filesStep, 'Choose files'], [saveStep, 'Where to save'], [detailsStep, 'Details']]);
+        const show = () => {
+          const step = steps[at]; body.replaceChildren(step);
+          heading.textContent = TITLES.get(step); progress.textContent = steps.length > 1 ? `Step ${at + 1} of ${steps.length}` : '';
+          back.hidden = at === 0; next.hidden = step === detailsStep; create.hidden = step !== detailsStep;
+          next.disabled = step === filesStep && !imported; mainField.hidden = !imported;
+          create.textContent = imported ? 'Import local project' : 'Create local project';
+          (step.querySelector('input:checked, input:not([type=file]), select') ?? (step === filesStep ? input : next)).focus();
+        };
+        const open = mode => {
+          imported = undefined; input.value = ''; picked.textContent = ''; name.value = ''; create.disabled = false;
+          steps = mode === 'import' ? [filesStep, saveStep, detailsStep] : bundled ? [saveStep, detailsStep] : [detailsStep]; at = 0;
+          dialog.showModal(); show();
+        };
+        back.onclick = () => { at = Math.max(0, at - 1); show(); };
+        next.onclick = () => { if (!next.disabled) { at = Math.min(steps.length - 1, at + 1); show(); } };
+        form.addEventListener('keydown', event => { if (event.key === 'Enter' && !next.hidden && event.target.tagName !== 'BUTTON') { event.preventDefault(); next.click(); } }); // Enter moves on; on Details it submits
+        blankCard.button.onclick = () => open('blank');
+        if (importCard) importCard.button.onclick = () => open('import');
+        input.onchange = async () => {
+          next.disabled = true; imported = undefined;
+          try {
+            const { readProject } = await import('/extension/imports.mjs'); const read = await readProject(input.files);
+            main.replaceChildren(...read.resources.filter(file => typeof file.content === 'string' && /\.tex$/i.test(file.path)).map(file => el('option', { value: file.path, textContent: file.path })));
+            if (!main.options.length) throw Error('The project needs a supported text .tex main document');
+            if ([...main.options].some(option => option.value === 'main.tex')) main.value = 'main.tex';
+            imported = read; name.value ||= input.files[0].name.replace(/\.(zip|tex)$/i, '');
+            picked.textContent = `${read.resources.length} file${read.resources.length === 1 ? '' : 's'} ready. Choose the main document under Details.`; picked.dataset.error = 'false';
+          } catch (error) { picked.textContent = error.message; picked.dataset.error = 'true'; }
+          finally { show(); }
+        };
         form.onsubmit = async event => {
-          event.preventDefault(); create.disabled = true;
+          event.preventDefault(); if (!name.value.trim()) { name.focus(); name.reportValidity(); return; }
+          create.disabled = true;
           try {
             const id = bundled ? await globalThis.overleafLocalDisk.create(destination.value, bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
               imported ? main.value : 'main.tex', compiler.value, imported?.folders || []) : await api.blank(template.id, name.value);
             if (bundled && imported?.history) await import('/extension/history.mjs').then(async m => m.restore(id, (await api.read(id)).files, imported.history)).catch(() => {}); // a project without history is still imported
             location.assign('/recovery/native-workspace.html#' + id);
           }
-          catch (error) { report(error.message, true); create.disabled = false; }
+          catch (error) { dialog.close(); report(error.message, true); create.disabled = false; }
         };
+        if (githubCard) import('/extension/github-open.mjs').then(m => { // GH-04: needs the extension's helper; absent elsewhere
+          const finder = m.githubProjects(api, bundled), panel = el('dialog', { className: 'new-project' }), title = el('h2', { id: 'github-title', textContent: 'Open from GitHub' }), shut = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' });
+          panel.setAttribute('aria-labelledby', title.id); shut.setAttribute('aria-label', 'Close'); shut.onclick = () => panel.close();
+          panel.append(el('div', { className: 'dialog-head' }, el('div', {}, title), shut), el('div', { className: 'step-body' }, finder)); document.body.append(panel);
+          githubCard.button.hidden = false; githubCard.button.onclick = () => { panel.showModal(); finder.querySelector('button')?.focus(); };
+        }, () => {});
+        if (folderCard) await globalThis.overleafLocalDisk.chooser(bundled, folderCard, report);
       }
-      if (bundled) await globalThis.overleafLocalDisk.chooser(bundled, document.querySelector('#chooser-create'), report);
       const size = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
       document.querySelector('#project-count').textContent = String(latest.length);
       for (const project of latest) {

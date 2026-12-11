@@ -109,8 +109,9 @@ try {
   assert.match(page.url(),/project-workspace/);
   console.log('Outside edit and browser recovery both preserved on save and reopen');
   await page.goto(base+'/recovery/project-workspace.html');
-  await page.getByRole('textbox',{name:'New local project name',exact:true}).fill('First save location');
-  assert.deepEqual(await page.getByRole('combobox',{name:'Save project to',exact:true}).locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['disk','github']);
+  await page.getByRole('button', { name: 'Blank project', exact: true }).click();
+  assert.deepEqual(await page.getByRole('radiogroup',{name:'Save project to',exact:true}).locator('input').evaluateAll(nodes=>nodes.map(n=>[n.value,n.checked])),[['disk',true],['github',false]]);
+  await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox',{name:'New local project name',exact:true}).fill('First save location');
   await page.getByRole('button',{name:'Create local project',exact:true}).click();
   await chooseFolder(fresh); await page.waitForURL(/native-workspace\.html#/,{timeout:30000});
   assert.notEqual(new URL(page.url()).hash,projectID);

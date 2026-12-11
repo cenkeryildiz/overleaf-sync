@@ -26,7 +26,7 @@ const open = async path => { context = await launch(path); await context.route('
 const editor = page => page.getByRole('textbox', { name: /^Source Editor/ });
 const shown = page => editor(page).evaluate(n => n.cmView.view.state.doc.toString());
 const until = async (test, what, ms = 15000) => { const end = Date.now() + ms; for (;;) { if (await Promise.resolve(test()).catch(() => false)) return; if (Date.now() > end) throw Error('Timed out: ' + what); await new Promise(r => setTimeout(r, 60)); } };
-const importZip = async (page, root, path, name) => { await page.goto(root + '/recovery/project-workspace.html'); await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(path);
+const importZip = async (page, root, path, name) => { await page.goto(root + '/recovery/project-workspace.html'); await page.getByRole('button', { name: 'Import files or a ZIP', exact: true }).click(); await page.getByLabel('Open source files or a ZIP project', { exact: true }).setInputFiles(path); for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill(name); await page.getByRole('button', { name: 'Import local project', exact: true }).click(); await editor(page).waitFor({ timeout: 60000 }); await page.waitForTimeout(500); };
 // what the app stored for the open project, in a form that does not depend on this browser's keys: entries by content, authorship by path
 const stored = page => page.evaluate(async () => {

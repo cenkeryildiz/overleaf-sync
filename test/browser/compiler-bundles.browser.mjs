@@ -23,7 +23,7 @@ try {
   const deadline = setTimeout(() => context.close(), 180000);
   try {
     await page.goto(`chrome-extension://${id}/extension/index.html`);
-    await page.getByRole('textbox', { name: 'New local project name', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Blank project', exact: true }).waitFor();
     const source = String.raw`\documentclass{article}
 \usepackage{tikz}
 \usepackage[backend=biber]{biblatex}

@@ -90,7 +90,7 @@ try {
   const owner = await ownerContext.newPage(); owner.on('pageerror', e => errors.push('owner: ' + e.message.slice(0, 200)));
   await owner.goto(root + '/extension/index.html');
   await owner.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group bibliography');
+  await owner.getByRole('button', { name: 'Blank project', exact: true }).click(); await owner.getByRole('button', { name: 'Next', exact: true }).click(); await owner.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic group bibliography');
   await owner.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(owner).waitFor({ timeout: 60000 });
   // multi-file source with math and a BibTeX bibliography; the owner uploads the second file and the .bib
