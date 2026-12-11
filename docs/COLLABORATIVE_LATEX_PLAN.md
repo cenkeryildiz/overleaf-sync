@@ -50,7 +50,7 @@ For a Claude or Codex agent on a computer other than the owner's Mac.
 
 **Claiming and pushing back.** Claim an item by adding a line under Claims (item, computer, date/time with timezone), commit and push to `work/agents-20261201` before starting; if the push is rejected, pull and look again. Work on `work/<item>-<yyyymmdd>`; when checks pass, merge into `work/agents-20261201` (`--no-ff`; module lists in `package.json`/`package.mjs` usually need both sides), rerun `npm test`, scan, push. Never force-push. Then write one checkpoint entry in section 15 and mark the claim done.
 
-**Claims:** none open.
+**Claims:** DESKTOP-01 — Codex, owner Mac, 2026-12-11T19:41:30+01:00; working tree `/private/tmp/latex-local-desktop`, branch `work/desktop-open-20261211`. Implement original-file opening/saving and desktop/VS Code defaults; preserve installed data and other feature work.
 
 ## 4. Binding rules
 
@@ -523,3 +523,20 @@ P2P-HANDOVER-01/P2P-FINAL-01 (P2P-T05–T08, SU-04/05/07/09–12): loss-free han
 | 10 | handover | `R7-POOL` | R7 | Gate ID retained for validator compatibility; no worker pool. Coordinator loss and fork reunion lose or duplicate no edits with explicit reconciliation; packaged two-network device, security and licence checks pass. |
 | 11 | release | `RELEASE-CHECK` | R0, R1, R2, R3, R4, R5, R6, R7 | Exact tested artifacts/source and recoverable rollback; applicable regressions, security/license review and honest unresolved limits; no skipped required checks. |
 <!-- gate-index:end -->
+
+
+## DESKTOP-01 — Open original .tex files in Chrome (active 2026-12-11T19:41:30+01:00)
+
+User explicitly chose opening in Chrome through LaTeX Local from Finder/VS Code, and clarified that Chrome edits must update the original local .tex. This authorizes this scoped integration/default setup; no release/main push, unrelated product upgrade or user-project mutation tests. Current app is browser-copy-only; installed source notice names f624530 (plan's newer installed-build claim is not verified). Default Google Chrome saved metadata has no manifest/path for the LaTeX Local entry, so actual extension loading must be verified before default activation. Settings currently use LaTeX Workshop and external PDF via VS Code; preserve PDF settings and existing recipes.
+
+Design choice: standard Chrome File System Access API and persistent directory handles (IndexedDB) rather than a new native filesystem server/helper, Rust protocol or VS Code extension. Chrome may require the person to approve a project folder; never bypass that permission. Swift is selected for the tiny macOS document-opening app because AppKit/LaunchServices directly supplies document events and registration without new dependencies. VS Code's existing LaTeX Workshop gets an additional default recipe invoking that app with %DOC_EXT%; retain old recipes and prevent automatic build/open loops. Source licensing and third-party obligations stay intact.
+
+Scope: new browser disk module + folder-opening UI; wait for its setup in project-store/native workspace/library; package inclusion; Swift launcher/installer; focused data-integrity and browser tests. Native helper, compilers, upstream CE+ bundles, sharing/GitHub features and project source remain unchanged. Disk writes only to explicitly selected folders, using atomic file streams and original-content checks; detected concurrent disk changes stop saving while preserving browser text. Existing source edits are supported; structural edits must never silently delete original files. No credentials/session tokens in URLs or logs; a file-opening URL carries a local path only. Import filters exclude dotfiles, keys/configs/build output and unrelated data; bounded sizes, safe relative paths and original byte preservation apply.
+
+Steps (implementation target 30 min; focused checks 10 min; install/default checks 10 min):
+- DO-01: implement full local-folder open + original-source save, permissions, repeated open and conflict handling; launcher and scoped VS Code integration. Reuse project import/store validation and existing UI. On failure keep previous browser-only behaviour and original files; no default activation yet.
+- DO-02: after implementation, use a synthetic folder and disposable profile to verify actual permissioned disk read/write, second-file dependencies, repeat-open identity, reload, denied permission, malformed paths and concurrent disk edits. Add one small meaningful test for path/conflict logic and run affected regressions + required npm checks. No real project writes. Compare source-only save/open latency and artifact size proportionally; do not claim unmeasured gains. If API is unsupported, stop dependent default activation and record the actual limitation.
+- DO-03: build/review launcher, stage an installed-package delta (not unrelated pending features), verify recoverable original files/registration/settings, then apply the explicitly requested setup. Keep extension ID/data and existing PDF defaults. Verify Finder .tex association and LaTeX Workshop recipe using a synthetic file. Chrome's required folder grant/extension-loading step must remain explicit if it cannot be performed by the agent.
+- DO-04: run publish security checks over new history/diff and distributed outputs, commit/push scoped source on the work branch, merge back per claim rules when safe, verify remote source, remove task-created build/profile outputs and completed worktree. No release/deployment. Keep a required rollback only while active acceptance needs it.
+
+Checkpoint: claimed in canonical owner plan; implementation not started. Worktree `/private/tmp/latex-local-desktop` created from e3d0cae, no process/server running. No user settings, file associations, original sources or installed package changed. Next: commit/scan/push claim on work/agents-20261201, bring claim into work branch, then implement DO-01. No extra agents authorized.
