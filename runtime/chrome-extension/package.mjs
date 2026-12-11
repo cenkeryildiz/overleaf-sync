@@ -107,6 +107,8 @@ function inspect(directory) {
     else if (/\.map$/.test(entry.name) || test.test(path.slice(destination.length + 1))) { unlinkSync(path); removed.push(path.slice(destination.length + 1)); }
     else {
       assert(!/^\.env|\.(?:pem|key|bak|old|tgz|zip)$|^kc\.lic$|credential/i.test(entry.name), 'Unexpected private, backup or archive file');
+      // an inline map carries the original sources; a plain reference to a removed .map file is harmless
+      if (/\.(?:[cm]?js|css)$/.test(entry.name)) assert(!readFileSync(path).includes('sourceMappingURL=data:'), 'Inline source map in ' + path.slice(destination.length + 1));
       bytes += lstatSync(path).size; files++;
     }
   }

@@ -903,9 +903,13 @@ try {
     } catch (error) { status(error.message, true); }
   };
   // S4-07: an internet room with nobody else online shows only in the Share pill; the person edits this copy and it syncs at the next meeting.
+  // Only a coordinator holding the room after others were here is "offline": not an owner who just shared, and not a participant reconnecting (its online list is empty then).
+  let seenOthers = false;
   const sharePill = () => {
     const room = joined?.room ?? lan?.internetRoom, label = document.querySelector('#local-share .olx-button-label'), button = label?.closest('button'); if (!label) return;
-    const alone = !!room && !!lan && room.role !== 'none' && [...room.online].every(name => name === room.members.find(member => member.key === room.me)?.name);
+    const me = room?.members.find(member => member.key === room.me)?.name, online = room ? [...room.online] : [];
+    if (online.some(name => name !== me)) seenOthers = true;
+    const alone = !!room && !!lan && room.role === 'coordinator' && seenOthers && online.every(name => name === me);
     label.textContent = alone ? 'Offline · syncs when someone joins' : 'Share';
     button.title = alone ? 'Nobody else is online. You are editing your own copy; it syncs at the next meeting, when someone joins this room.' : '';
   };
