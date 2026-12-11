@@ -5,8 +5,9 @@ import {patchSynctex,patchPdfViewer} from '../../runtime/synctex-selection/apply
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
+import {withSyntheticAccounts} from './synthetic-accounts.mjs';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
-const base='http://127.0.0.1:8080',work=mkdtempSync(join(tmpdir(),'overleaf-synctex-')),name='SyncTeX-'+Date.now();
+const base=process.env.HOSTING_TEST_BASE||'http://127.0.0.1:8080',work=mkdtempSync(join(tmpdir(),'overleaf-synctex-')),name='SyncTeX-'+Date.now();
 const tex=String.raw`\documentclass{article}
 \usepackage{amsmath}
 \begin{document}
@@ -18,14 +19,15 @@ const tex=String.raw`\documentclass{article}
 \end{document}
 `;
 writeFileSync(join(work,'main.tex'),tex);execFileSync('/usr/bin/zip',['-q',join(work,name+'.zip'),'main.tex'],{cwd:work});
+await withSyntheticAccounts(async([alice])=>{
 const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});let projectUrl;
 try{
  const c=await browser.newContext({viewport:{width:1600,height:1000},serviceWorkers:'block'});await c.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  if(process.env.SYNC_PROFILE==='refined')await c.route('**/js/codemirror-editor-57ce7aa576296ae31fad.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:patchSynctex(await response.text(),readFileSync(new URL('../../runtime/synctex-selection/refine.js',import.meta.url),'utf8'))})});
  if(process.env.SYNC_PROFILE==='refined')await c.route('**/js/pdf-js-viewer-108321e8423f4015bf44.js',async route=>{const response=await route.fetch();await route.fulfill({response,body:patchPdfViewer(await response.text())})});
  const p=await c.newPage();p.setDefaultTimeout(15000);
- await p.goto(base+'/login');await p.locator('input[name=email]').fill('alice@example.test');await p.locator('input[name=password]').fill(process.env.OVERLEAF_TEST_ALICE_PASSWORD);await p.getByRole('button',{name:/^Login/}).click();await p.waitForURL(base+'/project');
- await p.getByRole('button',{name:'New project',exact:true}).click();await p.getByText('Existing project (.zip)',{exact:true}).click();await p.locator('input[type=file]').first().setInputFiles(join(work,name+'.zip'));await p.waitForURL(/\/project\/[a-f0-9]+/);projectUrl=p.url();console.log('Synthetic project: '+projectUrl);
+ await p.goto(base+'/login');await p.locator('input[name=email]').fill(alice.email);await p.locator('input[name=password]').fill(alice.password);await p.getByRole('button',{name:/^Login/}).click();await p.waitForURL(base+'/project');
+ await p.getByRole('button',{ name: /^(New project|Create a new project)$/ }).click();await p.getByText('Existing project (.zip)',{exact:true}).click();await p.locator('input[type=file]').first().setInputFiles(join(work,name+'.zip'));await p.waitForURL(/\/project\/[a-f0-9]+/);projectUrl=p.url();console.log('Synthetic project: '+projectUrl);
  await p.waitForFunction(()=>[...document.querySelectorAll('.textLayer')].some(e=>e.textContent.includes('RowThree')));
  await p.evaluate(()=>document.addEventListener('dblclick',()=>{globalThis.pdfSelected=window.getSelection()?.toString()},true));
  const samples=[];
@@ -40,3 +42,4 @@ try{
  }
  console.log(JSON.stringify({samples,browser:browser.version(),projectUrl}));
 }finally{await browser.close();rmSync(work,{recursive:true,force:true});if(projectUrl)console.log('Retain for scoped cleanup: '+projectUrl)}
+},2,process.env.HOSTING_APP_CONTAINER||'sharelatex');

@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { withSyntheticAccounts } from './synthetic-accounts.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const url = process.env.OVERLEAF_TEST_PROJECT_URL;
-assert(url?.startsWith('http://127.0.0.1:8080/project/'), 'Designate the disposable copy explicitly');
-const base = new URL(url).origin, browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH });
+const base = process.env.HOSTING_TEST_BASE || 'http://127.0.0.1:8080', work = fs.mkdtempSync(join(tmpdir(), 'hybrid-preview-'));
+// A fresh synthetic account owns only the project imported below, so the disposable copy is implicit.
+fs.writeFileSync(join(work, 'main.tex'), String.raw`\documentclass{exam}
+\begin{document}
+\begin{questions}
+\question First question.
+\question Second question.
+\question Third question.
+\end{questions}
+\end{document}
+`);
+execFileSync('/usr/bin/zip', ['-q', join(work, 'fixture.zip'), 'main.tex'], { cwd: work });
+let url;
+try { await withSyntheticAccounts(async ([alice]) => {
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH });
 let original, page;
 const replies = [], errors = [], samples = [], nativeSamples = [], tokens = new Set();
 try {
@@ -15,9 +31,11 @@ try {
   page.on('response', r => { if(r.request().method()==='POST')console.log(JSON.stringify({responsePath:new URL(r.url()).pathname,status:r.status()})); });
   page.on('pageerror', e => errors.push(e.message.slice(0, 200)));
   page.on('response', async r => { if (new URL(r.url()).pathname.endsWith('/live-preview')) { let data; try { data = await r.json(); } catch {} if(data?.token)tokens.add(data.token); replies.push({ status: r.status(), ok: data?.ok, error: data?.error, frame: data?.frame, active: data?.active }); } });
-  await page.goto(base + '/login'); await page.locator('input[name=email]').fill('alice@example.test');
-  await page.locator('input[name=password]').fill(process.env.OVERLEAF_TEST_ALICE_PASSWORD);
+  await page.goto(base + '/login'); await page.locator('input[name=email]').fill(alice.email);
+  await page.locator('input[name=password]').fill(alice.password);
   await page.getByRole('button', { name: /^Login/ }).click(); await page.waitForURL(base + '/project');
+  await page.getByRole('button', { name: /^(New project|Create a new project)$/ }).click(); await page.getByText('Existing project (.zip)', { exact: true }).click();
+  await page.locator('input[type=file]').first().setInputFiles(join(work, 'fixture.zip')); await page.waitForURL(/\/project\/[a-f0-9]{24}/); url = page.url() + '?live-preview=1';
   await page.goto(url); const editor = page.getByRole('textbox', { name: /^Source Editor/ }); await editor.waitFor();
   original = await editor.evaluate(e => e.cmView.view.state.doc.toString());
   const env = [...original.matchAll(/\\begin\{questions\}/g)].at(-1); assert(env);
@@ -73,3 +91,5 @@ try {
   if (page && !page.isClosed()) await page.evaluate(async tokens => { const raw=document.querySelector('meta[name=ol-csrfToken]')?.content; let csrf;try{csrf=JSON.parse(raw)}catch{csrf=raw} for(const token of tokens) await fetch(location.pathname+'/live-preview',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({livePreview:{op:'close',token}})}); }, [...tokens]).catch(()=>{});
   await browser.close();
 }
+}, 2, process.env.HOSTING_APP_CONTAINER || 'sharelatex');
+} finally { fs.rmSync(work, { recursive: true, force: true }); }

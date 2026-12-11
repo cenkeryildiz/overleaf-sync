@@ -4,8 +4,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { withSyntheticAccounts } from './synthetic-accounts.mjs';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const work = mkdtempSync(join(tmpdir(), 'synctex-questions-')), base = 'http://127.0.0.1:8080';
+const work = mkdtempSync(join(tmpdir(), 'synctex-questions-')), base = process.env.HOSTING_TEST_BASE||'http://127.0.0.1:8080';
 const tex = String.raw`\documentclass{exam}
 \usepackage{graphicx}
 \begin{document}
@@ -37,14 +38,15 @@ execFileSync(latex, ['-interaction=batchmode', '-halt-on-error', 'graph.tex'], {
 writeFileSync(join(work, 'main.tex'), tex);
 execFileSync('/usr/bin/zip', ['-q', join(work, 'VITAL-NAV-' + Date.now() + '.zip'), 'main.tex', 'graph.pdf'], { cwd: work });
 const { readdirSync } = await import('node:fs');
+await withSyntheticAccounts(async ([alice]) => {
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH });
 let projectUrl;
 try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1100 }, serviceWorkers: 'block' });
   await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   const page = await context.newPage(); page.setDefaultTimeout(20000);
-  await page.goto(base + '/login'); await page.locator('input[name=email]').fill(process.env.OVERLEAF_TEST_ALICE_EMAIL||'alice@example.test');
-  await page.locator('input[name=password]').fill(process.env.OVERLEAF_TEST_ALICE_PASSWORD);
+  await page.goto(base + '/login'); await page.locator('input[name=email]').fill(alice.email);
+  await page.locator('input[name=password]').fill(alice.password);
   await page.getByRole('button', { name: /^Login/ }).click(); await page.waitForURL(base + '/project');
   await page.getByRole('button', { name: /^(New project|Create a new project)$/ }).click();
   await page.getByText('Existing project (.zip)', { exact: true }).click();
@@ -71,3 +73,4 @@ try {
   assert(selected.startsWith('\\includegraphics')); assert.equal(await editor.evaluate(e => e.cmView.view.state.doc.toString()), tex);
   console.log(JSON.stringify({ result: 'passed', samples, graphInclusion: true, sourceUnchanged: true, projectUrl, browser: browser.version() }));
 } finally { await browser.close(); rmSync(work, { recursive: true, force: true }); if (projectUrl) console.log('Retain for scoped cleanup: ' + projectUrl); }
+}, 2, process.env.HOSTING_APP_CONTAINER||'sharelatex');
