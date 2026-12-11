@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { configureSettings } from './settings.mjs';
+const source = resolve(process.argv[2] || ''), destination = join(homedir(), 'Applications/LaTeX Local.app');
+if (process.platform !== 'darwin' || !source.endsWith('.app') || !existsSync(join(source,'Contents/MacOS/LaTeXLocal'))) throw Error('Build the launcher first, then pass its .app path');
+const state = join(homedir(),'Library/Application Support/LaTeX Local/desktop-default.json');
+const settings = join(homedir(),'Library/Application Support/Code/User/settings.json');
+const backup = settings+'.before-latex-local';
+if (existsSync(destination) || existsSync(state) || existsSync(backup)) throw Error('A prior desktop setup exists; keep it intact and review it before replacing');
+const before = readFileSync(settings,'utf8'), after = configureSettings(before,destination);
+mkdirSync(dirname(destination),{recursive:true}); mkdirSync(dirname(state),{recursive:true});
+copyFileSync(settings,backup); chmodSync(backup,0o600);
+cpSync(source,destination,{recursive:true});
+const registration = execFileSync(join(destination,'Contents/MacOS/LaTeXLocal'),['--set-default'],{encoding:'utf8'});
+writeFileSync(state,registration,{mode:0o600});
+const temporary = settings+'.latex-local-new';writeFileSync(temporary,after,{mode:0o600});renameSync(temporary,settings);
+process.stdout.write('LaTeX Local launcher and LaTeX Workshop default are installed. Original settings were kept beside settings.json.\n');

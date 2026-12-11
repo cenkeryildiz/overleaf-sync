@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 (async () => {
+  await globalThis.overleafDiskReady;
   await globalThis.overleafCoreReady;   // latex-core decides what the store accepts
   const api = globalThis.overleafLocalProjects, report = (text, error = false) => {
     const status = document.querySelector('#status'); status.textContent = text; status.dataset.error = error;
@@ -147,10 +148,13 @@
       const template = saved.find(project => project.native);
       if (template || bundled) {
         const form = document.createElement('form'), name = document.createElement('input'), create = document.createElement('button');
+        const destination = document.createElement('select'); destination.setAttribute('aria-label', 'Save project to');
+        for (const [value, label] of [['disk', 'This Mac — choose a project folder'], ['github', 'GitHub — private repository']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; destination.append(option); }
         let imported;
         name.setAttribute('aria-label', 'New local project name'); name.placeholder = 'Give your project a name'; name.required = true; name.maxLength = 200;
         create.textContent = 'Create local project';
         const nameLabel = document.createElement('label'); nameLabel.textContent = 'Project name'; nameLabel.append(name);
+        if (bundled) { const label = document.createElement('label'); label.textContent = 'Save to'; label.append(destination); form.append(label); }
         form.append(nameLabel, create); document.querySelector('#chooser-create').append(form);
         const main = document.createElement('select'), compiler = document.createElement('select');
         main.setAttribute('aria-label', 'Main document'); compiler.setAttribute('aria-label', 'Compiler');
@@ -180,14 +184,15 @@
         form.onsubmit = async event => {
           event.preventDefault(); create.disabled = true;
           try {
-            const id = bundled ? await api.local(bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
-              imported ? main.value : 'main.tex', compiler.value, undefined, imported?.folders || []) : await api.blank(template.id, name.value);
+            const id = bundled ? await globalThis.overleafLocalDisk.create(destination.value, bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
+              imported ? main.value : 'main.tex', compiler.value, imported?.folders || []) : await api.blank(template.id, name.value);
             if (bundled && imported?.history) await import('/extension/history.mjs').then(async m => m.restore(id, (await api.read(id)).files, imported.history)).catch(() => {}); // a project without history is still imported
             location.assign('/recovery/native-workspace.html#' + id);
           }
           catch (error) { report(error.message, true); create.disabled = false; }
         };
       }
+      if (bundled) await globalThis.overleafLocalDisk.chooser(bundled, document.querySelector('#chooser-create'), report);
       const size = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
       document.querySelector('#project-count').textContent = String(latest.length);
       for (const project of latest) {

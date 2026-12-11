@@ -540,3 +540,67 @@ Steps (implementation target 30 min; focused checks 10 min; install/default chec
 - DO-04: run publish security checks over new history/diff and distributed outputs, commit/push scoped source on the work branch, merge back per claim rules when safe, verify remote source, remove task-created build/profile outputs and completed worktree. No release/deployment. Keep a required rollback only while active acceptance needs it.
 
 Checkpoint: claimed in canonical owner plan; implementation not started. Worktree `/private/tmp/latex-local-desktop` created from e3d0cae, no process/server running. No user settings, file associations, original sources or installed package changed. Next: commit/scan/push claim on work/agents-20261201, bring claim into work branch, then implement DO-01. No extra agents authorized.
+
+
+### DESKTOP-01 scope clarification (user, current session)
+
+New projects/files must choose their save destination first: a folder on this Mac, or a private GitHub repository with no local .tex disk copy. Browser recovery storage is still used to avoid losing edits; never label a pending GitHub save as published. Reuse existing GitHub account/provision/snapshot/sync UI and backend, not a second GitHub implementation. Existing files opened from Finder/VS Code save back to their original folder after an explicit Chrome folder grant. Local-folder source edits/create/rename/delete must preserve concurrent outside changes and browser recovery; GitHub-backed projects do not get a disk binding. This is additional authorized scope, not cancellation of original-file defaults.
+
+Verified: installed package has github-ui.mjs but lacks github-open.mjs/github-sync.mjs; its SOURCE.txt names f624530, so do not claim installed GitHub capability matches current source. Stage a compatible reviewed delta and verify required backend/core support before installing; never silently upgrade unrelated features. File System Access API with IndexedDB handles is the selected platform facility (Chrome docs checked); actual extension-origin permission/read/write still needs synthetic browser acceptance. Implementation will live under runtime/chrome-extension/local-disk*.mjs and desktop/, with small project-store/library/native-workspace hooks. No new server or native filesystem helper. Save conflicts retain browser text; no live project mutation tests.
+
+Current durable checkpoint: claim 0bdfa1f pushed to work/agents-20261201; feature worktree /private/tmp/latex-local-desktop (work/desktop-open-20261211) fast-forwarded to the claim. Main owner checkout is clean after claim. No settings/associations/installed files changed; application implementation is starting now. Interface discovery exceeded its original timebox because the user added first-save GitHub scope and installed/source versions differ; stop further architecture exploration and implement the chosen platform route. Next: local-disk core/store/UI, then macOS launcher, then the focused check pass.
+
+DESKTOP-01 implementation checkpoint: browser filesystem core and persistent folder links added; store wrappers save source/structural changes through original browser recovery and then guarded atomic file streams. Reopening refreshes changed disk files only after checking browser recovery. Library now asks This Mac / private GitHub before creating; local choice uses a folder picker and refuses pre-existing destination files. GitHub choice reuses existing account/provision/snapshot UI and does not create disk files. New library route receives only an opening path and obtains/recovers an explicit folder grant. Status names original-folder saves. Existing compilers/agents/native helper untouched. Files changed: local-disk{,-core}.mjs, project-store.js, project-workspace.js, native-workspace.mjs, package.mjs. Not yet checked; next implement launcher/installer and tests, then run one check pass. No installed files/defaults changed.
+
+DESKTOP-01 safe boundary checkpoint: initial implementation now includes browser filesystem/source/structure persistence, initial Mac/GitHub save choice, Swift .tex launcher, build and scoped LaTeX Workshop installer, and seven meaningful path/encoding/atomic-save/conflict/rename/JSONC tests registered in npm test. Native helper/backend and compiler remain unchanged. No checks have run yet, and no user settings/defaults/files have been changed. Next check pass: npm ci; focused node test + syntax; build Swift app; required repo checks; then synthetic browser file saving and creation. Do not install/activate defaults before those prerequisites. Current feature branch worktree is /private/tmp/latex-local-desktop; canonical claim is 0bdfa1f. No process running.
+
+
+## DESKTOP-01 current recovery checkpoint — 2026-12-11T20:04:45+01:00
+
+**User request:** make opening/running .tex use Chrome/LaTeX Local by default (including VS Code), with Chrome edits updating the original disk files. New projects must ask for save location first or save to private GitHub without separate local .tex files. Browser recovery cache is allowed and must never be confused with a published GitHub save. User now explicitly requested saving progress to this Markdown plan and cautioned about quota; keep checks targeted and do not repeat completed discovery.
+
+**Location/ownership:** Codex feature worktree `/private/tmp/latex-local-desktop`; branch `work/desktop-open-20261211`; HEAD `0bdfa1f1cff1bc3e0f7b0ac5d31a93f39ec657e5` (claim commit). Claim 0bdfa1f was scanned, committed and pushed to `work/agents-20261201` before implementation. Owner checkout `/Users/macc/overleaf-agent` is the current source, not the older Kod checkout. Do not lose or remove this unfinished worktree. No feature source is committed/pushed yet; only the claim is remote. No new agents, servers or containers were started.
+
+**Implemented, not yet accepted:**
+- `runtime/chrome-extension/local-disk-core.mjs`: selected-folder-only path checks; supported-file scan (1,000 files/64 MB/depth 16); BOM/CRLF encoding preservation; SHA-256 guards; staged file writes with pre-close outside-change checks and readback; copy/verify destinations before removing renamed sources.
+- `runtime/chrome-extension/local-disk.mjs`: persistent directory handles in IndexedDB; per-project browser locks; original project-store save/add/change wrappers that retain browser recovery before disk writes; repeated open/refresh with recovery-conflict checks; local folder creation refuses pre-existing files; opening path is not a permission grant; browser read/write permission stays explicit. GitHub creation reuses existing account/provision/snapshot UI and never creates .tex disk files.
+- Small hooks in `runtime/browser-recovery/project-store.js`, `project-workspace.js`, `native-workspace.mjs`; first creation destination selector This Mac / GitHub; original-folder save status; package inclusion in `runtime/chrome-extension/package.mjs`.
+- `runtime/chrome-extension/desktop/Launcher.swift`, `build.mjs`, `settings.mjs`, `install.mjs`, `LICENSE`: tiny MIT-licensed AppKit document launcher; safe URL/path arguments; .tex-only LaunchServices default; existing LaTeX Workshop recipe using `%DOC_EXT%`; auto-build disabled to avoid reopen loops; old recipes/PDF defaults retained. The installer is implemented but MUST NOT run until browser and rollback checks pass. Review default-registration rollback ordering: prior handler is currently read after LSRegisterURL and may need to be captured earlier.
+- `test/local-disk.test.mjs` registered in `package.json`: seven path/encoding/guarded-write/concurrent-edit/rename/JSONC tests.
+
+**Verified in this check pass:** npm ci passed (no dependencies installed); all seven focused tests passed. `npm run typecheck` passed repository JavaScript syntax; `npm run validate` passed phase schema. Initial Swift compile found main-actor isolation on the AppKit delegate; repaired with `MainActor.assumeIsolated` at the main-thread entry, then built and ad-hoc signed successfully: `.desktop-work/LaTeX Local.app`. `npm run build` correctly refused uncommitted inputs; this is unresolved, not a passed build. `npm run test:package`, full `npm test` and actual browser tests have NOT run. No current exec/browser/helper process is running.
+
+**Uncommitted state (preserve all):**
+```
+ M docs/COLLABORATIVE_LATEX_PLAN.md
+ M package.json
+ M runtime/browser-recovery/native-workspace.mjs
+ M runtime/browser-recovery/project-store.js
+ M runtime/browser-recovery/project-workspace.js
+ M runtime/chrome-extension/package.mjs
+?? .desktop-work/
+?? runtime/chrome-extension/desktop/
+?? runtime/chrome-extension/local-disk-core.mjs
+?? runtime/chrome-extension/local-disk.mjs
+?? test/local-disk.test.mjs
+```
+
+**Important unresolved boundaries:**
+1. Actual Chrome-extension File System Access API permission/read/write, cold permission/revocation, repeat open, browser recovery conflicts and initial local/GitHub creation still need a real synthetic browser check. Do not claim original-file autosave works end to end yet.
+2. Installed app `~/Downloads/LaTeX_Local_Phase6_20261124` differs from current source. SOURCE.txt names f624530; it has github-ui.mjs but lacks github-open.mjs/github-sync.mjs. Its four older helper registrations remain. Do not silently install the latest whole product or assume GitHub sync already works. Stage/review a compatible update and verify required backend/core support. No real GitHub repository/account was used for this task.
+3. Chrome Default's saved LaTeX Local entry has no manifest/path. Actual extension loading into the user's Chrome must be verified before default activation. Its stable public extension ID is oekjjadnainlmdbgbdjokegaikafafke. Never edit Chrome Secure Preferences to bypass installation.
+4. Seven pure tests are useful but do not establish browser/disk end-to-end safety. Review structural-change failure/retry cases and metadata/permission behaviour. Keep original user files untouched during qualification.
+5. The old descriptive report/project is complete and unaffected by this application work; don't modify it for this task.
+
+**Reusable test environment, no install needed:** Playwright module `/Users/macc/.npm/_npx/e41f203b7505f1fb/node_modules/playwright`; its default Chromium revision 1259 is NOT installed. Existing browser is under `~/Library/Caches/ms-playwright/chromium-1194`; discover its executable path locally and supply `executablePath` explicitly. System Events reports UI elements enabled, so a real synthetic directory picker may be exercised through the normal permission UI. Do not add a browser download/cache. Use a disposable profile and synthetic project under this task's `.desktop-work/`; remove profiles/temporary extension copies after checks. No external ports/server needed.
+
+**Exact next actions:**
+- Inspect current dirty files and this checkpoint first; run `node --test test/local-disk.test.mjs` only if fixing that logic (already passed otherwise). Build/sign result exists; don't rebuild it without a Swift change.
+- Add `.desktop-work/` to .gitignore so staged artifacts cannot enter Git. Review source diff and publish-secret scan; make a scoped local feature commit (exclude outputs/user configuration) so `npm run build` can check the intended snapshot.
+- Run required npm checks, reusing one shared project Rust target per user instruction; do not make a separate per-worktree debug tree. Full `npm test` builds core.wasm. Then stage the installed app on a disposable APFS clone or coherent source package, add the new modules/hooks, and use the existing Playwright harness with installed Chromium-1194. Actual filesystem access must use a real explicit synthetic folder grant, not mock-only qualification. Check writing, conflicts, initial save location and permission failures. GitHub tests use an existing fake host, never user source/repositories.
+- Once safety checks pass, finish/review rollback registration and settings handling, then apply only the requested setup to the user's app/defaults. Normal Chrome folder permission may still need one explicit click; report it as such. Native helper/GitHub installed/source mismatch is a dependency, not permission to ship unrelated untested changes.
+- Scan staged history and built/distributed output for secrets (including exact locally available keys in a 0600 scratch file deleted afterwards), commit/push feature source, merge per claim rules when safe, verify remote commit, mark claim done, clean only completed task outputs/worktree. Never release, push main, expose a server or discard unfinished source. Keep all pending work if quota stops the turn.
+
+**Safety/status:** no user .tex/project files, installed extension, helper binaries, VS Code settings or macOS defaults have been changed. Only repository source/plan and disposable build output changed. No deployment/release. Rollback is the untouched installed app and user settings; unfinished source stays in this worktree until verified/pushed. Quota-aware next work should start with the listed unmet checks, not another architecture/discovery pass.
+
+Quota-aware next check: ignore staged .desktop-work output; create a local feature snapshot commit solely to satisfy the committed-input build check, then run required npm build/package and npm test. This is not publication or feature acceptance. Actual browser/disk/GitHub/default acceptance remains pending; do not install.

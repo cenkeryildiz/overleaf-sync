@@ -244,4 +244,5 @@
     });
   }
   globalThis.overleafLocalProjects = Object.freeze({ create, read, save, list, output, blank, local, add, change, viewPdf, getMeta, setMeta, remove });
+  globalThis.overleafDiskReady = globalThis.overleafStandalone ? import('/extension/local-disk.mjs').then(module => module.connect(globalThis.overleafLocalProjects)) : Promise.resolve();
 })();

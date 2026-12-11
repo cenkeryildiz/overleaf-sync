@@ -20,3 +20,5 @@ runtime/chrome-extension/core.wasm
 runtime/chrome-extension/core.mjs
 runtime/browser-recovery/core.wasm
 runtime/browser-recovery/core.mjs
+
+.desktop-work/

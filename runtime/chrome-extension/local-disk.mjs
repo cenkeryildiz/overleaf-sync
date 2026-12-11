@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { applyChanges, bytesOf, digest, scan, stampsFor, parent } from './local-disk-core.mjs';
+import { readProject } from './imports.mjs';
+
+const database = new Promise((resolve, reject) => {
+  const request = indexedDB.open('latex-local-disk', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('links', { keyPath: 'id' });
+  request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+});
+async function record(mode, operation) {
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('links', mode), request = operation(tx.objectStore('links')); let result;
+    request.onsuccess = () => { result = request.result; };
+    tx.oncomplete = () => resolve(result); tx.onabort = tx.onerror = () => reject(tx.error || Error('Folder link could not be saved'));
+  });
+}
+const all = () => record('readonly', store => store.getAll());
+const get = id => record('readonly', store => store.get(id));
+const put = link => record('readwrite', store => store.put(link));
+const locked = (id, work) => navigator.locks.request('latex-local-disk:' + id, work);
+const el = (tag, properties = {}, ...children) => { const node = Object.assign(document.createElement(tag), properties); node.append(...children); return node; };
+const permitted = async dir => { if (await dir.queryPermission({ mode: 'readwrite' }) !== 'granted') throw Error('Folder access ended. Open the project folder again to allow saving.'); };
+
+export async function connect(api) {
+  const linked = new Set((await all()).map(link => link.id));
+  const sync = async (link, before, after) => {
+    await permitted(link.dir); await applyChanges(link.dir, link.stamps, before, after); await put(link);
+  };
+  // Keep the browser recovery transaction even if a disk conflict or interrupted write stops autosave.
+  const save = async (file, text) => !linked.has(file.workspace) ? api.save(file, text) : locked(file.workspace, async () => {
+    const link = await get(file.workspace), next = await api.save(file, text);
+    await sync(link, [file], [next]); return next;
+  });
+  const structure = async (method, project, ...args) => !linked.has(project.id) ? api[method](project, ...args) : locked(project.id, async () => {
+    const link = await get(project.id), before = await api.read(project.id), result = await api[method](project, ...args);
+    const after = await api.read(project.id);
+    await sync(link, before.files, after.files);
+    for (const folder of after.project.folders || []) await parent(link.dir, (folder.path || folder) + '/placeholder.tex', true);
+    return result;
+  });
+  globalThis.overleafLocalProjects = Object.freeze({ ...api, save,
+    add: (...args) => structure('add', ...args), change: (...args) => structure('change', ...args),
+    remove: async id => { const result = await api.remove(id); await record('readwrite', store => store.delete(id)); linked.delete(id); return result; },
+  });
+
+  async function importFolder(dir) {
+    await permitted(dir);
+    const scanned = await scan(dir), imported = await readProject(scanned.files);
+    return { ...imported, stamps: await stampsFor(imported.resources, scanned.originals) };
+  }
+  async function openFolder(dir, native, request = null) {
+    return locked('bind', async () => {
+      const imported = await importFolder(dir);
+      let link;
+      for (const candidate of await all()) if (await candidate.dir.isSameEntry(dir)) { link = candidate; break; }
+      let relative = request ? request.slice(request.lastIndexOf('/' + dir.name + '/') + dir.name.length + 2) : '';
+      if (request && (!request.includes('/' + dir.name + '/') || !imported.resources.some(f => f.path === relative)))
+        throw Error('Choose the project folder containing the requested .tex file');
+      const textFiles = imported.resources.filter(f => typeof f.content === 'string' && /\.tex$/i.test(f.path));
+      const main = relative || textFiles.find(f => f.path === 'main.tex')?.path || textFiles[0]?.path;
+      if (!main || !textFiles.some(f => f.path === main)) throw Error('The folder needs a readable .tex document');
+      if (!link) {
+        const id = await api.local(native, dir.name, imported.resources, main, 'pdflatex', undefined, imported.folders);
+        link = { id, dir, stamps: imported.stamps, root: request ? request.slice(0, request.length - relative.length - 1) : null };
+        await put(link); linked.add(id); return id;
+      }
+      return locked(link.id, async () => {
+        let current = await api.read(link.id);
+        const fresh = new Map(imported.resources.map(f => [f.path, f]));
+        for (const file of current.files) {
+          const known = link.stamps[file.path];
+          if ((!known || await digest(bytesOf(file, known)) !== known.hash) &&
+              (!fresh.has(file.path) || await digest(bytesOf(fresh.get(file.path), imported.stamps[file.path])) !== await digest(bytesOf(file, imported.stamps[file.path]))))
+            throw Error(`${file.path} has unsaved browser recovery and outside changes. Export the browser version before reopening.`);
+        }
+        // Refresh from disk only after checking all browser recovery versions; raw store calls never write back during import.
+        for (const file of current.files) if (!fresh.has(file.path)) {
+          current = await api.change(current.project, current.files, { kind: 'remove', from: file.path });
+        }
+        for (const resource of imported.resources) {
+          const held = current.files.find(f => f.path === resource.path);
+          if (held?.content === resource.content && held?.data === resource.data) continue;
+          if (held?.doc && typeof resource.content === 'string') await api.save(held, resource.content);
+          else {
+            if (held) current = await api.change(current.project, current.files, { kind: 'remove', from: held.path });
+            await api.change(current.project, current.files, { kind: 'put', file: resource });
+          }
+          current = await api.read(link.id);
+        }
+        if (current.project.main !== main) await api.change(current.project, current.files, { kind: 'settings', main });
+        link.stamps = imported.stamps;
+        if (request) link.root = request.slice(0, request.length - relative.length - 1);
+        await put(link); return link.id;
+      });
+    });
+  }
+
+  async function createLocal(native, name, resources, main, compiler, folders) {
+    const dir = await showDirectoryPicker({ mode: 'readwrite', id: 'latex-local-project' });
+    return locked('bind', async () => {
+      for (const candidate of await all()) if (await candidate.dir.isSameEntry(dir)) throw Error('This folder is already linked. Open its existing project instead.');
+      // Check every destination before making the browser recovery or the first disk file.
+      for (const resource of resources) {
+        try { const at = await parent(dir, resource.path); await at.dir.getFileHandle(at.name); throw Error(`${resource.path} already exists. Open that folder or choose a new project folder.`); }
+        catch (error) { if (error.name !== 'NotFoundError') throw error; }
+      }
+      const id = await api.local(native, name, resources, main, compiler, undefined, folders);
+      const link = { id, dir, stamps: {}, root: null }; await put(link); linked.add(id);
+      await sync(link, [], (await api.read(id)).files); return id;
+    });
+  }
+  async function createGitHub(native, name, resources, main, compiler, folders) {
+    const { texHost } = await import('./lan-compile.mjs'), host = texHost();
+    const status = await host.github('status');
+    if (!status.configured) throw Error('GitHub saving is not configured in the installed helper. Update the helper before choosing GitHub.');
+    const id = await api.local(native, name, resources, main, compiler, undefined, folders);
+    const { githubRows } = await import('./github-ui.mjs');
+    const { buildSnapshot, pushSnapshot } = await import('./github-snapshot.mjs');
+    const snapshot = async () => {
+      const state = await api.read(id);
+      return { main: state.project.main, compiler: state.project.compiler, folders: state.project.folders || [], files: state.files };
+    };
+    const dialog = el('dialog', { ariaLabel: 'Save project to GitHub' });
+    const note = el('p', { textContent: 'Create a private repository, then save and open. No .tex files are created on this Mac; browser recovery is retained if connection fails.' });
+    const saveButton = el('button', { type: 'button', textContent: 'Save to GitHub and open' });
+    const cancel = el('button', { type: 'button', textContent: 'Cancel' });
+    dialog.append(el('h2', { textContent: 'Save to GitHub' }), note, ...await githubRows({ project: () => id, snapshot }, host), saveButton, cancel);
+    document.body.append(dialog); dialog.showModal();
+    return new Promise((resolve, reject) => {
+      const close = () => { dialog.close(); dialog.remove(); };
+      const canceled = event => { event?.preventDefault(); close(); reject(Error('Creation canceled. Your draft is retained in browser recovery; nothing was saved as a local .tex file.')); };
+      cancel.onclick = canceled; dialog.addEventListener('cancel', canceled);
+      saveButton.onclick = async () => {
+        saveButton.disabled = true;
+        try {
+          const now = await host.github('status');
+          if (!now.connected || !now.projects?.some(p => p.project === id && p.state === 'bound')) throw Error('Connect and create the private repository first.');
+          await pushSnapshot(host, id, await buildSnapshot(await snapshot())); close(); resolve(id);
+        } catch (error) { note.textContent = error.message; saveButton.disabled = false; }
+      };
+    });
+  }
+  const disk = {
+    has: id => linked.has(id),
+    status: text => linked.has(location.hash.slice(1)) ? text.replace('Saved in this browser', 'Saved to your project folder') : text,
+    create: (destination, ...args) => destination === 'github' ? createGitHub(...args) : createLocal(...args),
+    async chooser(native, host, report) {
+      const requested = new URL(location.href).searchParams.get('open');
+      const button = el('button', { type: 'button', textContent: requested ? 'Choose this project’s folder' : 'Open a folder from this Mac' });
+      const note = el('p', { textContent: requested ? `Open ${requested}. Chrome will ask once for access to its project folder.` : 'Edits in folder projects save to the original files on this Mac.' });
+      host.prepend(button, note);
+      const go = id => location.assign('/recovery/native-workspace.html#' + id);
+      button.onclick = async () => {
+        try {
+          const dir = await showDirectoryPicker({ mode: 'readwrite', id: 'latex-local-project' });
+          go(await openFolder(dir, native, requested));
+        } catch (error) { if (error.name !== 'AbortError') report(error.message, true); }
+      };
+      if (requested) {
+        if (!requested.startsWith('/') || !/\.tex$/i.test(requested) || requested.includes('\0')) { report('Invalid .tex opening request', true); return; }
+        const matches = (await all()).filter(p => p.root && requested.startsWith(p.root + '/')).sort((a,b) => b.root.length-a.root.length);
+        const link = matches[0];
+        if (link && await link.dir.queryPermission({ mode: 'readwrite' }) === 'granted') {
+          try { go(await openFolder(link.dir, native, requested)); } catch (error) { report(error.message, true); }
+        } else if (link) {
+          button.textContent = 'Allow this project folder';
+          button.onclick = async () => {
+            try {
+              if (await link.dir.requestPermission({ mode: 'readwrite' }) !== 'granted') throw Error('Folder permission was not granted; original files were not changed.');
+              go(await openFolder(link.dir, native, requested));
+            } catch (error) { report(error.message, true); }
+          };
+        }
+      }
+    },
+  };
+  globalThis.overleafLocalDisk = disk; return disk;
+}

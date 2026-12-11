@@ -4,11 +4,12 @@ import { projectZip } from './project-zip.mjs';
 import { LocalCompiler, fingerprint, navigation, forward, backward } from './project-compile.mjs';
 // LAN sharing (standalone only): `lan` is the owner's running room or the participant's session; both offer join/edit/cursor.
 const lanEvents = {}, joined = globalThis.overleafStandalone && /^#(join|room)=/.test(location.hash) ? await (await import('/extension/lan-ui.mjs')).joinForm(location.hash.slice(1), lanEvents) : null;
+await globalThis.overleafDiskReady;
 await globalThis.overleafCoreReady;   // latex-core decides what the local store and recovery copies accept
 const api = joined?.api ?? globalThis.overleafLocalProjects;
 let lan = joined?.shared ?? null, savedCopyAt = null, removedShown = false; // savedCopyAt: when this tab last saved a permitted copy (shown if the owner removes the guest)
 const report = state => dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } }));
-const status = (text, error = false) => { const node = document.querySelector('#local-status'); node.textContent = text; node.title = text; node.dataset.error = error; };
+const status = (text, error = false) => { const node = document.querySelector('#local-status'); node.textContent = globalThis.overleafLocalDisk?.status(text) ?? text; node.title = node.textContent; node.dataset.error = error; };
 {
   // Offline controls live in the native toolbar; server-only Share and History are hidden here.
   const ui = globalThis.overleafOfflineToolbar, bar = document.querySelector('#local-bar');
@@ -16,6 +17,7 @@ const status = (text, error = false) => { const node = document.querySelector('#
   const head = document.createElement('div'); head.className = 'olx-menu-head';
   const dot = document.createElement('span'); dot.className = 'olx-dot'; dot.dataset.state = 'disconnected';
   const text = document.createElement('div'); text.innerHTML = joined ? '<strong>Shared session</strong><small>This project exists only in this tab and ends when the owner stops sharing.</small>' : globalThis.overleafStandalone ? '<strong>Working on this device</strong><small>Source and compiled PDFs stay in this extension. Export a ZIP to transfer your project.</small>' : '<strong>Working in this browser</strong><small>Edits and compiled PDFs are saved on this device. Collaboration, history and sharing need a connection.</small>';
+  if (globalThis.overleafLocalDisk?.has(location.hash.slice(1))) text.innerHTML = '<strong>Saved to your project folder</strong><small>Source edits update the original files on this Mac. Browser recovery is also kept.</small>';
   head.append(dot, text);
   const { list } = ui.menu(chip, [
     { header: head }, 'divider',
