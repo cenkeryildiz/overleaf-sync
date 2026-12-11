@@ -7,7 +7,7 @@
 // - What a version holds is checked by the helper against its manifest, and the digests are the latex-core `github.history_*` rules; this file only
 //   reads and decides. An agent can read, compare and suggest; a person approves (suggestions.mjs).
 import { alone, fetchFile, pullSnapshot, digestOf, resource, sha256 } from './github-snapshot.mjs';
-import { planIncoming, digestsOf } from './github-merge.mjs';
+import { planIncoming, digestsOf, unchanged } from './github-merge.mjs';
 import { diff } from './lan-ot.mjs';
 import { run } from './core.mjs';
 
@@ -81,6 +81,7 @@ export async function restore(context, commit, path) {
   const before = await context.snapshot(), plan = await planFor(context, commit, path, before);
   if (plan.conflicts.length) refuse('This version cannot be applied cleanly; nothing was restored'); // cannot happen from the project as the base; never guess
   if (!plan.ops.length) return { changed: 0, saved: false, note: 'The project already matches that version. Nothing changed' };
+  await unchanged(plan, before, context.snapshot); // typing while the version was being read must not be replaced
   try { await applyIncoming(plan.ops); }
   catch (error) {
     let back = 'The files that were already changed are being put back.';
