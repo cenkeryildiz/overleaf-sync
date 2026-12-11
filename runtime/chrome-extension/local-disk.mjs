@@ -24,8 +24,11 @@ const permitted = async dir => { if (await dir.queryPermission({ mode: 'readwrit
 
 export async function connect(api) {
   const linked = new Set((await all()).map(link => link.id));
-  const sync = async (link, before, after) => {
-    await permitted(link.dir); await applyChanges(link.dir, link.stamps, before, after); await put(link);
+  const sync = async (link, before, after, full = false) => {
+    await permitted(link.dir);
+    // Stamps record what is already on disk, so keep them even when a later file fails; a retry then finishes the rest.
+    try { await applyChanges(link.dir, link.stamps, before, after, full); } catch (error) { await put(link).catch(() => {}); throw error; }
+    await put(link);
   };
   // Keep the browser recovery transaction even if a disk conflict or interrupted write stops autosave.
   const save = async (file, text) => !linked.has(file.workspace) ? api.save(file, text) : locked(file.workspace, async () => {
@@ -35,13 +38,13 @@ export async function connect(api) {
   const structure = async (method, project, ...args) => !linked.has(project.id) ? api[method](project, ...args) : locked(project.id, async () => {
     const link = await get(project.id), before = await api.read(project.id), result = await api[method](project, ...args);
     const after = await api.read(project.id);
-    await sync(link, before.files, after.files);
+    await sync(link, before.files, after.files, true);
     for (const folder of after.project.folders || []) await parent(link.dir, (folder.path || folder) + '/placeholder.tex', true);
     return result;
   });
   globalThis.overleafLocalProjects = Object.freeze({ ...api, save,
     add: (...args) => structure('add', ...args), change: (...args) => structure('change', ...args),
-    remove: async id => { const result = await api.remove(id); await record('readwrite', store => store.delete(id)); linked.delete(id); return result; },
+    remove: id => locked(id, async () => { const result = await api.remove(id); await record('readwrite', store => store.delete(id)); linked.delete(id); return result; }),
   });
 
   async function importFolder(dir) {

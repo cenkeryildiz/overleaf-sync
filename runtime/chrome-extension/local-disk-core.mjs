@@ -23,12 +23,13 @@ async function existing(root, path) {
   try { const { dir, name } = await parent(root, path); return await dir.getFileHandle(name); }
   catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
 }
-const conflict = path => Error(`${path} changed outside Chrome. Your browser edit is kept; export it before reopening the disk version.`);
+const conflict = path => Object.assign(Error(`${path} changed outside Chrome. Your browser edit is kept; export it before reopening the disk version.`), { name: 'ConflictError' });
 export async function check(root, path, stamp, wanted) {
   const handle = await existing(root, path);
-  if (!handle) { if (stamp) throw conflict(path); return { handle: null, hash: null }; }
+  if (!handle) { if (stamp?.hash) throw conflict(path); return { handle: null, hash: null }; }
   const file = await handle.getFile(), hash = await digest(await file.arrayBuffer());
-  if (hash !== stamp?.hash && hash !== wanted) throw conflict(path);
+  // An empty file with no known version is what an interrupted first save leaves behind; it holds no user data.
+  if (hash !== stamp?.hash && hash !== wanted && (stamp?.hash || file.size)) throw conflict(path);
   return { handle, hash };
 }
 export async function write(root, file, stamps) {
@@ -49,18 +50,32 @@ export async function write(root, file, stamps) {
   }
   stamps[file.path] = { ...stamp, hash };
 }
-export async function applyChanges(root, stamps, before, after) {
-  const old = new Map(before.map(f => [f.path, f])), next = new Map(after.map(f => [f.path, f]));
-  const changed = after.filter(f => !old.has(f.path) || f.content !== old.get(f.path).content || f.data !== old.get(f.path).data);
+// APFS/NTFS folders treat names differing only by case or Unicode form as one file.
+const folded = path => path.normalize('NFC').toLowerCase();
+async function sameEntry(root, handle, path, byName) {
+  for (const twin of byName.get(folded(path)) || []) { const other = await existing(root, twin.path); if (other && await handle.isSameEntry(other)) return true; }
+  return false;
+}
+// `full`: `after` is the whole project, so stamped paths missing from it are unfinished removals.
+export async function applyChanges(root, stamps, before, after, full = false) {
+  const next = new Map(after.map(f => [f.path, f])), byName = Map.groupBy(after, f => folded(f.path));
   const removed = before.filter(f => !next.has(f.path));
+  const known = new Set(before.map(f => f.path)), stale = full ? Object.keys(stamps).filter(p => !next.has(p) && !known.has(p)) : [];
+  // A rename keeps its document id; carry the old BOM/CRLF flags to the new name.
+  const flags = new Map(removed.filter(f => f.doc && stamps[f.path]).map(f => [f.doc, stamps[f.path]]));
+  for (const f of after) if (!stamps[f.path] && flags.has(f.doc)) stamps[f.path] = { bom: flags.get(f.doc).bom, crlf: flags.get(f.doc).crlf };
+  // Compare with what the disk is known to hold, so a failed earlier save is retried.
+  const changed = []; for (const f of after) if (stamps[f.path]?.hash !== await digest(bytesOf(f, stamps[f.path]))) changed.push(f);
   // Check every affected path before the first write; copy/verify destinations before removing old names.
   for (const file of changed) await check(root, file.path, stamps[file.path], await digest(bytesOf(file, stamps[file.path])));
   for (const file of removed) await check(root, file.path, stamps[file.path], null);
   for (const file of changed) await write(root, file, stamps);
-  for (const file of removed) {
-    const found = await check(root, file.path, stamps[file.path], null);
-    if (found.handle) { const { dir, name } = await parent(root, file.path); await dir.removeEntry(name); }
-    delete stamps[file.path];
+  for (const path of [...removed.map(f => f.path), ...stale]) {
+    try {
+      const found = await check(root, path, stamps[path], null);
+      if (found.handle && !await sameEntry(root, found.handle, path, byName)) { const { dir, name } = await parent(root, path); await dir.removeEntry(name); }
+    } catch (error) { if (error.name !== 'ConflictError' || !stale.includes(path)) throw error; } // an outside-changed file stays; its stamp is dropped
+    delete stamps[path];
   }
 }
 const supported = /\.(tex|ltx|sty|cls|bib|bst|bbl|bbx|cbx|lbx|def|cfg|clo|fd|map|png|jpe?g|pdf|svg|eps|ps|csv|tsv|dat|txt)$/i;
