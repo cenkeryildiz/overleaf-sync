@@ -113,7 +113,7 @@ try {
   note('before sharing the owner runs a cell after consent');
 
   // share on loopback; Ana joins
-  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
+  await owner.getByRole('button', { name: 'Share on this network' }).click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click();
   const share = owner.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await share.locator('code').nth(0).textContent()).trim(), 'share link');
   const link = (await share.locator('code').nth(0).textContent()).trim(), passcode = (await share.locator('code').nth(1).textContent()).trim();
