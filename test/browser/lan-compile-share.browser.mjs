@@ -64,13 +64,16 @@ async function recompile(page, marker, what) {
   await until(async () => (await pdfText(page)).includes(marker), what, 120000).catch(async error => { console.log(what, 'status:', await status(page)); throw error; });
   return Math.round(performance.now() - start);
 }
-/** Native TeX helper processes (one per contributor profile) and the TeX processes they start, sampled from ps. */
-const run = promisify(execFile), memory = { helpers: new Map(), texPeak: 0, texTotalPeak: 0 };
+/** Native helper processes and the TeX processes they start, sampled from ps. The one binary also serves LAN transport, probes and TeX status
+ *  (each connectNative is its own process, route.rs), so a helper counts as a TeX helper only once it has started a child (`ran`). */
+const run = promisify(execFile), memory = { helpers: new Map(), procs: 0, texPeak: 0, texTotalPeak: 0 };
 async function sample() {
   const rows = (await run('/bin/ps', ['-axo', 'pid=,ppid=,rss=,command='], { maxBuffer: 16 << 20 })).stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
     .map(([, pid, ppid, rss, command]) => ({ pid: +pid, ppid: +ppid, rss: +rss * 1024, command }));
   const byPid = new Map(rows.map(r => [r.pid, r])), owner = r => { for (let p = byPid.get(r.ppid), i = 0; p && i < 4; p = byPid.get(p.ppid), i++) { const m = p.command.match(/--user-data-dir=\S*\/(ana|cem)\b/); if (m) return m[1]; } return 'pid ' + r.pid; };
-  for (const r of rows.filter(r => r.command.startsWith(texHelper))) { const h = memory.helpers.get(r.pid) ?? memory.helpers.set(r.pid, { who: owner(r), now: 0, peak: 0 }).get(r.pid); h.now = r.rss; h.peak = Math.max(h.peak, r.rss); }
+  for (const r of rows.filter(r => r.command.startsWith(texHelper))) { const h = memory.helpers.get(r.pid) ?? memory.helpers.set(r.pid, { who: owner(r), now: 0, peak: 0, ran: false }).get(r.pid); h.now = r.rss; h.peak = Math.max(h.peak, r.rss); }
+  memory.procs = rows.filter(r => r.command.startsWith(texHelper)).length;
+  for (const [pid, h] of memory.helpers) if (rows.some(r => r.ppid === pid)) h.ran = true;
   const under = (r, ancestor) => { for (let p = byPid.get(r.ppid), i = 0; p && i < 8; p = byPid.get(p.ppid), i++) if (p.pid === ancestor) return true; return false; };
   const tex = rows.filter(r => [...memory.helpers.keys()].some(pid => under(r, pid))); // sandbox-exec, latexmk, pdflatex, bibtex
   memory.texPeak = Math.max(memory.texPeak, ...tex.map(r => r.rss), 0); memory.texTotalPeak = Math.max(memory.texTotalPeak, tex.reduce((n, r) => n + r.rss, 0));
@@ -173,12 +176,13 @@ try {
     const mark = `REP${i}MARK`;
     await setDoc(bea, version(mark)); await until(async () => (await docOf(owner)).includes(mark), mark + ' reaches the owner');
     const ms = await recompile(bea, mark, 'repeat ' + i), s = await statsOf(bea); await sample();
-    rows.push({ run: i, by: s.by, ms, waitMs: s.waitMs, runMs: s.runMs, inBytes: s.inBytes, outBytes: s.outBytes, rssMB: Object.fromEntries([...memory.helpers.values()].map(h => [h.who, MB(h.now)])) });
+    rows.push({ run: i, by: s.by, ms, waitMs: s.waitMs, runMs: s.runMs, inBytes: s.inBytes, outBytes: s.outBytes, procs: memory.procs, rssMB: Object.fromEntries([...memory.helpers.values()].filter(h => h.ran).map(h => [h.who, MB(h.now)])) });
   }
   clearInterval(sampling); sampling = null;
   for (const r of rows) console.log('RUN', JSON.stringify(r));
-  const helpers = [...memory.helpers.values()];
-  assert.equal(helpers.length, 2, 'one long-lived TeX helper per contributor, never respawned: ' + JSON.stringify(helpers));
+  const helpers = [...memory.helpers.values()].filter(h => h.ran);
+  assert.deepEqual(helpers.map(h => h.who).sort(), ['ana', 'cem'], 'one long-lived TeX helper per contributor, never respawned: ' + JSON.stringify(helpers));
+  assert.equal(rows.at(-1).procs, rows[0].procs, 'no helper process of any module is started per job (LAN, status, probe): ' + rows.map(r => r.procs).join(','));
   for (const h of helpers) { const series = rows.map(r => r.rssMB[h.who]); assert(series.at(-1) <= series[1] + 8, `${h.who} helper RSS grows: ${series.join(',')}`); }
   const head = rows.slice(0, 3).reduce((n, r) => n + r.ms, 0) / 3, tail = rows.slice(-3).reduce((n, r) => n + r.ms, 0) / 3;
   assert(tail <= head * 2 + 500, `repeated compiles slow down: first ${head} ms, last ${tail} ms`);
