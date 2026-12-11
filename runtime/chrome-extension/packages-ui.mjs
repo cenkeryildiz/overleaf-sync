@@ -8,6 +8,18 @@ import { fromSources, fromLog, hintText } from './packages/detect.mjs';
 const node = (tag, props = {}, ...children) => { const element = document.createElement(tag); for (const [k, v] of Object.entries(props)) k.startsWith('data-') ? element.setAttribute(k, v) : (element[k] = v); element.append(...children.filter(c => c !== null && c !== undefined)); return element; };
 const button = (label, onclick, primary = false) => node('button', { type: 'button', className: `btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-sm`, textContent: label, onclick });
 const kb = bytes => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+// SIZE-02 (a): the remembered choice for new downloads ('cache' | 'offline'; absent = ask each time). A preference, not project data.
+const DEFAULT_KEY = 'olx-package-keep';
+const remembered = () => { try { const v = localStorage.getItem(DEFAULT_KEY); return store.KEEP.includes(v) ? v : null; } catch { return null; } };
+const remember = v => { try { v ? localStorage.setItem(DEFAULT_KEY, v) : localStorage.removeItem(DEFAULT_KEY); } catch { /* applies to this download only */ } };
+const KEEP_LABEL = { cache: 'Cache', offline: 'Offline' };
+let radioGroup = 0;
+/** Radio buttons for one choice; onchange(value) may throw, which puts the previous choice back. */
+function choice(label, options, value, onchange) {
+  const name = `olx-keep-${++radioGroup}`, group = node('span', { role: 'radiogroup', ariaLabel: label, className: 'olx-keep-choice' });
+  for (const [v, text] of options) { const input = node('input', { type: 'radio', name, value: v, checked: v === value }); input.onchange = () => onchange(v); group.append(node('label', {}, input, ' ' + text), ' '); }
+  return group;
+}
 const LABEL = { project: 'in this project', bundled: 'included with the compiler', installed: 'installed', missing: 'missing', unsupported: 'not available here', unknown: 'unknown' };
 
 export async function packageRows(context) {
@@ -15,6 +27,7 @@ export async function packageRows(context) {
   const listRow = settingRow({ id: 'packages-catalog', title: 'TeX Live package list', description: '', control: node('div') });
   const needsRow = settingRow({ id: 'packages-needed', title: 'This project needs', description: '', control: node('div') });
   const installedRow = settingRow({ id: 'packages-installed', title: 'Installed in this browser', description: '', control: node('div') });
+  const defaultRow = settingRow({ id: 'packages-default-keep', title: 'New libraries a compile needs', description: 'Cache: kept, and removed automatically (oldest first) when cached libraries pass 512 MB or the browser runs short of space; a compile downloads them again when needed. Offline: kept until you remove it, so compiles work without a connection.', control: node('div') });
   const tex = await import('/extension/lan-compile-ui.mjs').then(m => m.chosenTex()).catch(() => null);   // TEX-PKG-03
   installedRow.describe(`Active for this browser’s compiler${tex ? ` and for this computer’s TeX installation ${tex} when it helps compile for the group (copied into each job’s private folder, never into the installation)` : ''}, for every project; not shared with collaborators.`);
   const needs = node('ul', { className: 'olx-package-list', ariaLabel: 'Package requirements' }), have = node('ul', { className: 'olx-package-list', ariaLabel: 'Installed packages' });
@@ -42,7 +55,12 @@ export async function packageRows(context) {
       r.state === 'missing' ? confirmInstall([r.package], r) : null)));
     needsRow.row.querySelector('.ide-setting-input').replaceChildren(missing.length > 1 ? confirmInstall([...new Set(missing.map(r => r.package))], { install: [...new Set(missing.flatMap(r => r.install))], bytes: missing.reduce((s, r) => s + r.bytes, 0) }, 'Install all missing') : node('span'));
     const list = await store.installed();
+    const total = keep => list.filter(p => p.keep === keep).reduce((s, p) => s + p.size, 0);
+    installedRow.row.querySelector('.ide-setting-input').replaceChildren(`Cache ${kb(total('cache'))} · Offline ${kb(total('offline'))} `,
+      button('Clear cache', busy('Clearing the cache…', async () => { const gone = await store.evict({ all: true, compiling: context.compiling() }); if (context.compiling()) throw Error('A compile is running; try again when it finishes'); return gone; })));
+    defaultRow.row.querySelector('.ide-setting-input').replaceChildren(choice('New libraries a compile needs', [['ask', 'Ask each time'], ['cache', 'Cache'], ['offline', 'Offline']], remembered() ?? 'ask', v => remember(v === 'ask' ? null : v)));
     have.replaceChildren(...list.map(p => node('li', {}, node('code', { textContent: p.name }), ` r${p.revision}, ${kb(p.size)}, licence ${p.license} `,
+      choice(`Keep ${p.name}`, [['cache', 'Cache'], ['offline', 'Offline']], p.keep, keep => busy(`Setting ${p.name} to ${KEEP_LABEL[keep]}…`, () => store.setKeep(p.name, keep))()), ' ',
       p.hasPrevious ? button('Previous version', busy(`Switching ${p.name} back…`, () => store.rollback(p.name))) : null, ' ',
       button('Remove', async () => {
         if (p.neededBy.length && !confirm(`${p.neededBy.join(', ')} depend${p.neededBy.length === 1 ? 's' : ''} on ${p.name}. Projects using them will stop compiling. Remove anyway?`)) return;
@@ -53,12 +71,17 @@ export async function packageRows(context) {
   /** Install button that first shows the exact set, size and licences, then needs a second click. */
   function confirmInstall(names, plan, label = 'Install') {
     const wrap = node('span');
-    const ask = () => wrap.replaceChildren(`Install ${plan.install.join(', ')} (${kb(plan.bytes)} download)? `,
-      button('Confirm install', busy(`Installing ${names.join(', ')}…`, (signal, progress) => store.install(names, { signal, progress })), true), ' ', button('Cancel', () => wrap.replaceChildren(button(label, ask))));
+    const go = keep => busy(`Installing ${names.join(', ')}…`, (signal, progress) => store.install(names, { signal, progress, keep }));
+    const ask = () => {
+      const saved = remembered(), cancel = button('Cancel', () => wrap.replaceChildren(button(label, ask))), text = `Install ${plan.install.join(', ')} (${kb(plan.bytes)} download)? `;
+      if (saved) return wrap.replaceChildren(text, button(`Confirm install (${KEEP_LABEL[saved]})`, go(saved), true), ' ', cancel, ' (change under New libraries a compile needs)');
+      const keepIt = node('input', { type: 'checkbox' }), pick = keep => () => { if (keepIt.checked) remember(keep); return go(keep)(); };
+      wrap.replaceChildren(text, button('Cache', pick('cache'), true), ' ', button('Download for offline', pick('offline')), ' ', node('label', {}, keepIt, ' Remember my choice'), ' ', cancel);
+    };
     wrap.append(button(label, ask)); return wrap;
   }
   await refresh();
-  return [note, listRow.row, needsRow.row, node('div', { className: 'ide-setting' }, needs), installedRow.row, node('div', { className: 'ide-setting' }, have)];
+  return [note, listRow.row, needsRow.row, node('div', { className: 'ide-setting' }, needs), installedRow.row, node('div', { className: 'ide-setting' }, have), defaultRow.row];
 }
 
 /** After a compile: `log` of a failure that names missing files gets a button that opens Settings › Packages; null clears it. */

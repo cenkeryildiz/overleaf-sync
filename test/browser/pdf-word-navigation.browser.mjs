@@ -48,7 +48,7 @@ try {
     await pane.getByRole('button', { name: 'Download list' }).click();
     await page.waitForFunction(() => /signature checked/.test(document.querySelector('#setting-packages-catalog')?.textContent));
     await pane.locator('#setting-packages-needed').getByRole('button', { name: 'Install all missing' }).click();
-    await pane.locator('#setting-packages-needed').getByRole('button', { name: 'Confirm install' }).click();
+    await pane.locator('#setting-packages-needed').getByRole('button', { name: 'Download for offline' }).click();
     await page.waitForFunction(() => [...document.querySelectorAll('ul[aria-label="Installed packages"] li code')].some(n => n.textContent === 'bbm-macros'));
     await page.getByRole('button', { name: 'Close dialog' }).click();
     await page.getByRole('button', { name: 'Recompile', exact: true }).click();
