@@ -637,3 +637,10 @@ Done and verified:
 - Checks: typecheck, validate, `npm test` 475 pass / 1 skip / 0 fail (77 s, shared CARGO_TARGET_DIR=/Users/macc/overleaf-agent/runtime/core/target).
 
 Not done (needs user decision; changes the user's machine): build/install the updated extension into the user's Chrome (installed app is f624530 and lacks github-open/github-sync), run `desktop/install.mjs` (Finder .tex default + LaTeX Workshop recipe), GitHub first-save live check (no real repo used), merge into work/agents-20261201. The owner checkout /Users/macc/overleaf-agent has an uncommitted, older copy of the DESKTOP-01 plan section (Codex); this branch's plan supersedes it.
+
+### Offline browser round — 2026-12-11 ~21:45+01:00 (Claude + 5 Sonnet agents, package ~/Downloads/LaTeX_Local_20261211 from 22ee070, new helper)
+Pass: project-library, compiler-bundles, share-panel, native-host-errors, p2p-identity, size-memory, history-zip, agents (24/24), research (22), packages (19), pdf-word-navigation (11), offline-store, lan-compile (9), p2p-room (8), lan-native (27).
+Test fixes pushed: `test/browser/browser-folder.mjs` stand-in folder picker (80a5726, 45dfef9) — "This Mac" creation/import needs a folder; headless pickers cancel.
+Open, product decision: GitHub sync start() asks the helper on every open, breaking the "no helper on open" rule (chrome-extension-compile nativeCalls 1, research-absent). Proposed: local "linked to GitHub" marker written by the linking flows; probe only linked projects. Awaiting user.
+Open, to investigate: cells + research-shared (consent dialog "Allow this project to run code" never appears on first Run cell); native-packages (TeX dir not listed in Settings › This computer); chrome-extension (opened PDF fixture never renders text layer; packages-ui.mjs requests failed); agents-shared (LAN share link empty); p2p-native (Internet room dialog never opens). Stale tests: lan-compile-share (expects unpatched editor asset), lan-compile-faults (expects "its TeX helper stopped", product says "the helping computer left"; checks after it not reached).
+Skipped (need the Overleaf server/logins): recovery, recovery-restart.
