@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, cpSync, readdirSync, readFileSync, writeFileSync, unlinkSync, lstatSync, existsSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assetName, patchEditorUnicode, patchLanRecovery, pathnameAssets, patchPathnameUnicode } from '../browser-recovery/apply.mjs';
 import { compressCompilerAssets } from './compress-compiler.mjs';
+import { dedupeTiers } from './dedupe-tiers.mjs';
+import { patchTierClosure } from '../participant-compile/sdk-patch.mjs';
 import { refreshSynctex, refreshPdfViewer } from '../synctex-selection/apply.mjs';
 import { releasePdfViewer } from './pdf-release.mjs';
 const source = dirname(fileURLToPath(import.meta.url)), repository = resolve(source, '../..');
@@ -22,7 +25,7 @@ try {
     // Docker's archive stream retains nested symlinks; copy the compiler's real directory separately below.
     const copy = spawn('docker', ['cp', '-L', `${container}:/overleaf/services/web/public/${directory}`, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const extract = spawn('/usr/bin/tar', ['-xf', '-', '-C', destination,
-      '--exclude=*.map', '--exclude=*.zip', '--exclude=js/libs/pyodide', '--exclude=js/dictionaries', '--exclude=recovery/busytex'], { stdio: ['pipe', 'ignore', 'pipe'] });
+      '--exclude=*.map', '--exclude=*.zip', '--exclude=images/teaser-track-changes-*', '--exclude=js/libs/pyodide', '--exclude=js/dictionaries', '--exclude=recovery/busytex'], { stdio: ['pipe', 'ignore', 'pipe'] });
     copy.stdout.pipe(extract.stdin);
     const errors = []; for (const process of [copy, extract]) process.stderr.on('data', bytes => { if (errors.length < 4) errors.push(bytes.toString().slice(0, 500)); });
     const exits = await Promise.all([copy, extract].map(process => new Promise((resolve, reject) => { process.on('error', reject); process.on('close', resolve); })));
@@ -30,6 +33,8 @@ try {
   }
   execFileSync('docker', ['cp', `${container}:/overleaf/services/web/public/participant/busytex`, join(destination, 'recovery')], { stdio: 'pipe' });
   cpSync(resolve(repository, 'runtime/participant-compile/worker.js'), join(destination, 'recovery/busytex/busytex_worker.js'));   // current worker guards, not the image's copy
+  { const busytex = join(destination, 'recovery/busytex'), pipeline = join(busytex, 'busytex_pipeline.js');   // SIZE-03
+    writeFileSync(pipeline, patchTierClosure(readFileSync(pipeline, 'utf8'))); console.log('TeX tiers', JSON.stringify(dedupeTiers(busytex))); }
   await compressCompilerAssets(join(destination, 'recovery/busytex'));
   const dictionaries = join(destination, 'js/dictionaries/0.0.3'); mkdirSync(dictionaries, { recursive: true });
   for (const language of ['en_US', 'en_GB']) for (const suffix of ['aff', 'dic']) execFileSync('docker', ['cp', `${container}:/overleaf/services/web/public/js/dictionaries/0.0.3/${language}.${suffix}`, join(dictionaries, `${language}.${suffix}`)], { stdio: 'pipe' });
@@ -57,7 +62,15 @@ for (const name of Object.keys(pathnameAssets)) { const path = join(destination,
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUST-CRATE-LICENSES.txt']) cpSync(join(repository, name), join(destination, name));
 { // the image's service worker with this branch's template (TEX-PKG mirror exception), keeping the image's asset manifest
   const sw = join(destination, 'recovery/recovery-sw.js'), assets = readFileSync(sw, 'utf8').match(/const manifest = (.+);/)?.[1]; assert(assets, 'service worker manifest not found');
-  writeFileSync(sw, readFileSync(resolve(repository, 'runtime/browser-recovery/recovery-sw.template.js'), 'utf8').replace('__RECOVERY_MANIFEST__', assets)); }
+  const manifest = JSON.parse(assets), PART = 16 * 1024 * 1024;   // SIZE-03: the repacked tiers and patched pipeline get their own checksums
+  for (const entry of manifest.compilerAssets ?? []) {
+    if (!/^\/recovery\/busytex\/(?:texlive-(?:basic|recommended|extra)\.(?:js|data)|busytex_pipeline\.js)$/.test(entry.path)) continue;
+    const bytes = readFileSync(join(destination, entry.path)), parts = [];
+    for (let at = 0; at < bytes.length; at += PART) parts.push(createHash('sha256').update(bytes.subarray(at, at + PART)).digest('hex'));
+    Object.assign(entry, { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }); if (parts.length > 1) entry.parts = parts; else delete entry.parts;
+  }
+  if (manifest.compilerAssets) manifest.compilerVersion = createHash('sha256').update(JSON.stringify(manifest.compilerAssets)).digest('hex').slice(0, 20);
+  writeFileSync(sw, readFileSync(resolve(repository, 'runtime/browser-recovery/recovery-sw.template.js'), 'utf8').replace('__RECOVERY_MANIFEST__', JSON.stringify(manifest))); }
 for (const name of ['native-workspace.html', 'project-workspace.html']) {
   const path = join(destination, 'recovery', name);
   writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', '<head><script src="/extension/bootstrap.js"></script>'));
