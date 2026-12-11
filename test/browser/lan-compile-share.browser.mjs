@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // LAN-COMPILE-01 (S3-03/S3-04) loopback check: owner without TeX, two contributors Ana and Cem (each with the real TeX helper),
 // requester Bea without TeX. Covers what lan-compile.browser.mjs does not: a second contributor joining distribution, four
 // concurrent requesters over two workers, a multi-file project with a BibTeX bibliography and exact SyncTeX mapping both ways,

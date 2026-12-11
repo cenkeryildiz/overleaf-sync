@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // LAN-COMPILE-01 loopback check: an owner without TeX, participant Ana who chooses a local TeX installation and helps compile,
 // participant Bea who does not. Real native editor, real relay helper and real TeX helper (native/) over native messaging.
 // Loopback only; synthetic project; not a two-device result. Same setup as lan-native.browser.mjs, plus:

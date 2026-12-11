@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // Stage 5 TEX-PKG browser check (PKG-T01/T02/T03/T05/T06) on the real TeX Live mirror network: a failed compile offers
 // Install; Settings › Packages downloads the signed list, shows what the project needs, installs a package with its
 // dependencies, and the project compiles, also offline after a reload. Refusals: wrong archive bytes, bad signature,

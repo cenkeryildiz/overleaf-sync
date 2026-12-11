@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // TEX-PKG-03 / PKG-T04 loopback check: a project needs a package absent from Ana's chosen TeX installation, so the shared
 // compile on her computer fails visibly; the package then enters Ana's browser package store, Settings › Packages shows it is
 // active for her TeX installation too, and the same compile succeeds on her TeX. Her installation is not changed. The store

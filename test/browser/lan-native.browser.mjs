@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // CEX-LAN-01 loopback check: two isolated Chrome profiles, the real native editor, the real relay helper over native messaging.
 // Listener: 127.0.0.1 by default; LAN_NETWORK=1 binds this Mac's private Wi-Fi address. Synthetic project only. Not a two-device result.
 //   cargo build --offline --release --manifest-path runtime/chrome-extension/native/Cargo.toml   (CARGO_TARGET_DIR outside the repo is fine)

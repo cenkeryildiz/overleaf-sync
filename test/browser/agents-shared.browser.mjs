@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // AG-05: AI agents in shared sessions, and hostile input. Real native editor, real sharing helper, real agent helper (MCP over stdio and a
 // Unix socket), disposable profiles and homes, synthetic project, localhost only. One Mac: a LAN room (owner + guest), an internet room
 // (in-process finder, loopback WebRTC), then a second extension and a web page trying to reach the helper.

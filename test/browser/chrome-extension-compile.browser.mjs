@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // Actual standalone package, no server or native registration; synthetic projects only.
 import assert from 'node:assert/strict';
 import { downloadProjectFile } from './offline-controls.mjs';

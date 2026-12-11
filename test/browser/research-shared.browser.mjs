@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // S3-07 / RESEARCH-RUNTIME-01 loopback check: code never runs while a project is shared. The owner runs a cell, shares on
 // loopback, participant Ana joins; Run cell, Check equation and Run analysis (and the owner's trusted refresh) are refused on
 // both sides with a plain message, no consent is asked and the page sends nothing to the research helper (a spy around

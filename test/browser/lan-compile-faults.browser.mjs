@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // LAN-COMPILE-01 S3-05/S3-02 loopback fault check: an owner without TeX, two contributors (Ana, Cy) with the TeX installation
 // they chose, requester Bea without a copy grant. Real native editor, relay helper and TeX helper over native messaging, as in
 // lan-compile.browser.mjs (same environment variables). Covers: forged/stale/foreign results and work from a participant without

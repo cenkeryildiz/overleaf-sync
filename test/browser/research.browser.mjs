@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // MATH-CHECK-01 / ANALYSIS-01 browser check: the real native editor, right-click and Ctrl+Alt shortcuts, the results panel,
 // Insert / Stop / Rerun, stale marking and reload without autorun. Execution is real: each run goes through the
 // latex-local-host research part (macOS sandbox) reached through the product's native-messaging bridge (cells-ui.mjs), with the

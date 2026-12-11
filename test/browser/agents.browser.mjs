@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // AG-01..AG-04 and AG-07 (including reload mid-approval, one autosave/autocompile per approval, undo steps, compile cancel,
 // nested-file errors and typing latency with access off vs on) for a project nobody shares: the real agent helper (MCP over stdio, socket, native messaging) and the real
 // editor, offline, in a disposable profile and home. Synthetic project only.

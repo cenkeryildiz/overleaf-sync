@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // Native packaged editor on two isolated profiles, real WebRTC, in-process finder. No external service or listener.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

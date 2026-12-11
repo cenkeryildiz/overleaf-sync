@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // Actual standalone editor/viewer; optional private input stays in a disposable profile.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

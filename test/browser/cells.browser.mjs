@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // DOCEXEC-01 / RESEARCH-RUNTIME-01 browser check: Settings › This computer rows, consent, Run cell in .py and .R with the
 // user's real Jupyter kernels (python3 in the selected env, ir), inert outputs, Insert with stale refusal, Stop, Restart,
 // fresh ordered Rerun, kernel/language mismatch, nothing run on open or reload. The latex-local-host helper is Chromium's

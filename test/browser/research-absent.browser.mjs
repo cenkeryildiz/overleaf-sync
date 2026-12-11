@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // S3-16 absent/disabled-tool and offline check. Two profiles, browser offline, every request recorded:
 //   "absent": no research helper installed. Editing and the stage-1 in-browser compile work; Check equation, analyses,
 //             Run cell and Settings › This computer say the helper is not installed; no helper process exists.

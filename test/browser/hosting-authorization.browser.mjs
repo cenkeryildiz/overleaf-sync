@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 import { createRequire } from 'node:module';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // SIZE-02 (b) before/after memory protocol (reusable by the Data File Viewer PDF viewer): the same synthetic fixtures, the same
 // machine and the same sampling for the old and the new package. Output: one JSON line. Synthetic projects only, no network.
 // Environment: PLAYWRIGHT_MODULE, LATEX_EXTENSION_PATH (the package under test), EXTENSION_CHROME_PATH,
