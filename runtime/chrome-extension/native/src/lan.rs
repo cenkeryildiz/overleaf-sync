@@ -47,12 +47,34 @@ fn valid_room(room: &str) -> bool { room.len() == 22 && room.bytes().all(|c| c.i
 fn bind_address(value: &str) -> Result<Ipv4Addr, String> {
     value.parse::<Ipv4Addr>().ok().filter(|ip| private(*ip)).ok_or_else(|| "Sharing is limited to this computer or a private local network address".into())
 }
-/// Loopback plus the private address of the default route; the UDP connect sends no packet.
+/// Loopback, the private address of the default route (the UDP connect sends no packet), then every other
+/// private address of an interface that is up, e.g. a Thunderbolt Bridge cable (169.254/16) with no default route.
 fn addresses() -> Vec<String> {
     let mut list = vec![Ipv4Addr::LOCALHOST.to_string()];
     let routed = UdpSocket::bind("0.0.0.0:0").and_then(|socket| { socket.connect("192.0.2.1:9")?; socket.local_addr() });
     if let Ok(address) = routed { if let IpAddr::V4(ip) = address.ip() { if private(ip) && !ip.is_loopback() { list.push(ip.to_string()); } } }
+    for ip in interface_addresses() { let text = ip.to_string(); if private(ip) && !ip.is_loopback() && !list.contains(&text) { list.push(text); } }
     list
+}
+fn interface_addresses() -> Vec<Ipv4Addr> {
+    let mut found = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs allocates a list that is only read here and released with freeifaddrs.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 { return found; }
+        let mut node = head;
+        while !node.is_null() {
+            let entry = &*node;
+            let up = entry.ifa_flags & (libc::IFF_UP as u32) != 0;
+            if up && !entry.ifa_addr.is_null() && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET {
+                let address = &*(entry.ifa_addr as *const libc::sockaddr_in);
+                found.push(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
+            }
+            node = entry.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    found
 }
 pub fn accept_key(key: &str) -> String {
     let mut hash = Sha1::new(); hash.update(key.as_bytes()); hash.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -306,6 +328,12 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
         bytes.truncate(at); bytes.extend(mask); bytes.extend(body); bytes
     }
     #[test] fn accept_key_matches_rfc6455() { assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); }
+    #[test] fn addresses_start_with_loopback_are_private_and_unique() {
+        let list = addresses();
+        assert_eq!(list[0], "127.0.0.1");
+        for (i, a) in list.iter().enumerate() { assert!(bind_address(a).is_ok(), "{a}"); assert!(!list[i + 1..].contains(a), "duplicate {a}"); }
+        assert!(interface_addresses().contains(&Ipv4Addr::LOCALHOST)); // getifaddrs is read, loopback is always up
+    }
     #[test] fn binds_only_private_or_loopback_ipv4() {
         for ok in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.20", "169.254.3.4"] { assert!(bind_address(ok).is_ok(), "{ok}"); }
         for bad in ["0.0.0.0", "8.8.8.8", "172.32.0.1", "::1", "192.168.1.20:80", "localhost", ""] { assert!(bind_address(bad).is_err(), "{bad}"); }
