@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import './browser-folder.mjs'; // "This Mac" folder picker for headless project creation
 // AG-07: the authorship history in the project ZIP. Export, import, a ZIP without history, a malformed, an oversized and a hostile member, and the
 // previous app opening the new ZIP. Real extension pages, offline, disposable profile and HOME, synthetic project.
 //   PLAYWRIGHT_MODULE=<playwright> EXTENSION_CHROME_PATH=<Chromium> LATEX_EXTENSION_PATH=<built extension> LATEX_PREVIOUS_EXTENSION=<older build> node test/browser/history-zip.browser.mjs
