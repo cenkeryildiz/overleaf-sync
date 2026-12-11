@@ -288,6 +288,9 @@ export function participantGroup({ send, tex, onChange = () => {}, now = Date.no
 }
 
 const RAW = 270000; // native frame: base64 chunk of at most 360,000 characters
+// Set once this browser uses GitHub; until then opening a project never starts the helper (github-sync.mjs start()).
+export const GITHUB_USED = 'latex-local-github-used';
+const usedGitHub = () => { try { localStorage.setItem(GITHUB_USED, '1'); } catch { /* no storage: the sync check still runs for stored records */ } };
 /** Client for this computer's TeX helper (native/src/main.rs). One compile at a time; cancel() stops it. */
 export function texHost(connectNative = (...a) => chrome.runtime.connectNative(...a), name = 'com.cenker.latex_local') {
   let port = null, next = 1;
@@ -313,7 +316,7 @@ export function texHost(connectNative = (...a) => chrome.runtime.connectNative(.
   const join = list => { const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0)); let at = 0; for (const b of list) { out.set(b, at); at += b.length; } return out; };
   return {
     status: () => call('status'), select: path => call('select', { path }), choose: () => call('choose'), cancel: () => call('cancel'),
-    github: (op, args) => call('github_' + op, args), // GH-01 (native/src/github.rs); results never carry credentials
+    github: (op, args) => { usedGitHub(); return call('github_' + op, args); }, // GH-01 (native/src/github.rs); results never carry credentials
     async compile(files, main, compiler) {
       const manifest = await Promise.all(files.map(async f => ({ path: f.path, size: f.bytes.length, digest: await sha256(f.bytes) })));
       for (let attempt = 0; ; attempt++) { // the previous compile's thread may still be exiting just after it sent its result

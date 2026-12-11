@@ -340,3 +340,14 @@ test('GH-07: a restore adds a new version and keeps every older one; typing whil
   await assert.rejects(restore(context, commit(2)), /main\.tex changed here/);
   assert.equal(a.files.get('main.tex'), 'one\ntyped meanwhile\n', 'nothing typed was replaced'); assert.equal(repo.commits, 3);
 });
+
+test('opening a project in a browser that never used GitHub does not start the helper', async () => {
+  let calls = 0; const host = { github: async () => { calls++; return { projects: [] }; } };
+  const store = { getMeta: async () => null, setMeta: async () => {} };
+  const quiet = await githubSync({ host, project: ID, store, snapshot: async () => ({}), used: () => false }).start();
+  assert.equal(calls, 0); assert.equal(quiet.state?.().bound ?? false, false);
+  await githubSync({ host, project: ID, store, snapshot: async () => ({}), used: () => true }).start();
+  assert.equal(calls, 1, 'a browser that used GitHub still checks whether the project is linked');
+  await githubSync({ host, project: ID, store: { ...store, getMeta: async () => ({ since: null }) }, snapshot: async () => ({}), used: () => false }).start();
+  assert.equal(calls, 2, 'a project with a stored GitHub record is always checked');
+});

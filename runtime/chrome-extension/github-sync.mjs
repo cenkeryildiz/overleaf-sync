@@ -23,7 +23,7 @@ const KEY = 'github', WATCH = 30_000, LONGEST = 2 ** 31 - 1;
  * apply(ops): the workspace's way to change the open project (context.applyIncoming); without it a newer version on GitHub is never applied here.
  * clock/timers/random are injectable for tests.
  */
-export function githubSync({ host, project, store, snapshot, apply = null, room = () => null, onChange = () => {}, now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, random = Math.random }) {
+export function githubSync({ host, project, store, snapshot, apply = null, room = () => null, onChange = () => {}, now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, random = Math.random, used = () => { try { return localStorage.getItem('latex-local-github-used') === '1'; } catch { return true; } } }) {
   let record = null, bound = null, timer = null, running = null, abort = null, touched = 0, stopped = false, ended = false, persistError = null, chain = Promise.resolve();
   const sync = (op, args) => run('github.sync_' + op, { now: now(), record, ...args });
   const view = () => { const r = room(); return r ? { shared: true, ...r } : { shared: false, me: 'this computer' }; };
@@ -92,6 +92,8 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
     async start() {
       ended = false; const stored = await store.getMeta(project, KEY).catch(() => null);
       record = run('github.sync_normal', { now: now(), record: stored ?? {}, reopen: true });
+      // A project never saved to GitHub, in a browser that never used GitHub, cannot be linked: do not start the helper on open.
+      if (!stored && !used()) { bound = false; record = null; onChange(state()); return this; }
       const status = await host.github('status').catch(() => null);
       bound = status?.projects?.some(p => p.project === project && p.state === 'bound') ?? false;
       if (!bound) { record = null; onChange(state()); return this; }
