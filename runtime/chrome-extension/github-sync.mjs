@@ -74,7 +74,7 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
           if (!outcome) { const complete = snap.complete ? [] : snap.omitted, merge = record.merge;
             if (!merge && entry.digest === snap.digest) { // nothing changed here since GitHub last had this version: is that still GitHub's newest?
               const { changed } = await host.github('check', { project });
-              outcome = changed ? await bringIn(host, project, entry, source, apply) : { ok: true, digest: snap.digest, commit: entry.head ?? '', unchanged: true, omitted: complete };
+              outcome = changed ? await bringIn(host, project, entry, source, apply, snapshot) : { ok: true, digest: snap.digest, commit: entry.head ?? '', unchanged: true, omitted: complete };
             } else { const r = await pushSnapshot(host, project, snap, { signal: control.signal, ...(merge ? { expect: merge.head, merge: merge.commits } : {}) }); outcome = { ok: true, digest: r.digest ?? snap.digest, commit: r.commit, unchanged: !!r.unchanged, files: r.files, omitted: complete, resolved: r.resolved }; }
           }
         }

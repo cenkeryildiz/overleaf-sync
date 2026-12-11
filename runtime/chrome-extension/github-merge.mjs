@@ -43,13 +43,25 @@ export async function planIncoming(base, incoming, local) {
 export const digestsOf = async local => Object.fromEntries(await Promise.all(local.files.map(async f => [f.path, await sha256(bytesOf(f))])));
 
 /**
- * GitHub's head changed and this computer has not: bring the new version in. `apply(ops)` is the workspace's (context.applyIncoming).
+ * The files a plan changes must still be as the plan saw them (`local` is the project it was made from): the person may have typed while GitHub was
+ * read or a review was open, and applying would replace that text. Throws a retryable error (kind `transient`) before anything is applied.
+ */
+export async function unchanged(plan, local, snapshot) {
+  const paths = new Set(plan.ops.map(op => op.path ?? op.from)), only = source => ({ files: source.files.filter(f => paths.has(f.path)) });
+  const [was, now] = await Promise.all([digestsOf(only(local)), snapshot().then(source => digestsOf(only(source)))]);
+  const moved = [...paths].filter(path => was[path] !== now[path]);
+  if (moved.length) throw Object.assign(Error(`${moved.join(', ')} changed here while the other version was being read. Nothing was applied`), { kind: 'transient' });
+}
+
+/**
+ * GitHub's head changed and this computer has not: bring the new version in. `apply(ops)` is the workspace's (context.applyIncoming), `snapshot()` the open project's.
  * Returns the outcome for the save queue. Refuses (a conflict to review) when nothing can apply changes here.
  */
-export async function bringIn(host, project, entry, local, apply) {
+export async function bringIn(host, project, entry, local, apply, snapshot) {
   if (!apply) return { ok: false, kind: 'conflict', message: 'This project changed on GitHub. Use Open from GitHub to get that version as a copy' };
   const incoming = await pullSnapshot(host, project), plan = await planIncoming(await digestsOf(local), incoming, local);
   if (plan.conflicts.length) return { ok: false, kind: 'conflict', message: 'This project changed both here and on GitHub. Save to keep both versions' }; // cannot happen from an unchanged base; never guess
+  await unchanged(plan, local, snapshot);
   await apply(plan.ops);
   await host.github('adopt', { project, repository_id: entry.repository_id, commit: incoming.commit, digest: incoming.digest }); // GitHub's head is now this computer's base
   return { ok: true, digest: incoming.digest, commit: incoming.commit, imported: plan.ops.length, settings: plan.settings };
@@ -72,15 +84,16 @@ export async function reviewConflict(host, project, conflict, local) {
   const pulled = await pullSnapshot(host, project, null, incoming === 'conflict' ? { commit: conflict.commit } : {});
   if (incoming === 'head' && pulled.commit !== head) throw Error('GitHub changed while the conflict was being read. Review it again');
   const plan = await planIncoming(await baseOf(host, project, base), pulled, local);
-  return { plan, head, conflict, incoming };
+  return { plan, head, conflict, incoming, local };
 }
 
 /**
  * Apply a reviewed resolution and save it: the queue (github-sync.mjs) records it first, so that if saving fails it is retried with the
  * same head and conflict, never as an ordinary save that could be mistaken for one built on GitHub's head.
  */
-export async function resolve(sync, review, apply) {
+export async function resolve(sync, review, apply, snapshot) {
   if (!apply) throw Error('Changes cannot be applied to this project here');
+  await unchanged(review.plan, review.local, snapshot); // the review may have been open for a while
   await sync.resolving({ head: review.head, commits: [review.conflict.commit] });
   // a resolution that could not be applied completely must never close the conflict: it stays open on GitHub, to be reviewed again
   try { await apply(review.plan.ops); } catch (error) { await sync.resolving(null); throw error; }

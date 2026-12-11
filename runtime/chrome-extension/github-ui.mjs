@@ -142,7 +142,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     const apply = button('Apply and save', async () => {
       apply.disabled = later.disabled = true; conflict.describe('Applying and saving…');
       try {
-        const r = await resolve(context.sync, review, context.applyIncoming); review = null;
+        const r = await resolve(context.sync, review, context.applyIncoming, context.snapshot); review = null;
         if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save');
         last = 'Conflict resolved and saved to GitHub; both versions stay in its history.';
       } catch (error) { review = null; last = `The conflict is not resolved yet: ${error.message.replace(/\.$/, '')}. Changes already applied here are kept and saved with the next try.`; }
