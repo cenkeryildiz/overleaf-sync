@@ -107,7 +107,7 @@ async function internet() {
       if (op === 'send') return mine.get(args.handle)?.send(args.to, args.message); if (op === 'close') { mine.get(args.handle)?.close(); mine.delete(args.handle); } }); };
   const o = await P.context.newPage(), g = await Q.context.newPage(); await bind(o); await bind(g); for (const [p, n] of [[o, 'owner'], [g, 'guest']]) { p.setDefaultTimeout(45000); p.on('pageerror', e => errs.push(n + ': ' + e.message)); }
   await createProject(o, 'Internet agents'); const ao = agent(P.home, 'Claude Code'), ag = agent(Q.home, 'Codex'); await ao.start(); await ag.start();
-  await o.locator('#local-share').click(); await o.getByRole('button', { name: /^Over the internet/ }).click(); const panel = o.getByRole('dialog', { name: 'Internet room' }); await panel.waitFor();
+  await o.locator('#local-share').click(); await o.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await o.getByRole('button', { name: /^Over the internet/ }).click(); const panel = o.getByRole('dialog', { name: 'Internet room' }); await panel.waitFor();
   const link = await panel.locator('code').first().getAttribute('title'), passcode = await panel.locator('.lan-pass').textContent();
   await g.goto(link); await g.getByLabel('Passcode').fill(passcode); await g.getByLabel('Your name for this session').fill('Ada'); await g.getByRole('button', { name: 'Join', exact: true }).click(); await ed(g).waitFor({ timeout: 60000 }); await same(o, g, 'internet guest joined');
   const grant = async value => { if (!await panel.isVisible()) await o.locator('#local-share').click(); await panel.getByLabel('Permission for Ada').selectOption(value); await g.waitForTimeout(1200); };
@@ -154,7 +154,7 @@ try {
   await createProject(o, 'Shared agents');
   const ao = agent(O.home, 'Claude Code'), ag = agent(G.home, AI); await ao.start(); await ag.start();
   check((await toggle(o))[0] === 'true', 'owner turns agent access on before sharing');
-  await o.locator('#local-share').click(); await o.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click(); const panel = o.getByRole('dialog', { name: 'Share on this network' });
+  await o.locator('#local-share').click(); await o.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await o.getByRole('dialog', { name: 'Share', exact: true }).getByRole('button', { name: /^On this network/ }).click(); const panel = o.getByRole('dialog', { name: 'Share on this network' });
   await until(async () => (await panel.locator('code').nth(0).textContent()).trim(), 'share link'); const link = (await panel.locator('code').nth(0).textContent()).trim(), pass = (await panel.locator('code').nth(1).textContent()).trim();
   await g.goto(link); await g.getByLabel('Passcode').fill(pass); await g.getByLabel('Your name for this session').fill('Ada'); await g.getByRole('button', { name: 'Join' }).click(); await ed(g).waitFor({ timeout: 60000 }); await same(o, g, 'guest joined');
   const grant = async value => { if (!await panel.isVisible()) await o.locator('#local-share').click(); await panel.getByLabel('Permission for Ada').selectOption(value); await g.waitForTimeout(900); };

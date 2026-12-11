@@ -45,7 +45,7 @@ try {
   await owner.locator('.textLayer span').filter({ hasText: 'Hello world.' }).first().waitFor();
   const original = await text(owner);
   stage = 'share';
-  await owner.locator('#local-share').click(); await owner.getByRole('button', { name: /^Over the internet/ }).click();
+  await owner.locator('#local-share').click(); await owner.getByRole('textbox', { name: 'Your name in the session' }).fill('Owner'); await owner.getByRole('button', { name: /^Over the internet/ }).click();
   const panel = owner.getByRole('dialog', { name: 'Internet room' }); await panel.waitFor();
   const link = await panel.locator('code').first().getAttribute('title'), passcode = await panel.locator('.lan-pass').textContent();
   const start = performance.now();
@@ -68,7 +68,7 @@ try {
   stage = 'transfer';
   await panel.getByLabel('Permission for Guest').selectOption('copy');
   await panel.getByRole('button', { name: 'More for Guest', exact: true }).click();
-  await panel.getByRole('button', { name: 'Offer ownership', exact: true }).click();
+  await panel.getByRole('button', { name: 'Transfer ownership…', exact: true }).click(); await panel.getByRole('button', { name: 'Confirm: make Guest the owner', exact: true }).click();
   await guest.getByRole('button', { name: 'Accept ownership', exact: true }).click();
   await guest.locator('#local-share').click();
   const memberPanel = guest.getByRole('dialog', { name: 'Internet room' });
