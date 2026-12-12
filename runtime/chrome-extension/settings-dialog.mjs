@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// GH-09: the editor's Settings dialog by topic. Left tabs: Editor, Compiling & packages, Sharing, GitHub, AI agents, This computer, Advanced; a search box
+// GH-09: the editor's Settings dialog by topic. Left tabs: Editor, Compiler, Network sharing, GitHub, AI access, Python & R, Advanced; a search box
 // on top filters every setting by its label across all tabs; each setting carries a scope tag (this project / this computer / everyone in the session).
 // The dialog's own tabs stay React's and are never moved: the topics only decide which panes are shown together. Editor shows the dialog's Editor,
-// Spelling and language, References and Appearance panes; Compiling & packages shows its Compiler pane above our TeX and package rows. Our rows still come
+// Spelling and language, References and Appearance panes; Compiler shows its Compiler pane above our TeX and package rows. Our rows still come
 // from the same modules, with the same behaviour and storage (`computerRows`, `packageRows`, `githubRows`); this file only routes them to a topic.
 import { settingRow } from './this-computer.mjs';
 
@@ -25,24 +25,25 @@ const SOURCES = {
 };
 /** Our tabs, in order, after the dialog's Editor tab. `native`: dialog panes shown above the rows; `heading` titles the rows when they follow native panes. */
 const TOPICS = [
-  { id: 'packages', label: 'Compiling & packages', symbol: 'picture_as_pdf', native: ['compiler'], heading: 'TeX and packages', sources: ['compile', 'packages'] },
-  { id: 'sharing', label: 'Sharing', symbol: 'group', sources: ['compile'] },
+  { id: 'packages', label: 'Compiler', symbol: 'picture_as_pdf', native: ['compiler'], heading: 'TeX and packages', sources: ['compile', 'packages'] },
+  { id: 'sharing', label: 'Network sharing', symbol: 'group', sources: ['compile'] },
   { id: 'github', label: 'GitHub', symbol: 'cloud', sources: ['github'] },
-  { id: 'agents', label: 'AI agents', symbol: 'auto_awesome', sources: ['agent'] },
-  { id: 'this-computer', label: 'This computer', symbol: 'computer', sources: ['research'] },
+  { id: 'agents', label: 'AI access', symbol: 'auto_awesome', sources: ['agent'] },
+  { id: 'this-computer', label: 'Python & R', symbol: 'terminal', sources: ['research'] },
   { id: 'advanced', label: 'Advanced', symbol: 'tune', sources: ['format'] },
 ];
 
 const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
-const STYLE = `.olx-settings-search{position:sticky;top:0;z-index:2;padding:0 0 10px;background:var(--bg-light-primary,#fff)}
+const STYLE = `.olx-settings-search{position:sticky;top:0;z-index:2;padding:0 0 10px;background:var(--bs-modal-bg,#fff)}
 .olx-settings-search input{width:100%}.olx-settings-search-status{margin:4px 0 0;font-size:12px;color:var(--content-secondary,#495365);min-height:1em}
-.olx-scope{display:inline-block;margin:2px 0;padding:0 7px;border:1px solid var(--border-primary,#c9ccd1);border-radius:9px;font-size:11px;line-height:16px;color:var(--content-secondary,#495365)}
-.olx-pane-title{margin:18px 0 8px;font-size:16px;font-weight:600}[data-olx-hide]{display:none!important}`;
+.olx-scope{display:inline-block;margin:2px 0 2px 8px;padding:0 7px;border:1px solid var(--border-primary,#c9ccd1);border-radius:9px;font-size:11px;line-height:16px;color:var(--content-secondary,#495365)}
+.olx-pane-title{margin:18px 0 8px;font-size:16px;font-weight:600}[data-olx-hide]{display:none!important}
+.ide-settings-tab-content,.ide-settings-tab-nav{overscroll-behavior:contain}`; // scrolling past the end of the list must not scroll the editor behind
 
 /** Settings row for the helper's saved-settings format (Advanced): read-only, it only reports what the helper did with the saved record. */
 async function advancedRows(context) {
   const row = settingRow({ id: 'settings-format', title: 'Settings format', control: el('span') });
-  const SAFE = 'Agent access, research, TeX choices and sharing helper settings stay on this computer and start off; nothing synced or shared can turn them on.';
+  const SAFE = 'AI access, Python & R, TeX choices and sharing helper settings stay on this computer and start off; nothing synced or shared can turn them on.';
   let host = context.host, own = null; if (!host) { own = host = (await import('/extension/lan-compile.mjs')).texHost(); }
   try {
     const { settings } = await host.status();
@@ -51,7 +52,7 @@ async function advancedRows(context) {
       : settings.state === 'newer' ? `Saved by a newer version (format ${settings.version}). They are left untouched. ${SAFE}`
       : settings.state === 'kept' ? `The saved settings could not be upgraded (unreadable or interrupted), so the previous values are kept unchanged. ${SAFE}`
       : `Format ${settings.version}. ${settings.state === 'none' ? 'Nothing is saved on this computer yet.' : 'Up to date.'} ${SAFE}`);
-  } catch (error) { row.describe(error.lost ? 'Needs this computer’s helper. Install it under This computer.' : error.message); }
+  } catch (error) { row.describe(error.lost ? 'Needs the LaTeX Local helper: double-click "Install LaTeX Local" in the extension folder, then quit and reopen Chrome.' : error.message); }
   finally { own?.close(); }
   return [row.row];
 }
@@ -69,7 +70,7 @@ export function install(context) {
   for (const topic of TOPICS) {
     const tab = el('button', { type: 'button', id: PREFIX + topic.id, className: 'ide-settings-tab-link ide-settings-tab-link-button nav-link', tabIndex: -1 });
     tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', PANE + topic.id); tab.setAttribute('aria-selected', 'false'); tab.dataset.olxTopic = topic.id;
-    const icon = el('span', { className: 'material-symbols ide-settings-tab-link-icon unfilled', translate: false, textContent: topic.symbol }); icon.setAttribute('aria-hidden', 'true');
+    const icon = el('span', { className: 'material-symbols ide-settings-tab-link-icon', translate: false, textContent: topic.symbol }); icon.setAttribute('aria-hidden', 'true');
     tab.append(icon, el('span', { textContent: topic.label }), el('div', { className: 'flex-grow-1' }));
     const pane = el('div', { id: PANE + topic.id, className: 'tab-pane' }); pane.setAttribute('role', 'tabpanel'); pane.setAttribute('aria-labelledby', tab.id); pane.style.display = 'none';
     const section = el('div', { className: 'ide-settings-section' }); pane.append(section); content.append(pane);
@@ -77,7 +78,7 @@ export function install(context) {
   }
   const tabs = TOPICS.map(topic => topic.tab), first = nav.querySelector('a.ide-settings-tab-link-anchor');
   if (nativeTab('editor')) nativeTab('editor').after(...tabs); else first ? first.before(...tabs) : nav.append(...tabs);
-  for (const key of grouped) { // their panes move under Editor / Compiling & packages; a title tells which setting group a stacked pane is
+  for (const key of grouped) { // their panes move under Editor / Compiler; a title tells which setting group a stacked pane is
     const tab = nativeTab(key), pane = nativePane(key); if (tab) tab.style.display = 'none';
     if (pane && !pane.querySelector('.olx-pane-title')) pane.prepend(el('h3', { className: 'olx-pane-title', textContent: tab?.querySelector(':scope > span:last-of-type')?.textContent.trim() ?? key }));
   }

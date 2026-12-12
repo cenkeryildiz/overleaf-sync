@@ -71,7 +71,7 @@ export function githubProjects(store, native, host, go = id => location.assign('
       const { rows, truncated } = await findProjects(host ??= await import('./lan-compile.mjs').then(m => m.texHost()), store);
       for (const row of rows) list.append(entryRow(row));
       say(rows.length ? `${rows.length} project${rows.length === 1 ? '' : 's'} found${truncated ? ' among your 200 most recently updated repositories' : ''}.` : 'No LaTeX Local projects found in your GitHub account or the repositories shared with you.');
-    } catch (error) { say(error.lost ? 'This needs this computer’s helper. Install it under This computer.' : error.message); }
+    } catch (error) { say(error.lost ? 'Needs the LaTeX Local helper: double-click \"Install LaTeX Local\" in the extension folder, then quit and reopen Chrome.' : error.message); }
     find.disabled = false;
   };
   const entryRow = row => {

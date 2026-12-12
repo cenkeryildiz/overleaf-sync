@@ -41,7 +41,7 @@ const open = (page, name, start) => until(async () => { if ((await docOf(page)).
 const panelText = page => page.locator('#research-results').innerText();
 const pdfText = page => page.locator('.textLayer').allTextContents().then(list => list.join(' '));
 async function thisComputer(page) {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('tab', { name: 'This computer' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('tab', { name: 'Python & R' }).click();
   await page.locator('#ide-settings-tabs-tabpane-this-computer').waitFor(); return () => page.getByRole('button', { name: 'Close dialog' }).click();
 }
 /** Run one editor action and wait until the results panel shows `pattern`; returns the panel text. */

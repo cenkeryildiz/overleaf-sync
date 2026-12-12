@@ -147,7 +147,8 @@
       try { const settings = JSON.parse(latest.find(p => p.native)?.native.meta.find(m => m.name === 'ol-userSettings')?.content || '{}'); if (typeof settings.overallTheme === 'string') globalThis.overleafOfflineToolbar?.theme(settings.overallTheme); } catch { /* theme is cosmetic */ }
       const template = saved.find(project => project.native), createHost = document.querySelector('#chooser-create');
       if (template || bundled) {
-        // New project (user design, 11 Dec 2026): start cards; Blank and Import open one dialog of steps (files → where to save → details) with Back/Next.
+        // New project (user design, 11 Dec 2026): start cards; Blank and Import open one dialog of steps (files → where to save → name) with Back/Next.
+        // User, 12 Dec 2026: no compiler or main-document fields; the main document is detected (pickMain) and both change in Settings > Compiler.
         const el = (tag, props = {}, ...kids) => { const node = Object.assign(document.createElement(tag), props); node.append(...kids); return node; };
         const ICONS = { blank: 'M12 5v14M5 12h14', import: 'M12 16V4m0 0-5 5m5-5 5 5M4 20h16', folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', github: 'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm12-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 0a9 9 0 0 1-9 9' };
         const cards = el('div', { className: 'start-cards' }); createHost.append(cards);
@@ -185,20 +186,17 @@
           destinations.append(el('label', { className: 'choice-tile' }, radio, el('span', {}, el('strong', { textContent: title }), el('span', { textContent: text }))));
         }
         const saveStep = el('section', {}, destinations);
-        // Step: details
+        // Step: name
         const name = el('input', { placeholder: 'Give your project a name', required: true, maxLength: 200 }); name.setAttribute('aria-label', 'New local project name');
-        const main = el('select'), compiler = el('select'); main.setAttribute('aria-label', 'Main document'); compiler.setAttribute('aria-label', 'Compiler');
-        for (const value of ['pdflatex', 'xelatex', 'lualatex']) compiler.append(el('option', { value, textContent: { pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX' }[value] }));
-        const mainField = el('label', { className: 'field', textContent: 'Main document' }, main);
-        const detailsStep = el('section', {}, el('label', { className: 'field', textContent: 'Project name' }, name), ...(bundled ? [el('label', { className: 'field', textContent: 'Compiler' }, compiler), mainField] : []));
+        const detailsStep = el('section', {}, el('label', { className: 'field', textContent: 'Project name' }, name));
 
         let imported, steps = [], at = 0;
-        const TITLES = new Map([[filesStep, 'Choose files'], [saveStep, 'Where to save'], [detailsStep, 'Details']]);
+        const TITLES = new Map([[filesStep, 'Choose files'], [saveStep, 'Where to save'], [detailsStep, 'Project name']]);
         const show = () => {
           const step = steps[at]; body.replaceChildren(step);
           heading.textContent = TITLES.get(step); progress.textContent = steps.length > 1 ? `Step ${at + 1} of ${steps.length}` : '';
           back.hidden = at === 0; next.hidden = step === detailsStep; create.hidden = step !== detailsStep;
-          next.disabled = step === filesStep && !imported; mainField.hidden = !imported;
+          next.disabled = step === filesStep && !imported;
           create.textContent = imported ? 'Import local project' : 'Create local project';
           (step.querySelector('input:checked, input:not([type=file]), select') ?? (step === filesStep ? input : next)).focus();
         };
@@ -209,18 +207,16 @@
         };
         back.onclick = () => { at = Math.max(0, at - 1); show(); };
         next.onclick = () => { if (!next.disabled) { at = Math.min(steps.length - 1, at + 1); show(); } };
-        form.addEventListener('keydown', event => { if (event.key === 'Enter' && !next.hidden && event.target.tagName !== 'BUTTON') { event.preventDefault(); next.click(); } }); // Enter moves on; on Details it submits
+        form.addEventListener('keydown', event => { if (event.key === 'Enter' && !next.hidden && event.target.tagName !== 'BUTTON') { event.preventDefault(); next.click(); } }); // Enter moves on; on the name step it submits
         blankCard.button.onclick = () => open('blank');
         if (importCard) importCard.button.onclick = () => open('import');
         input.onchange = async () => {
           next.disabled = true; imported = undefined;
           try {
-            const { readProject } = await import('/extension/imports.mjs'); const read = await readProject(input.files);
-            main.replaceChildren(...read.resources.filter(file => typeof file.content === 'string' && /\.tex$/i.test(file.path)).map(file => el('option', { value: file.path, textContent: file.path })));
-            if (!main.options.length) throw Error('The project needs a supported text .tex main document');
-            if ([...main.options].some(option => option.value === 'main.tex')) main.value = 'main.tex';
+            const [{ readProject }, { pickMain }] = await Promise.all([import('/extension/imports.mjs'), import('/extension/local-disk-core.mjs')]); const read = await readProject(input.files);
+            read.main = pickMain(read.resources); if (!read.main) throw Error('The project needs a supported text .tex main document');
             imported = read; name.value ||= input.files[0].name.replace(/\.(zip|tex)$/i, '');
-            picked.textContent = `${read.resources.length} file${read.resources.length === 1 ? '' : 's'} ready. Choose the main document under Details.`; picked.dataset.error = 'false';
+            picked.textContent = `${read.resources.length} file${read.resources.length === 1 ? '' : 's'} ready. Main document: ${read.main}.`; picked.dataset.error = 'false';
           } catch (error) { picked.textContent = error.message; picked.dataset.error = 'true'; }
           finally { show(); }
         };
@@ -229,7 +225,7 @@
           create.disabled = true;
           try {
             const id = bundled ? await globalThis.overleafLocalDisk.create(destination.value, bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
-              imported ? main.value : 'main.tex', compiler.value, imported?.folders || []) : await api.blank(template.id, name.value);
+              imported ? imported.main : 'main.tex', 'pdflatex', imported?.folders || []) : await api.blank(template.id, name.value);
             if (bundled && imported?.history) await import('/extension/history.mjs').then(async m => m.restore(id, (await api.read(id)).files, imported.history)).catch(() => {}); // a project without history is still imported
             location.assign('/recovery/native-workspace.html#' + id);
           }

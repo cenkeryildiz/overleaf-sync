@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Stage 3 rows of the Settings dialog (settings-dialog.mjs puts the TeX installation under Compiling & packages, the rest under Sharing): the TeX installation this computer uses, "Help compile
+// Stage 3 rows of the Settings dialog (settings-dialog.mjs puts the TeX installation under Compiler, the rest under Network sharing): the TeX installation this computer uses, "Help compile
 // for the group" and its status (participants), and "Compile my PDFs with the group's TeX" (everyone). mount() installs the
 // compile route the workspace asks first (globalThis.overleafGroupCompile); it answers undefined whenever the bundled
 // in-browser compiler should run instead. The dialog is rebuilt on every open, so state lives here, not in the rows.

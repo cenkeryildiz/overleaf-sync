@@ -35,8 +35,9 @@ export function shareChoice() {
         pick('internet', 'Over the internet', 'People anywhere. No server: computers connect directly; anyone online keeps the room going.')),
       el('label', { textContent: 'Your name', htmlFor: name.id }), name, note);
     const escape = event => { if (event.key === 'Escape') done(null); };
-    const done = value => { document.removeEventListener('keydown', escape); panel.remove(); resolve(value); };
-    close.onclick = () => done(null); document.addEventListener('keydown', escape);
+    const outside = event => { if (!panel.contains(event.target) && !document.querySelector('#local-share')?.contains(event.target)) done(null); }; // a click elsewhere closes it, like Esc
+    const done = value => { document.removeEventListener('keydown', escape); document.removeEventListener('pointerdown', outside, true); panel.remove(); resolve(value); };
+    close.onclick = () => done(null); document.addEventListener('keydown', escape); document.addEventListener('pointerdown', outside, true);
     document.body.append(panel); (name.value ? panel.querySelector('.lan-btn') : name).focus();
   });
 }
@@ -107,6 +108,7 @@ export function roomPanel(room, { onClose = () => {} } = {}) {
   end.onclick = () => act(async () => { await room.endRoom(); panel.remove(); onClose('ended'); });
   close.onclick = () => { panel.hidden = true; };
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) panel.hidden = true; });
+  document.addEventListener('pointerdown', event => { if (!panel.hidden && !panel.contains(event.target) && !document.querySelector('#local-share')?.contains(event.target)) panel.hidden = true; }, true); // light dismiss; the Share button toggles
   document.body.append(panel); render();
   return { panel, render, say };
 }

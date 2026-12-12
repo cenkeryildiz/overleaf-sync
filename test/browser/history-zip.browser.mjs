@@ -63,7 +63,7 @@ try {
   await check('import: every entry and the authorship of every file come back exactly, and the member is not a project file', async () => {
     await importZip(page, root, exported, 'Round trip'); const after = await stored(page);
     assert.deepEqual(after.paths, ['chapter.tex', 'main.tex']); assert.deepEqual(after.entries, before.entries); assert.deepEqual(after.heads, before.heads);
-    await page.locator('#local-history').click(); await until(async () => await page.locator('.cm-line.olx-by-a').count() === 1, 'one AI-marked line'); assert.match(await page.locator('.olx-side').innerText(), /Claude Code, approved by you/);
+    await page.locator('.olx-menu-wrap:has(#local-history) > button').first().click(); await page.locator('#local-history').click(); await until(async () => await page.locator('.cm-line.olx-by-a').count() === 1, 'one AI-marked line'); assert.match(await page.locator('.olx-side').innerText(), /Claude Code, approved by you/);
     await page.reload(); await editor(page).waitFor({ timeout: 60000 }); assert.deepEqual(await stored(page), after); // opening again adds and changes nothing
   });
   await check('a ZIP without history gets the single "before history" entry per file', async () => {

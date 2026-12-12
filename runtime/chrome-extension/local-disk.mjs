@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { applyChanges, bytesOf, digest, scan, stampsFor, parent } from './local-disk-core.mjs';
+import { applyChanges, bytesOf, digest, scan, stampsFor, parent, pickMain } from './local-disk-core.mjs';
 import { readProject } from './imports.mjs';
 import { NativeDirectory, pickNative, revive, stored } from './native-folder.mjs';
 
@@ -41,7 +41,8 @@ export async function connect(api) {
   const sync = async (link, before, after, full = false) => {
     await permitted(link.dir);
     // Stamps record what is already on disk, so keep them even when a later file fails; a retry then finishes the rest.
-    try { await applyChanges(link.dir, link.stamps, before, after, full); } catch (error) { await put(link).catch(() => {}); throw error; }
+    try { await applyChanges(link.dir, link.stamps, before, after, full); }
+    catch (error) { await put(link).catch(() => {}); if (error.name === 'ConflictError') dispatchEvent(new Event('latex-local-disk-check')); throw error; } // the editor checks for files deleted outside Chrome
     await put(link);
   };
   // Keep the browser recovery transaction even if a disk conflict or interrupted write stops autosave.
@@ -75,7 +76,7 @@ export async function connect(api) {
       if (request && (!found || !imported.resources.some(f => f.path === relative)))
         throw Error('Choose the project folder containing the requested .tex file');
       const textFiles = imported.resources.filter(f => typeof f.content === 'string' && /\.tex$/i.test(f.path));
-      const main = relative || textFiles.find(f => f.path === 'main.tex')?.path || textFiles[0]?.path;
+      const main = relative || pickMain(textFiles);
       if (!main || !textFiles.some(f => f.path === main)) throw Error('The folder needs a readable .tex document');
       if (!link) {
         const id = await api.local(native, dir.name, imported.resources, main, 'pdflatex', undefined, imported.folders);
@@ -160,6 +161,34 @@ export async function connect(api) {
   }
   const disk = {
     has: id => linked.has(id),
+    /** Paths the folder held (stamped) that are now gone from it: deleted outside Chrome. */
+    async missing(id) {
+      if (!linked.has(id)) return [];
+      const link = await get(id); if (await link.dir.queryPermission({ mode: 'readwrite' }) !== 'granted') return [];
+      const gone = [];
+      for (const file of (await api.read(id)).files) if (link.stamps[file.path]?.hash) {
+        try { const at = await parent(link.dir, file.path); await at.dir.getFileHandle(at.name); }
+        catch (error) { if (error.name === 'NotFoundError') gone.push(file.path); else throw error; }
+      }
+      return gone;
+    },
+    /** Put back: write this tab's copies to the folder again. */
+    restore: (id, paths) => locked(id, async () => {
+      const link = await get(id), back = (await api.read(id)).files.filter(file => paths.includes(file.path));
+      for (const file of back) delete link.stamps[file.path]; // the stamp says the folder holds it; without the stamp the write creates it
+      await sync(link, [], back);
+    }),
+    /** Remove from project: the deletion stands and the files go to Deleted files. A deleted main document hands over to another .tex first. */
+    forget: (id, paths) => locked(id, async () => {
+      const link = await get(id); let state = await api.read(id);
+      if (paths.includes(state.project.main)) {
+        const main = pickMain(state.files.filter(file => !paths.includes(file.path)));
+        if (!main) throw Error('The project needs a .tex main document. Use Put it back instead.');
+        await api.change(state.project, state.files, { kind: 'settings', main }); state = await api.read(id);
+      }
+      for (const path of paths) { delete link.stamps[path]; await api.change(state.project, state.files, { kind: 'remove', from: path }); state = await api.read(id); }
+      await put(link);
+    }),
     status: text => linked.has(location.hash.slice(1)) ? text.replace('Saved in this browser', 'Saved to your project folder') : text,
     create: (destination, ...args) => destination === 'github' ? createGitHub(...args) : createLocal(...args),
     /** Drives the projects page's folder card ({button, title(text), note(text)}); a `?open=` request from Finder/VS Code retitles it. */

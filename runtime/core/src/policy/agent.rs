@@ -87,7 +87,7 @@ pub fn validate(tool: &str, args: &Value) -> Check {
 /// An agent's name as it may travel in the shared log (see `text::label`).
 pub fn caller_name(raw: &str) -> String { super::text::label(raw, 40, "AI agent") }
 
-pub const NONE_OPEN: &str = "No project is available. Open a project in LaTeX Local in Chrome and turn on agent access (Settings > This computer).";
+pub const NONE_OPEN: &str = "No project is available. Open a project in LaTeX Local in Chrome and turn on agent access (Settings > AI access).";
 
 /// Which tab answers a call: `wanted` is the project id the agent named; `tabs` are the ids that the tabs which answered reported (None: no id).
 /// Returns the index of the one tab, or the message for the person. A project is never guessed and never served by two tabs.

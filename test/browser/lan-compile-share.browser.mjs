@@ -53,8 +53,8 @@ const pdfText = page => page.locator('.textLayer').allTextContents().then(list =
 const statsOf = page => page.evaluate(() => globalThis.overleafGroupStats ?? null);
 async function thisComputer(page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('tab', { name: 'Compiling & packages' }).click(); await page.locator('#setting-olx-tex-choice').waitFor(); // GH-09: the TeX row is under Compiling & packages, the helper/group rows under Sharing
-  await page.getByRole('tab', { name: 'Sharing' }).click(); await page.locator('#setting-olx-group-compile').waitFor();
+  await page.getByRole('tab', { name: 'Compiler', exact: true }).click(); await page.locator('#setting-olx-tex-choice').waitFor(); // GH-09: the TeX row is under Compiler, the helper/group rows under Network sharing
+  await page.getByRole('tab', { name: 'Network sharing' }).click(); await page.locator('#setting-olx-group-compile').waitFor();
   return () => page.getByRole('button', { name: 'Close dialog' }).click();
 }
 const showTab = (page, name) => page.getByRole('tab', { name }).click();
@@ -117,7 +117,7 @@ try {
     // autocompile off: each measured job is one Recompile click (with it on, every edit queues a job per requester)
     await page.evaluate(() => localStorage.setItem('autocompile_enabled:' + document.querySelector('meta[name="ol-project_id"]').content, 'false'));
     const close = await thisComputer(page);
-    if (choose) { await until(async () => (await page.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations'); await showTab(page, 'Compiling & packages'); await page.locator('#olx-tex-choice').selectOption(texDir); await showTab(page, 'Sharing'); await until(async () => /^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice')), 'TeX ready'); }
+    if (choose) { await until(async () => (await page.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations'); await showTab(page, 'Compiler'); await page.locator('#olx-tex-choice').selectOption(texDir); await showTab(page, 'Network sharing'); await until(async () => /^Ready: pdflatex/.test(await describe(page, 'olx-tex-choice')), 'TeX ready'); }
     if (help) { await page.locator('#olx-help-compile').check(); await until(async () => /Waiting for compile jobs/.test(await describe(page, 'olx-help-status')), 'helping'); }
     await until(async () => !(await page.locator('#olx-group-compile').isDisabled()), 'group compile available');
     if (!(await page.locator('#olx-group-compile').isChecked())) await page.locator('#olx-group-compile').check();

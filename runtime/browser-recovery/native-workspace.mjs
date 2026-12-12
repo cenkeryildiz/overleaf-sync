@@ -21,15 +21,17 @@ const status = (text, error = false) => { const node = document.querySelector('#
   head.append(dot, text);
   const { list } = ui.menu(chip, [
     { header: head }, 'divider',
+    { id: 'local-history', icon: 'history', label: 'History', description: 'Every saved version of this project: compare and restore' }, // shown once History loads (user, 12 Dec 2026: no toolbar button)
+    ...(globalThis.overleafStandalone && !joined ? [{ id: 'local-github', icon: 'cloud_upload', label: 'Save to GitHub', description: 'Save this project to its GitHub repository now' }] : []),
     { id: 'local-projects', icon: 'folder_open', label: 'Saved projects', description: 'Switch to another project stored in this browser' },
     { id: 'local-copies', icon: 'history', label: 'Recovery copies', description: 'Compare this file with an earlier recovery copy' },
     ...(globalThis.overleafStandalone ? [{ id: 'local-deleted', icon: 'restore', label: 'Deleted files', description: 'Restore files deleted from this local project' }] : []),
     { id: 'local-export', icon: 'data_object', label: 'Recovery copy (.json)', description: 'Download every file with its saved versions' },
     ...(joined ? [{ id: 'local-savecopy', icon: 'save', label: 'Save a copy on this device', description: 'Only when the owner allows copies' }] : []),
   ]);
+  list.querySelector('#local-history').hidden = true;
   const wrap = document.createElement('div'); wrap.className = 'olx-menu-wrap'; wrap.append(chip, list);
   const separator = document.createElement('span'); separator.className = 'olx-separator';
-  if (globalThis.overleafStandalone) bar.append(ui.button({ id: 'local-open-pdf', label: 'Open PDF', ariaLabel: 'Open an existing PDF', iconName: 'picture_as_pdf' }));
   // Project ZIP and PDF downloads live in the editor's File menu (its ZIP link is routed to exportZip below).
   bar.append(ui.button({ id: 'local-review', label: 'Review on server', ariaLabel: 'Review on server', iconName: 'cloud_sync' }), ...(globalThis.overleafStandalone && (!joined || joined.room) ? [ui.button({ id: 'local-share', label: 'Share', ariaLabel: 'Share on this network', iconName: 'share' })] : []), separator, wrap);
   bar.querySelector('#local-status').after(ui.durability());
@@ -276,7 +278,7 @@ try {
     done.append(box); document.body.append(done);
   };
   lanEvents.onStopped = () => { lan = null; history?.endShared(); cursors.clear(); status('Sharing stopped. Your project is unchanged on this device.'); };
-  if (globalThis.overleafStandalone) { // stage 3 LAN-COMPILE-01: rows under Settings > This computer
+  if (globalThis.overleafStandalone) { // stage 3 LAN-COMPILE-01: rows under Settings > Network sharing
     import('/extension/lan-compile-ui.mjs').then(m => m.mount({ lan: () => lan, joined: !!joined, events: lanEvents })).catch(error => console.warn('[group] unavailable:', error.message));
   }
   document.querySelector('#local-share')?.addEventListener('click', async () => {
@@ -353,10 +355,10 @@ try {
     if (history) {
       document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/extension/agent-ui.css' }));
       const ui = globalThis.overleafOfflineToolbar, place = document.querySelector('#local-share') ?? document.querySelector('#local-bar .olx-separator'), chips = document.querySelector('#local-bar .olx-menu-wrap');
-      const opener = ui.button({ id: 'local-history', label: 'History', ariaLabel: 'History of this project', iconName: 'history', onClick: () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history, context)).catch(error => status(error.message, true)) });
-      place.before(opener);
+      const opener = document.querySelector('#local-history'); opener.hidden = false;
+      opener.onclick = () => import('/extension/history-ui.mjs').then(m => m.toggleHistory(history, context)).catch(error => status(error.message, true));
       const capsule = document.createElement('div'); capsule.className = 'olx-glass olx-capsule'; capsule.setAttribute('role', 'group'); capsule.setAttribute('aria-label', 'Project'); // one capsule around the bar's buttons
-      document.querySelector('#local-open-pdf').before(capsule); capsule.append(...['#local-open-pdf', '#local-review', '#local-history', '#local-share', '#local-bar .olx-separator'].map(selector => document.querySelector(selector)).filter(Boolean), chips);
+      const members = ['#local-review', '#local-share', '#local-bar .olx-separator'].map(selector => document.querySelector(selector)).filter(Boolean); members[0].before(capsule); capsule.append(...members, chips);
       let loading; const policy = await import('/extension/core.mjs'), access = texReady => ({ savingHeld: !!failure, joined: !!joined, connected: lan?.state === 'live', grant: lan?.grant ?? null, internet: !!joined?.room, texReady });
       Object.assign(context, {
         status,
@@ -380,7 +382,7 @@ try {
         flush: async doc => { if (lan) return editors.get(doc)?.container.flush(); await flush(); }, // alone: until the text is stored; sharing: send it now, never wait for the owner
         savingHeld: () => !!failure, file: doc => doc === undefined ? current() : [...files.values()].find(file => file.doc === doc), named: path => files.get(path), // file(): the open file for Run cell (cells-ui); file(doc): that file for suggestions
         taken: path => files.has(path) || [...folders.values()].some(folder => folder.path === path), live: doc => !!editors.get(doc)?.container.doc,
-        chip: node => chips.before(node), toolbar: node => opener.before(node), onShared: listener => shareWatch.add(listener),
+        chip: node => chips.before(node), toolbar: node => place.before(node), onShared: listener => shareWatch.add(listener),
         fs: ({ source, file, ...op }) => lan ? lan.fs({ ...op, src: `a:${source.agent}`, ...(op.kind === 'put' ? { bytes: new TextEncoder().encode(file.content) } : {}) }) : fsApply({ ...op, file, source }),
         saveClosed: (path, before, text, take, record, src) => {
           if (lan) return (async () => { // shared: the same ordered log as everyone's edits
@@ -458,6 +460,17 @@ try {
       for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed
       addEventListener('pagehide', () => { sync.final().catch(() => {}); }); // best effort only: the queue is already stored
     }).catch(error => console.warn('[github] saving unavailable:', error.message));
+    // Local only menu > Save to GitHub (user, 12 Dec 2026): a linked project saves now; otherwise Settings > GitHub opens to link it.
+    document.querySelector('#local-github')?.addEventListener('click', async () => {
+      if (!context.sync?.linked) {
+        document.querySelector('button[aria-label="Settings"]')?.click();
+        for (let tries = 0; tries < 40; tries++) { const tab = document.getElementById('ide-settings-tabs-tab-github'); if (tab) { tab.click(); return; } await new Promise(r => setTimeout(r, 50)); }
+        return status('Open Settings > GitHub to link this project to a repository.', true);
+      }
+      status('Saving to GitHub…');
+      try { const r = await context.sync.saveNow(); if (!r?.ok) throw Error(r?.message || 'GitHub did not accept the save'); status(r.unchanged ? 'Nothing changed: GitHub already has this version.' : 'Saved to GitHub.'); }
+      catch (error) { status(error.message, true); }
+    });
     // transport for research-ui.mjs (math check, analyses); the helper is reached only when that UI runs something
     globalThis.overleafResearchRun = (job, options) => research().then(m => m.researchRun(context, job, options));
   }
@@ -774,24 +787,6 @@ try {
     };
   }
   const resources = () => [...files.values()].map(file => { const text = textOf(editors.get(file.doc)); return typeof text === 'string' ? { ...file, content: text } : file; });
-  if (globalThis.overleafStandalone) document.querySelector('#local-open-pdf').onclick = () => {
-    const input = document.createElement('input'); input.type = 'file'; input.accept = 'application/pdf,.pdf'; input.setAttribute('aria-label', 'Choose an existing PDF');
-    input.onchange = async () => {
-      try {
-        const pdf = input.files[0]; if (!pdf) return;
-        if (pdf.size > 16 * 1024 * 1024 || await pdf.slice(0, 5).text() !== '%PDF-') throw Error('Choose a PDF of at most 16 MB');
-        const pdfjs = await import('./pdf.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = '/recovery/pdf.worker.mjs';
-        const loading = pdfjs.getDocument({ data: new Uint8Array(await pdf.arrayBuffer()), isEvalSupported: false, stopAtErrors: true });
-        try { const document = await loading.promise; await document.getPage(1); }
-        catch { throw Error('This PDF could not be opened. The previous PDF is retained.'); }
-        finally { await loading.destroy(); }
-        await flush(); project = await api.viewPdf(project, pdf); location.reload();
-      }
-      catch (error) { status(error.message, true); }
-      finally { input.remove(); }
-    };
-    input.oncancel = () => input.remove(); input.hidden = true; document.body.append(input); input.click();
-  };
   async function exportZip() {
     try { if (joined) await joined.shared.exportCopy('export'); download(await projectZip(resources(), await history?.pack(resources())), project.project + '.zip', 'application/zip'); }
     catch (error) { status(error.message + '. Your source files are retained.', true); }
@@ -932,6 +927,25 @@ try {
   }
 
   status('Native editor — Local only. Compile and export on this device.');
+  // A file deleted from the project folder outside Chrome (user, 12 Dec 2026): say so, and let the person put it back or remove it from the project.
+  if (globalThis.overleafLocalDisk?.has(project.id)) {
+    const disk = globalThis.overleafLocalDisk; let bar = null, checking = false;
+    document.head.append(Object.assign(document.createElement('style'), { textContent: '.olx-disk-missing{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:1000;display:flex;gap:10px;align-items:center;max-width:min(760px,92vw);padding:10px 14px;border-radius:8px;border:1px solid #f1b5ad;background:#fdecea;color:#8a1c11;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 14px #0003}.olx-disk-missing button{flex:none;border:1px solid currentColor;border-radius:6px;background:#fff;color:inherit;padding:3px 10px;cursor:pointer}' }));
+    const check = async () => {
+      if (checking) return; checking = true;
+      try {
+        const gone = await disk.missing(project.id); bar?.remove(); bar = null; if (!gone.length) return;
+        const one = gone.length === 1, act = (textContent, work) => Object.assign(document.createElement('button'), { type: 'button', textContent, onclick: async () => { try { await flush(); await work(); } catch (error) { status(error.message, true); } } });
+        bar = document.createElement('div'); bar.className = 'olx-disk-missing'; bar.setAttribute('role', 'alert');
+        bar.append(Object.assign(document.createElement('span'), { textContent: `${gone.join(', ')} ${one ? 'was' : 'were'} deleted from the project folder. This tab still has ${one ? 'it' : 'them'}.` }),
+          act(one ? 'Put it back' : 'Put them back', async () => { await disk.restore(project.id, gone); status('Saved to your project folder.'); await check(); }),
+          act('Remove from project', async () => { await disk.forget(project.id, gone); location.reload(); }));
+        document.body.append(bar);
+      } catch (error) { console.warn('[disk] check:', error.message); }
+      finally { checking = false; }
+    };
+    addEventListener('focus', check); document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); addEventListener('latex-local-disk-check', check); check();
+  }
   // MATH-CHECK-01 / ANALYSIS-01: only when a research transport (the native research host bridge) is present; nothing runs on open.
   // The UI modules load on the first right-click or Ctrl+Alt+M/R in the editor, not on open (S3-16: unused tools cost nothing).
   if (globalThis.overleafStandalone && typeof globalThis.overleafResearchRun === 'function') {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parts, digest, bytesOf, write, applyChanges, scan } from '../runtime/chrome-extension/local-disk-core.mjs';
+import { parts, digest, bytesOf, write, applyChanges, scan, pickMain } from '../runtime/chrome-extension/local-disk-core.mjs';
 import { configureSettings, jsonView } from '../runtime/chrome-extension/desktop/settings.mjs';
 import { NativeDirectory, pickNative } from '../runtime/chrome-extension/native-folder.mjs';
 import { texHost } from '../runtime/chrome-extension/lan-compile.mjs';
@@ -333,4 +333,12 @@ test('helper folders are linked, saved and rehydrated from IndexedDB; Chrome han
   helperState.lost = true; t.after(() => { helperState.lost = false; delete globalThis.showDirectoryPicker; });
   await disk.create('disk', false, 'proj2', [{ path: 'main.tex', content: 'chrome' }], 'main.tex', 'pdflatex', []);
   assert.equal(asked, 1); assert.equal(await textOf(await chrome.getFileHandle('main.tex')), 'chrome');
+});
+
+test('pickMain: main.tex, else the shallowest .tex that starts a document, else the first .tex', () => {
+  const tex = (path, content = '') => ({ path, content });
+  assert.equal(pickMain([tex('a.tex'), tex('main.tex')]), 'main.tex');
+  assert.equal(pickMain([tex('ch/one.tex', '\\section{x}'), tex('deep/x/paper.tex', '\\documentclass{article}\\begin{document}'), tex('paper.tex', '\\documentclass{article}\n\\begin {document}')]), 'paper.tex');
+  assert.equal(pickMain([tex('b.tex', '% \\documentclass{article}\\begin{document}'), tex('d/c.tex', '\\documentclass{article}\\begin{document}')]), 'd/c.tex'); // a commented-out \\documentclass does not count
+  assert.equal(pickMain([{ path: 'fig.png', data: new Uint8Array() }]), undefined);
 });

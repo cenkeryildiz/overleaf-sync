@@ -88,6 +88,8 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
   }
 
   return {
+    /** True once the project is linked to a repository (saveNow can run). */
+    get linked() { return !!record && bound !== false; },
     /** Load the record (repairing a damaged one), find out whether the project is linked, and start the clock. A reopened project is unsaved until proven saved. */
     async start() {
       ended = false; const stored = await store.getMeta(project, KEY).catch(() => null);

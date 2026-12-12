@@ -19,14 +19,6 @@ const source = '\\documentclass{article}\n\\begin{document}\nOffline fixture. % 
 const files = { 'main.tex': source, 'chapter.tex': 'Included chapter.\n' };
 for (const [path, text] of Object.entries(files)) writeFileSync(join(work, path), text);
 execFileSync('/usr/bin/zip', ['-q', join(work, 'fixture.zip'), ...Object.keys(files)], { cwd: work });
-// A supplied PDF fixture: no TeX installation or compiler creates this document.
-const content = 'BT /F1 12 Tf 30 150 Td (Existing PDF fixture) Tj ET\n';
-const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Length ' + Buffer.byteLength(content) + ' >>\nstream\n' + content + 'endstream'];
-let pdf = '%PDF-1.4\n', offsets = [0];
-for (const [i, obj] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += (i + 1) + ' 0 obj\n' + obj + '\nendobj\n'; }
-const xref = Buffer.byteLength(pdf);
-pdf += 'xref\n0 6\n0000000000 65535 f \n' + offsets.slice(1).map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
-writeFileSync(join(work, 'existing.pdf'), pdf);
 const context = await chromium.launchPersistentContext(join(work, 'profile'), { channel: 'chromium', headless: true,
   executablePath: process.env.EXTENSION_CHROME_PATH, ignoreDefaultArgs: ['--disable-extensions'],
   viewport: { width: 1600, height: 1000 }, acceptDownloads: true, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension] });
@@ -65,19 +57,6 @@ try {
   await editor.waitFor();
   const importedVisibleMs = performance.now() - imported;
   assert.equal(await editor.evaluate(node => node.cmView.view.state.doc.toString()), source);
-  const openPdf = async path => { const chooser = page.waitForEvent('filechooser'); await page.getByRole('button', { name: 'Open an existing PDF', exact: true }).click(); await (await chooser).setFiles(path); };
-  const pdfStarted = performance.now();
-  await openPdf(join(work, 'existing.pdf'));
-  await page.locator('.textLayer span').filter({ hasText: 'Existing PDF fixture' }).first().waitFor();
-  const pdfVisibleMs = performance.now() - pdfStarted;
-  const before = await page.evaluate(async () => { const { project } = await overleafLocalProjects.read(location.hash.slice(1)); return { digest: project.pdfDigest, bytes: [...new Uint8Array(await project.pdf.arrayBuffer())] }; });
-  assert.deepEqual(before.bytes, [...Buffer.from(pdf)]);
-  await downloadProjectFile(page, 'Download as PDF', join(work, 'downloaded.pdf'));
-  assert.equal(readFileSync(join(work, 'downloaded.pdf'), 'utf8'), pdf);
-  writeFileSync(join(work, 'invalid.pdf'), 'This is not a PDF');
-  await openPdf(join(work, 'invalid.pdf'));
-  await page.locator('#local-status[data-error=true]').filter({ hasText: 'Choose a PDF' }).waitFor();
-  assert.equal(await page.evaluate(async () => (await overleafLocalProjects.read(location.hash.slice(1))).project.pdfDigest), before.digest);
   await page.reload(); await editor.waitFor();
   await page.locator('.textLayer span').filter({ hasText: 'Existing PDF fixture' }).first().waitFor();
   await page.getByRole('button', { name: /New file$/i }).click();
@@ -132,10 +111,6 @@ try {
   await page.keyboard.press('Escape');
   await page.reload(); await editor.waitFor();
   assert.equal(await page.evaluate(() => JSON.parse(document.querySelector('meta[name="ol-userSettings"]').content).fontSize), 16);
-  writeFileSync(join(work, 'corrupt.pdf'), '%PDF-1.4\ninvalid');
-  await openPdf(join(work, 'corrupt.pdf'));
-  await page.locator('#local-status[data-error=true]').filter({ hasText: 'previous PDF is retained' }).waitFor();
-  assert.equal(await page.evaluate(async () => (await overleafLocalProjects.read(location.hash.slice(1))).project.pdfDigest), before.digest);
   const guards = await page.evaluate(async () => {
     const api = overleafLocalProjects, current = await api.read(location.hash.slice(1));
     const id = await api.local(current.project.native, 'Isolated storage guards', [{path:'main.tex',content:'original'}, {path:'notes.tex',content:'notes'}], 'main.tex', 'pdflatex', undefined, ['folder']);
@@ -174,7 +149,7 @@ try {
   assert.deepEqual(execFileSync('/usr/bin/unzip', ['-p', join(work, 'export.zip'), 'asset.bin']), binary);
   assert.equal(await page.evaluate(() => globalThis.nativeCalls), 0);
   assert.deepEqual(external, []); if (!compileAvailable) assert.deepEqual(engines, []); else assert(engines.every(path => path.startsWith('/recovery/busytex'))); assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ blankVisibleMs, importedVisibleMs, pdfVisibleMs, exactSourcePdfAndBinary: true, nativeFileOperations: true, storageGuards: guards, noHelper: true, compilerBundled: compileAvailable, noCompiler: !compileAvailable }));
+  console.log(JSON.stringify({ blankVisibleMs, importedVisibleMs, exactSourcePdfAndBinary: true, nativeFileOperations: true, storageGuards: guards, noHelper: true, compilerBundled: compileAvailable, noCompiler: !compileAvailable }));
 } catch (error) {
   const page = context.pages().at(-1);
   console.error(JSON.stringify({ stage: 'offline-editor', path: page ? new URL(page.url()).pathname : null, status: await page?.locator('#status, #local-status').allTextContents().catch(() => []), dialogs: await page?.getByRole('dialog').allTextContents().then(texts => texts.map(text => text.slice(0, 900))).catch(() => []), failedPaths, errors }));

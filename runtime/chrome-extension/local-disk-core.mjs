@@ -6,6 +6,11 @@ export function parts(path) {
   if (result.some(p => !p || p === '.' || p === '..' || p.startsWith('.'))) throw Error('Invalid project path');
   return result;
 }
+/** The main document of imported files: main.tex, else the shallowest .tex that starts a document, else the first .tex (none: undefined). */
+export function pickMain(files) {
+  const tex = files.filter(f => typeof f.content === 'string' && /\.tex$/i.test(f.path)), depth = f => f.path.split('/').length;
+  return (tex.find(f => f.path === 'main.tex') ?? tex.filter(f => /^[^%\n]*\\documentclass/m.test(f.content) && /\\begin\s*\{document\}/.test(f.content)).sort((x, y) => depth(x) - depth(y))[0] ?? tex[0])?.path;
+}
 export const digest = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(n => n.toString(16).padStart(2, '0')).join('');
 export function bytesOf(file, stamp = {}) {
   if (typeof file.content !== 'string') return Uint8Array.from(atob(file.data), c => c.charCodeAt(0));

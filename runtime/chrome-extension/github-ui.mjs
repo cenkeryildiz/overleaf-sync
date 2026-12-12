@@ -16,7 +16,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   const call = (op, args) => host.github(op, args);
   let status;
   try { status = await call('status'); }
-  catch (error) { return [settingRow({ id: 'github-unavailable', title: 'GitHub storage', description: error.lost ? 'Needs this computer’s helper. Install it under This computer.' : error.message, control: el('span') }).row]; }
+  catch (error) { return [settingRow({ id: 'github-unavailable', title: 'GitHub storage', description: error.lost ? 'Needs the LaTeX Local helper: double-click \"Install LaTeX Local\" in the extension folder, then quit and reopen Chrome.' : error.message, control: el('span') }).row]; }
   if (!status.configured) return [settingRow({ id: 'github-unavailable', title: 'GitHub storage', description: 'Not set up in this version yet.', control: el('span') }).row];
 
   const account = settingRow({ id: 'github-account', title: 'GitHub account', control: el('span') });

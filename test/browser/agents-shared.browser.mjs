@@ -71,17 +71,17 @@ function agent(home, name) {
 const ed = p => p.getByRole('textbox', { name: /^Source Editor/ }), doc = p => ed(p).evaluate(n => n.cmView.view.state.doc.toString());
 const ins = (p, find, text) => ed(p).evaluate((n, [f, t]) => { const v = n.cmView.view, at = v.state.doc.toString().indexOf(f); v.dispatch({ changes: { from: at, insert: t }, userEvent: 'input.type' }); }, [find, text]);
 const ver = r => r.text?.match(/version (\w+)/)?.[1];
-/** Settings > This computer > Agent access: clicks the switch and returns [state, the row's explanation]. */
+/** Settings > AI access > Agent access: clicks the switch and returns [state, the row's explanation]. */
 async function toggle(p) {
-  await p.keyboard.press('Escape'); await p.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await p.getByRole('tab', { name: 'AI agents' }).click();
+  await p.keyboard.press('Escape'); await p.locator('button[aria-label="Settings"], .ide-rail-tab-link:has-text("settings")').last().click(); await p.getByRole('tab', { name: 'AI access' }).click();
   const s = p.getByRole('switch', { name: 'Agent access for this project' }); await s.waitFor(); await p.waitForTimeout(400); await s.click(); await p.waitForTimeout(900);
   const on = await s.getAttribute('aria-checked'), text = await p.locator('#setting-agent-access .ide-setting-description').textContent(); await p.keyboard.press('Escape'); await p.waitForTimeout(400); return [on, text];
 }
 const approve = async (p, all = true) => { if (!await p.locator('.olx-side').isVisible()) await p.locator('.olx-suggest-button').click(); await p.locator('.olx-side .olx-act[data-tone=primary]').first().click(); await p.waitForTimeout(1200); await p.keyboard.press('Escape'); };
 /** Time-free history lines with names made relative, so that both sides can be compared: "@o" the owner, "@g" the guest. */
-const history = async (p, self) => { await p.locator('#local-history').click(); await p.waitForTimeout(700); const me = self === 'o' ? '@o' : '@g', who = { You: me, Owner: '@o', Ada: '@g' };
+const history = async (p, self) => { await p.locator('.olx-menu-wrap:has(#local-history) > button').first().click(); await p.locator('#local-history').click(); await p.waitForTimeout(700); const me = self === 'o' ? '@o' : '@g', who = { You: me, Owner: '@o', Ada: '@g' };
   const rows = await p.locator('.olx-entry').evaluateAll(n => n.map(x => x.innerText.replace(/\s+/g, ' ').trim())), marks = await p.locator('.cm-line.olx-by').evaluateAll(n => n.map(x => x.textContent + ' [' + x.title + ']')); // marks show while History is open
-  await p.locator('#local-history').click(); await p.waitForTimeout(300);
+  await p.locator('.olx-menu-wrap:has(#local-history) > button').first().click(); await p.locator('#local-history').click(); await p.waitForTimeout(300);
   return { marks, rows: rows.map(row => row.replace(/\b\d\d:\d\d\b/, '').replace(/ +/g, ' ').replace(/(^| )(You|Owner|Ada), typed directly/, (_, f, n) => `${f}${who[n]}, typed directly`).replace(/approved by (you|Owner|Ada)/, (_, n) => 'approved by ' + (n === 'you' ? me : who[n]))) }; };
 const spansOf = p => p.evaluate(() => new Promise(r => { const q = indexedDB.open('overleaf-local-history'); q.onsuccess = () => { const g = q.result.transaction('heads').objectStore('heads').getAll(); g.onsuccess = () => { q.result.close(); r(g.result.map(h => h.spans)); }; }; }));
 const sockets = home => { const dir = join(home, 'Library/Application Support/LaTeX Local/agent'); return existsSync(dir) ? readdirSync(dir).filter(n => n.endsWith('.sock')) : []; };

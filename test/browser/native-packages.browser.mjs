@@ -95,9 +95,9 @@ try {
   await ana.getByLabel('Passcode').fill(passcode); await ana.getByLabel('Your name for this session').fill('Ana'); await ana.getByRole('button', { name: 'Join' }).click();
   await editorOf(ana).waitFor({ timeout: 60000 }); await until(async () => (await docOf(ana)) === plain, 'Ana has the source');
   await panel.getByLabel('Permission for Ana').selectOption('copy');
-  let close = await settingsTab(ana, 'Compiling & packages'); // GH-09: the TeX row is under Compiling & packages, the helper/group rows under Sharing
+  let close = await settingsTab(ana, 'Compiler'); // GH-09: the TeX row is under Compiler, the helper/group rows under Network sharing
   await until(async () => (await ana.locator('#olx-tex-choice option').allTextContents()).includes(texDir), 'detected installations listed');
-  await ana.locator('#olx-tex-choice').selectOption(texDir); await until(async () => /^Ready: pdflatex/.test(await describe(ana, 'olx-tex-choice')), 'TeX ready'); await ana.getByRole('tab', { name: 'Sharing' }).click();
+  await ana.locator('#olx-tex-choice').selectOption(texDir); await until(async () => /^Ready: pdflatex/.test(await describe(ana, 'olx-tex-choice')), 'TeX ready'); await ana.getByRole('tab', { name: 'Network sharing' }).click();
   await ana.locator('#olx-help-compile').check(); await until(async () => /Waiting for compile jobs/.test(await describe(ana, 'olx-help-status')), 'Ana helping'); await close();
   close = await settingsTab(owner, 'Sharing'); await until(async () => /available, 1 computer helping/.test(await describe(owner, 'olx-group-compile')), 'owner sees Ana'); await owner.locator('#olx-group-compile').check(); await close();
   const plainMs = []; for (let i = 0; i < 3; i++) plainMs.push(await recompile(owner, 'PLAINMARK', 'plain shared compile'));

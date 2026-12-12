@@ -48,7 +48,7 @@ export async function packageRows(context) {
     const wanted = [...fromSources(context.sources()), ...fromLog(context.compileLog())];
     const rows = await store.resolve(wanted, new Set(context.sources().map(s => s.path)));
     const missing = rows.filter(r => r.state === 'missing');
-    needsRow.describe(rows.length ? `${rows.length} files from \\usepackage, \\documentclass and the last compile log. Source scanning is a hint: macros can load other files.` : 'No package requirements found in the sources or the last compile log.');
+    needsRow.describe(rows.length ? `${rows.length} file${rows.length === 1 ? '' : 's'} from \\usepackage, \\documentclass and the last compile log. Source scanning is a hint: macros can load other files.` : 'No package requirements found in the sources or the last compile log.');
     needs.replaceChildren(...rows.map(r => node('li', { 'data-state': r.state }, node('code', { textContent: r.file }), ` — ${LABEL[r.state]}`,
       r.package && r.state !== 'missing' ? ` (${r.package}${r.revision ? ' r' + r.revision : ''})` : null, r.reason ? `: ${r.reason}` : null,
       r.state === 'missing' ? ` — package ${r.package}${r.install.length > 1 ? ` with ${r.install.length - 1} dependenc${r.install.length === 2 ? 'y' : 'ies'}` : ''}, ${kb(r.bytes)}, licence ${r.license} ` : null,
@@ -56,7 +56,7 @@ export async function packageRows(context) {
     needsRow.row.querySelector('.ide-setting-input').replaceChildren(missing.length > 1 ? confirmInstall([...new Set(missing.map(r => r.package))], { install: [...new Set(missing.flatMap(r => r.install))], bytes: missing.reduce((s, r) => s + r.bytes, 0) }, 'Install all missing') : node('span'));
     const list = await store.installed();
     const total = keep => list.filter(p => p.keep === keep).reduce((s, p) => s + p.size, 0);
-    installedRow.row.querySelector('.ide-setting-input').replaceChildren(`Cache ${kb(total('cache'))} · Offline ${kb(total('offline'))} `,
+    installedRow.row.querySelector('.ide-setting-input').replaceChildren(node('span', { textContent: `Cache ${kb(total('cache'))} · Offline ${kb(total('offline'))}` }),
       button('Clear cache', busy('Clearing the cache…', async () => { const gone = await store.evict({ all: true, compiling: context.compiling() }); if (context.compiling()) throw Error('A compile is running; try again when it finishes'); return gone; })));
     defaultRow.row.querySelector('.ide-setting-input').replaceChildren(choice('New libraries a compile needs', [['ask', 'Ask each time'], ['cache', 'Cache'], ['offline', 'Offline']], remembered() ?? 'ask', v => remember(v === 'ask' ? null : v)));
     have.replaceChildren(...list.map(p => node('li', {}, node('code', { textContent: p.name }), ` r${p.revision}, ${kb(p.size)}, licence ${p.license} `,

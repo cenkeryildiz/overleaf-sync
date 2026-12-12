@@ -223,7 +223,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
                 "cancel" => { if let Some(job) = &running { job.cancel.store(true, Ordering::Relaxed); } stage = None; Ok(json!({"canceled": true})) },
                 "compile" => {
                     if running.is_some() { return Err("Compilation already running".into()); }
-                    let bin = configured().ok_or("Choose a TeX installation under This computer first")?;
+                    let bin = configured().ok_or("Choose a TeX installation under Settings > Compiler first")?;
                     let mut job = stage.take().ok_or("No staged project")?; job.seal()?;
                     let main = text(&value, "main")?.to_string();
                     if !safe_path(&main) || main.starts_with(PACKAGES) || !job.files.contains_key(&main) { return Err("Invalid main source".into()); }
