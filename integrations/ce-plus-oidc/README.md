@@ -1,5 +1,7 @@
 # CE+ verified identity and local logout
 
+Developer component: authentication for the optional CE+ server integration and pinned asset-build recipe. Standalone LaTeX Local does not require Google sign-in or this server. See the [current product](../../README.md).
+
 These two modified CE+ files and their changes are available under **AGPL-3.0-only**, with the included [license](LICENSE). This directory is an explicit exception to the repository's proprietary notice. Original authors: Overleaf (2014–2026), yu-i-i and davrot (CE extensions, 2024–2026). Modifications: Cenker YILDIZ, 15 November 2026. The repository's original license is unchanged.
 
 Source: [yu-i-i/overleaf-cep](https://github.com/yu-i-i/overleaf-cep/tree/ae07e781ab20dac2378420e5cf7a47f7d8bccbb5), `services/web/modules/authentication/oidc/app/src/`. Both unmodified files exactly match that commit and the installed `overleafcep/sharelatex:6.3.0-ext-v5.1` image (`sha256:3077cb674adff9155d5f7f3ddbb52c384565adbb1011f610706e7ae3dfd8d962`). Original SHA-256: manager `f6615181e3c7e400697c136d3bdf82446892f56abbd77964a6293cda03b89b06`; controller `aa9500aa611f935299f130e5c2340f7d22506aeb8c6cad0dc3ff0a77dbe29d39`. Keep upstream notices and corresponding source available with any distribution or network deployment of the modified application; the public source here identifies the modifications and pinned upstream source. This directory is not the full application or a production deployment.

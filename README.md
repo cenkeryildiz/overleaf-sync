@@ -1,10 +1,12 @@
 # LaTeX Local
 
-[![Build and release](https://github.com/cenkeryildiz/overleaf-sync/actions/workflows/build.yml/badge.svg)](https://github.com/cenkeryildiz/overleaf-sync/actions/workflows/build.yml)
+[![Repository checks](https://github.com/cenkeryildiz/overleaf-sync/actions/workflows/build.yml/badge.svg)](https://github.com/cenkeryildiz/overleaf-sync/actions/workflows/build.yml)
 
 **[Download latest release — Chrome / macOS](https://github.com/cenkeryildiz/overleaf-sync/releases/latest/download/LaTeX-Local-Chrome-macOS-arm64.zip)** · [All releases](https://github.com/cenkeryildiz/overleaf-sync/releases)
 
-A LaTeX editor that runs as a Chrome extension. It edits and compiles PDFs on your own computer, with no account and no server. You don't need a separate TeX installation for offline work.
+A LaTeX editor that runs as a Chrome extension. It edits and compiles PDFs on your own computer, with no account and no application server. You don't need a separate TeX installation for offline work.
+
+**Source status:** `main` contains newer development work than the published ZIP. Offline editing is qualified on Chrome/macOS; collaboration, GitHub co-owner workflows and agent integrations still have checks open in the [current plan](docs/COLLABORATIVE_LATEX_PLAN.md).
 
 ## What it does
 
@@ -18,8 +20,10 @@ A LaTeX editor that runs as a Chrome extension. It edits and compiles PDFs on yo
 
 ## Install
 
+The latest public ZIP is v0.1.0; it predates the development features above. Follow its included installation instructions. The current development package uses the following flow:
+
 1. Unzip to a permanent folder. In `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select that folder.
-2. For the optional features (folders anywhere on your Mac, GitHub, sharing, AI agents, Python/R), double-click **Install LaTeX Local** in the same folder once, then quit and reopen Chrome.
+2. For the optional features (supported folders on your Mac, GitHub, sharing, AI agents, Python/R), double-click **Install LaTeX Local** in the same folder once, then quit and reopen Chrome.
 
 Keep the folder in place, and export important projects before replacing or removing an installation.
 
@@ -31,6 +35,23 @@ The newest source is on `main`; the published ZIP matches its [release tag](http
 
 - [Current plan and progress](docs/COLLABORATIVE_LATEX_PLAN.md)
 - [Release process](docs/RELEASE.md)
-- [Separate hosting/developer guide](runtime/participant-compile/hosting/README.md)
+- [Compiler asset build and optional server integration](runtime/participant-compile/hosting/README.md)
+
+Development needs Node.js 22+ and Rust with the WebAssembly target:
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run typecheck
+npm test
+npm run validate
+# Commit the intended inputs before building the exact source snapshot.
+npm run build
+npm run test:package
+```
+
+`npm run build` makes a source snapshot, not an installable extension. The application packager is `runtime/chrome-extension/package.mjs`; it needs the pinned asset image described in the release guide. CI checks source on Linux, macOS and Windows; browser support is qualified separately.
+
+The `runtime/chrome-extension/` and `runtime/core/` directories contain the standalone app and its Rust core/helper. `runtime/browser-recovery/`, the compiler worker and upstream patches also supply the packaged editor. Retained CE+ server integrations and build recipes are developer components, not installation requirements. Superseded compiler prototypes and the planning-release publisher have been removed; their history remains in Git.
 
 See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md) for the terms that apply to each component.

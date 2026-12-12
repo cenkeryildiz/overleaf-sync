@@ -1,5 +1,7 @@
 # Participant compilation (unfinished opt-in integration)
 
+Retained developer component: `worker.js` and `sdk-patch.mjs` supply the standalone compiler package; the coordinator/server files support the optional CE+ integration and pinned asset image. The server workflow below is not the extension's LAN shared-compilation path. See the [current product](../../README.md).
+
 GitHub delivers public compiler/application assets; authorized project members contribute browser WebWorkers. The existing CE+ server still handles identity, project storage, collaboration and metadata leases. This is not a standalone GitHub Pages application and does not yet remove the Mac dependency for collaboration. No public deployment is configured.
 
 The opt-in URL is `?participant-compile=1`. Its bootstrap replaces the editor's normal compile request with a project-scoped participant job. It never falls back to server TeX. Other URLs retain the existing demo. One tab contributes one worker for its current project; collaborators can receive each other's compile snapshots, so outsiders cannot safely supply private-project compute.

@@ -26,12 +26,12 @@ execFileSync('git', ['archive', '--format=tar.gz', `--output=${resolve('dist', a
 const archiveBytes = readFileSync(`dist/${archive}`);
 assets.push({ name: archive, role: 'source-archive', size: archiveBytes.length, sha256: sha256(archiveBytes) });
 const manifest = {
-  schemaVersion: 1, kind: 'planning', version: JSON.parse(readFileSync('package.json')).version,
-  sourceCommit, applicationReady: false, completedApplicationPhases: 0, assets,
+  schemaVersion: 1, kind: 'source-snapshot', version: JSON.parse(readFileSync('package.json')).version,
+  sourceCommit, applicationReady: false, assets,
 };
 const manifestName = `${prefix}-manifest.json`;
 const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
 writeFileSync(`dist/${manifestName}`, manifestBytes);
 const checksums = [...assets, { name: manifestName, sha256: sha256(manifestBytes) }];
 writeFileSync(`dist/SHA256SUMS-${short}.txt`, checksums.map(asset => `${asset.sha256}  ${asset.name}\n`).join(''));
-console.log(`Built planning assets from ${sourceCommit}; no VSIX is produced.`);
+console.log(`Built source snapshot from ${sourceCommit}; no application release is produced.`);

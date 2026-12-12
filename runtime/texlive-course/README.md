@@ -1,5 +1,7 @@
 # Local TeX package image
 
+Developer-only recipe for an earlier local CE+ image. The standalone extension uses packaged BusyTeX assets and its in-app package manager; users do not need this image or its coursework-specific package set.
+
 This adds the document classes, styles and fonts needed by the imported coursework to the existing CE+ image. It uses TeX Live's installer and dependencies, rather than installing a full scheme or another compiler. No user documents, ZIPs, credentials or PDFs enter the build context; `.dockerignore` admits only the Dockerfile.
 
 From the repository root:

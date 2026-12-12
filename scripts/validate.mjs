@@ -93,7 +93,7 @@ export function validateRepository(root = process.cwd()) {
   requireThat(pkg.license === 'SEE LICENSE IN LICENSE' && pkg.private === true, 'Incorrect package licensing/publication policy');
   requireThat(pkg.publisher === 'cenker-local', 'Unexpected extension publisher');
   requireThat(read('LICENSE').toString().includes('PROPRIETARY — ALL RIGHTS RESERVED'), 'Missing proprietary notice');
-  requireThat(read('README.md').toString().includes('releases/tag/latest'), 'Missing rolling release link');
+  requireThat(read('README.md').toString().includes('releases/latest/download/LaTeX-Local-Chrome-macOS-arm64.zip'), 'Missing application download link');
   return state;
 }
 

@@ -5,4 +5,4 @@ for (const dir of ['scripts', 'test']) {
     execFileSync(process.execPath, ['--check', `${dir}/${name}`], { stdio: 'inherit' });
   }
 }
-console.log('Repository JavaScript syntax checks passed. Application TypeScript is not implemented yet.');
+console.log('Repository JavaScript syntax checks passed.');

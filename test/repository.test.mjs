@@ -47,9 +47,11 @@ test('valid synthetic evidence permits only the next phase', () => {
 });
 test('package detects tampering, path traversal and duplicate roles', () => {
   const roles = ['implementation-plan', 'license', 'phase-status', 'source-archive'];
-  const manifest = { schemaVersion: 1, kind: 'planning', applicationReady: false, completedApplicationPhases: 0, sourceCommit: 'a'.repeat(40),
+  const manifest = { schemaVersion: 1, kind: 'source-snapshot', applicationReady: false, sourceCommit: 'a'.repeat(40),
     assets: roles.map((role,i) => ({ name: `file-${i}.txt`, role, size: 4, sha256: sha256('data') })) };
   verifyAssets(manifest, () => Buffer.from('data'));
+  assert.throws(() => verifyAssets({ ...manifest, kind: 'planning' }, () => Buffer.from('data')), /Invalid source snapshot/);
+  assert.throws(() => verifyAssets({ ...manifest, applicationReady: true }, () => Buffer.from('data')), /Invalid source snapshot/);
   assert.throws(() => verifyAssets(manifest, () => Buffer.from('evil')), /integrity/);
   manifest.assets[0].name = '../secret'; assert.throws(() => verifyAssets(manifest, () => Buffer.from('data')), /Invalid/);
   manifest.assets[0].name = 'file-0.txt'; manifest.assets[0].role = roles[1];

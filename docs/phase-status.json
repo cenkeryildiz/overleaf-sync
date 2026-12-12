@@ -23,7 +23,7 @@
     {
       "id": "R3",
       "name": "Stage 2 LAN collaboration",
-      "status": "not_started",
+      "status": "in_progress",
       "evidence": null
     },
     {
@@ -34,19 +34,19 @@
     },
     {
       "id": "R5",
-      "name": "Stage 3 optional local computation and LAN compilation",
+      "name": "Stage 2 shared compilation and optional local tools",
       "status": "not_started",
       "evidence": null
     },
     {
       "id": "R6",
-      "name": "Stage 4 internet collaboration and distributed work",
+      "name": "Stage 3 internet rooms and signed ownership",
       "status": "not_started",
       "evidence": null
     },
     {
       "id": "R7",
-      "name": "Stage 4 automatic LAN routing",
+      "name": "Stage 3 coordinator handover and internet publication",
       "status": "not_started",
       "evidence": null
     }

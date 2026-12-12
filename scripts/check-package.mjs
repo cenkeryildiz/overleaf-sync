@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { sha256 } from './validate.mjs';
 
 export function verifyAssets(manifest, read) {
-  if (manifest.schemaVersion !== 1 || manifest.kind !== 'planning' || manifest.applicationReady !== false
-    || manifest.completedApplicationPhases !== 0 || !/^[a-f0-9]{40}$/.test(manifest.sourceCommit ?? '')) {
-    throw new Error('Invalid planning manifest');
+  if (manifest.schemaVersion !== 1 || manifest.kind !== 'source-snapshot' || manifest.applicationReady !== false
+    || !/^[a-f0-9]{40}$/.test(manifest.sourceCommit ?? '')) {
+    throw new Error('Invalid source snapshot manifest');
   }
   const expectedRoles = ['implementation-plan', 'license', 'phase-status', 'source-archive'];
   if (!Array.isArray(manifest.assets) || manifest.assets.length !== expectedRoles.length) throw new Error('Missing assets');
@@ -53,5 +53,5 @@ export function checkPackage(directory = 'dist') {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { manifest, files } = checkPackage(process.argv[2] ?? 'dist');
-  console.log(`Verified ${files.length} planning assets and reopened source archive at ${manifest.sourceCommit}.`);
+  console.log(`Verified ${files.length} source assets and reopened source archive at ${manifest.sourceCommit}.`);
 }

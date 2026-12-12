@@ -1,5 +1,7 @@
 # Same-Wi-Fi testing on macOS
 
+Developer-only server test configuration. The standalone extension's sharing uses its native helper and P2P transport, not Apache or a CE+ server. These instructions describe the retained optional server integration.
+
 The native application remains on `127.0.0.1:8080`. The Mac's built-in Apache 2.4.67 forwards HTTP and WebSocket upgrades from one explicit private LAN address to that existing service. This adds no package, account or authentication system. The configuration has no access log, binds no wildcard/public address, and leaves native sessions, project authorization and CSRF checks in place. A changing Wi-Fi address requires regenerating the runtime configuration. This is temporary LAN testing, not internet hosting or a real-email invitation service.
 
 Populate `httpd.conf.template` into a private runtime directory, replacing RUNTIME with that directory's absolute path, LAN_IP with this Mac's current verified private interface address, and UID/GID with its owning user. Validate with `/usr/sbin/httpd -t -f /absolute/runtime/httpd.conf`; start with `/usr/sbin/httpd -f /absolute/runtime/httpd.conf -k start`; stop with the same command and `-k stop`. No system Apache configuration, router setting or firewall rule changes. The authoritative plan records the active path, address and PID inspection command.

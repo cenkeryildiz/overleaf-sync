@@ -1,5 +1,7 @@
 # Cold backup and restore
 
+Optional CE+ server administration only. Standalone local history, folder storage and private GitHub checkpoints use separate recovery paths; they do not require a collaboration server or restic.
+
 Use restic for encrypted backups of the collaboration service. Compilation stays on participants' devices. A project ZIP alone does not preserve accounts, invitations, history or recovery state.
 
 The executable drill is `test/hosting-backup.mjs`. It creates fresh synthetic services and storage, edits and shares a multi-file project, then restores a transported encrypted repository into separate volumes. It never stops or reads the existing installation. Run from the repository with `PLAYWRIGHT_MODULE` and `CHROME_PATH` pointing to the installed Playwright module and Chrome executable. Docker must contain the exact image IDs recorded in the drill. This test is not part of the lightweight CI unit suite.

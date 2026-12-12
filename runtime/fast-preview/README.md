@@ -1,5 +1,7 @@
 # Faster local editing and PDF refresh
 
+Developer component: timing patches for the retained CE+ server integration and pinned editor assets. Server measurements and non-BMP limitations below describe that integration, not the current standalone extension. See the [current product](../../README.md).
+
 The modified CE+ backend source, frontend source patch and timing overlay here retain **AGPL-3.0-only** licensing; see `LICENSE`. Original authors are Overleaf and the CE+ contributors. Modifications: Cenker YILDIZ, 15 November 2026. This directory is an explicit exception to the root proprietary notice. Upstream source is `yu-i-i/overleaf-cep@ae07e781ab20dac2378420e5cf7a47f7d8bccbb5`, matching the pinned 6.3.0-ext-v5.1 image. FAST-02 removes only the extra send timer; native setTimeout(flush, 0) still coalesces operations in the same event-loop turn and does not flush reentrantly. The 16 ms intermediate profile is retained in the historical measurements below. No editor, OT algorithm, compiler, renderer or service is replaced.
 
 | Setting | Previous local profile | Candidate |
