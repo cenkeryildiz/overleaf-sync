@@ -290,14 +290,16 @@ impl Folders {
                 Ok(json!({"data": STANDARD.encode(&data), "size": meta.len(), "mtime_ms": mtime_ms(&meta), "eof": offset + have as u64 >= meta.len()})) // mtime: the page needs no separate stat
             },
             // A new project goes into its own folder, named after it, inside the folder the person chose (user, 13 Dec 2026: choosing Downloads
-            // did nothing, because the project's files clashed with what Downloads holds); " 2", " 3", … when the name is taken
+            // did nothing, because the project's files clashed with what Downloads holds); a taken name is refused, never renamed to "… 2"
             "folder_make" => {
                 let name: String = arg(value, "name")?.trim().chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':')).take(100).collect();
                 let name = name.trim_start_matches('.').trim(); let name = if name.is_empty() { "LaTeX project" } else { name };
-                let target = (1..=50).map(|n| root.join(if n == 1 { name.to_string() } else { format!("{name} {n}") })).find(|p| fs::symlink_metadata(p).is_err())
-                    .ok_or(("invalid", "Too many folders with this name here".to_string()))?;
-                fs::create_dir(&target).map_err(io_err)?;
-                self.grant(&target)
+                let target = root.join(name);
+                match fs::create_dir(&target) { // also refuses a file or link of that name
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return fail("exists", &format!("A folder named “{name}” already exists in the folder you chose. Choose another project name.")),
+                    result => result.map_err(io_err)?,
+                }
+                self.grant(&target).inspect_err(|_| { let _ = fs::remove_dir(&target); }) // a refused grant leaves no empty folder to clash with the retry
             },
             "folder_mkdir" => {
                 let (mut current, mut created) = (root.to_path_buf(), false);
@@ -434,9 +436,12 @@ impl Folders {
         let mut rig = rig("make"); fs::write(rig.root.join("main.tex"), "theirs").unwrap(); // rig.root is home/Downloads
         let made = rig.call("folder_make", json!({"name": "My Thesis"})).unwrap(); assert_eq!(made["path"], json!(rig.root.join("My Thesis").to_str()));
         assert!(rig.root.join("My Thesis").is_dir() && made["root"].is_string());
-        assert_eq!(rig.call("folder_make", json!({"name": "My Thesis"})).unwrap()["path"], json!(rig.root.join("My Thesis 2").to_str()), "a taken name gets 2");
+        let taken = rig.call("folder_make", json!({"name": "My Thesis"})).unwrap_err(); assert_eq!(rig.kind(), Some("exists"), "a taken name is refused");
+        assert!(taken.contains("My Thesis") && !rig.root.join("My Thesis 2").exists());
         assert_eq!(rig.call("folder_make", json!({"name": "../.x/y"})).unwrap()["name"], "x y".replace(' ', ""), "no path tricks: separators dropped, no leading dot");
         assert_eq!(fs::read_to_string(rig.root.join("main.tex")).unwrap(), "theirs", "nothing in the chosen folder is touched");
+        let mut grants = rig.folders.grants(); for n in 0.. { if grants.len() >= GRANTS_MAX { break; } grants.insert(format!("{n:032x}"), json!(format!("/x/{n}"))); } rig.folders.save(&grants).unwrap();
+        assert!(rig.call("folder_make", json!({"name": "Full"})).is_err() && !rig.root.join("Full").exists(), "a refused grant leaves nothing behind");
     }
     #[test]
     fn an_imported_file_is_worked_on_where_it_is() {

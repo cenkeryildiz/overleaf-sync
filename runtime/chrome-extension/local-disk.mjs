@@ -117,11 +117,8 @@ export async function connect(api) {
   async function projectFolder(chosen, name) {
     const base = name.trim().replace(/[\/\\:\u0000-\u001f]/g, '').replace(/^\.+/, '').trim().slice(0, 100) || 'LaTeX project';
     if (chosen instanceof NativeDirectory) { const host = await helper(), made = await host.folder('make', { root: chosen.root, name: base }); return nativeRoot(host, made.root, made.name, made.path); }
-    for (let n = 1; n <= 50; n++) {
-      const candidate = n === 1 ? base : `${base} ${n}`;
-      try { await chosen.getDirectoryHandle(candidate); } catch (error) { if (error.name === 'NotFoundError') return chosen.getDirectoryHandle(candidate, { create: true }); throw error; }
-    }
-    throw Error('Too many folders with this name here');
+    try { await chosen.getDirectoryHandle(base); } catch (error) { if (error.name === 'NotFoundError') return chosen.getDirectoryHandle(base, { create: true }); throw error; }
+    throw Error(`A folder named “${base}” already exists in the folder you chose. Choose another project name.`);   // refused, never renamed (same as the helper)
   }
   async function createLocal(native, name, resources, main, compiler, folders, given = null) {
     const dir = given ?? await projectFolder(await chooseDirectory(), name);

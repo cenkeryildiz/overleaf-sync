@@ -40,6 +40,13 @@ export function patchTierClosure(source) {
         data_packages_js.sort((a, b) => rank(a) - rank(b));   // compile() sorts tiers by name (extra before recommended); mount order decides which ls-R wins
 `);
 }
+// The pipeline mounts tiers only for \usepackage names; a caller's explicit tier list is now mounted too (the TS1 bullet of a
+// package-free itemize needs cm-super-ts1.enc from recommended; project-compile.mjs retries with every tier on a missing file).
+export function patchRequestedTiers(source) {
+  const before = "        data_packages_js = Array.from(new Set(filter_map(v => v.used && v.source != 'local' && v.source != null, false))).sort();\n";
+  assert.equal(source.split(before).length - 1, 1, 'Pinned tier selection anchor changed');
+  return source.replace(before, "        data_packages_js = Array.from(new Set([...(Array.isArray(data_packages_js) ? data_packages_js : []), ...filter_map(v => v.used && v.source != 'local' && v.source != null, false)])).sort();\n");
+}
 // A pdflatex pass that needs no rerun and changed nothing TeX reads back (latexmk's fixed point) is final; the pinned
 // pipeline always typeset it once more in nonstopmode. Other drivers and every changed .aux/.toc/.bbl keep that final pass.
 export function patchPasses(source) {

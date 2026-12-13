@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assetName, patchEditorUnicode, patchLanRecovery, pathnameAssets, patchPathnameUnicode } from '../browser-recovery/apply.mjs';
 import { compressCompilerAssets } from './compress-compiler.mjs';
 import { dedupeTiers } from './dedupe-tiers.mjs';
-import { patchTierClosure } from '../participant-compile/sdk-patch.mjs';
+import { patchTierClosure, patchRequestedTiers } from '../participant-compile/sdk-patch.mjs';
 import { refreshSynctex, refreshPdfViewer } from '../synctex-selection/apply.mjs';
 import { releasePdfViewer } from './pdf-release.mjs';
 const source = dirname(fileURLToPath(import.meta.url)), repository = resolve(source, '../..');
@@ -34,7 +34,7 @@ try {
   execFileSync('docker', ['cp', `${container}:/overleaf/services/web/public/participant/busytex`, join(destination, 'recovery')], { stdio: 'pipe' });
   cpSync(resolve(repository, 'runtime/participant-compile/worker.js'), join(destination, 'recovery/busytex/busytex_worker.js'));   // current worker guards, not the image's copy
   { const busytex = join(destination, 'recovery/busytex'), pipeline = join(busytex, 'busytex_pipeline.js');   // SIZE-03
-    writeFileSync(pipeline, patchTierClosure(readFileSync(pipeline, 'utf8'))); console.log('TeX tiers', JSON.stringify(dedupeTiers(busytex))); }
+    writeFileSync(pipeline, patchRequestedTiers(patchTierClosure(readFileSync(pipeline, 'utf8')))); console.log('TeX tiers', JSON.stringify(dedupeTiers(busytex))); }
   await compressCompilerAssets(join(destination, 'recovery/busytex'));
   const dictionaries = join(destination, 'js/dictionaries/0.0.3'); mkdirSync(dictionaries, { recursive: true });
   for (const language of ['en_US', 'en_GB']) for (const suffix of ['aff', 'dic']) execFileSync('docker', ['cp', `${container}:/overleaf/services/web/public/js/dictionaries/0.0.3/${language}.${suffix}`, join(dictionaries, `${language}.${suffix}`)], { stdio: 'pipe' });

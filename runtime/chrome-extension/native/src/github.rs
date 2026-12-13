@@ -262,7 +262,7 @@ impl Github {
         if journal[project]["state"].is_string() && journal[project]["name"] != name { return Err(format!("This project is already being created on GitHub as {}; retry with that name", journal[project]["name"].as_str().unwrap_or(""))); }
         if journal[project]["state"].is_null() { journal[project] = remove::keeping(&journal[project], json!({"name": name, "owner": login, "state": "pending"})); self.write_journal(&journal)?; }
         let marker = json!({"format": "latex-local-project", "version": 1, "project": project});
-        let mut created = false; // this call, or an earlier one cut short after its create request (state 'creating'), made the repository
+        let mut hidden = 0; let mut created = false; // this call, or an earlier one cut short after its create request (state 'creating'), made the repository
         for _ in 0..2 {
             let (status, repo) = self.api("GET", &format!("/repos/{login}/{name}"), None)?;
             if status == 200 {
@@ -283,7 +283,10 @@ impl Github {
             if status != 404 { return Err(format!("GitHub refused to look up {name} ({status})")); }
             journal[project]["state"] = json!("creating"); self.write_journal(&journal)?; // the lookup just said 404: what appears under this name now is ours
             let (made, answer) = self.api("POST", "/user/repos", Some(&json!({"name": name, "private": true, "auto_init": true, "description": "LaTeX Local project"})))?;
-            match made { 201 => created = true, 422 => {}, // already exists: an earlier uncertain create, or a name taken meanwhile; the lookup decides
+            match made { 201 => created = true,
+                // a repository this app cannot see (installed on selected repositories only) still owns the name: the lookup said 404, and no retry can help
+                422 if !created && { hidden += 1; hidden == 2 } => return Err(format!("A repository named {name} already exists in {login}'s account. Choose another name")),
+                422 => {}, // already exists: an earlier uncertain create, or a name taken meanwhile; the lookup decides
                 // GitHub's own reason (its error text carries no credentials), bounded, so a settings problem names itself
                 403 => return Err(format!("GitHub did not allow creating a repository: {}. The app needs Administration (read and write) and an installation on all repositories", answer["message"].as_str().unwrap_or("no reason given").chars().filter(|c| !c.is_control()).take(200).collect::<String>())),
                 _ => return Err(format!("GitHub refused to create the repository ({made})")) }
@@ -397,7 +400,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
                 (m, Some(path)) => {
                     let rest = path.strip_prefix("/api/repos/").unwrap(); let rest = rest.strip_prefix("ada/").unwrap_or(rest); // other owners keep "owner/name" as their key
                     match rest.split_once("/contents/") {
-                        None => f.repos.borrow().get(rest).map(|r| (200, r.clone())).unwrap_or((404, json!({}))),
+                        None => f.repos.borrow().get(rest).filter(|r| r["hidden"] != true).map(|r| (200, r.clone())).unwrap_or((404, json!({}))),
                         Some((repo, file)) if m == "PUT" => { f.files.borrow_mut().insert(format!("{repo}/{file}"), body["content"].as_str().unwrap().into()); (201, json!({})) },
                         Some((repo, file)) => f.files.borrow().get(&format!("{repo}/{file}")).map(|c| (200, json!({"content": c, "size": c.len()}))).unwrap_or((404, json!({}))),
                     }
@@ -463,6 +466,15 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         fake.files.borrow_mut().insert(format!("thesis/{MARKER}"), STANDARD.encode(json!({"format": "latex-local-project", "project": "11111111-1111-1111-1111-111111111111"}).to_string()));
         assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap_err().contains("already exists"));
         assert!(fake.log.borrow().iter().all(|l| !l.contains("PUT")), "nothing written into a repository that is not ours");
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test] fn a_repository_the_app_cannot_see_is_a_collision_not_a_retry() {
+        let (mut gh, fake, _, dir) = setup(); connect(&mut gh);
+        fake.repos.borrow_mut().insert("thesis".into(), json!({"id": 6, "private": true, "hidden": true})); // outside the app's selected repositories
+        assert!(gh.handle("github_provision", &json!({"project": P, "name": "thesis"})).unwrap_err().contains("already exists"));
+        *fake.lose_create.borrow_mut() = true; // a create whose answer was lost is still found by the next lookup, not called a collision
+        assert!(gh.handle("github_provision", &json!({"project": "22222222-2222-2222-2222-222222222222", "name": "paper"})).is_err());
+        assert_eq!(gh.handle("github_provision", &json!({"project": "22222222-2222-2222-2222-222222222222", "name": "paper"})).unwrap()["state"], "bound");
         let _ = fs::remove_dir_all(dir);
     }
     #[test] fn an_expired_or_rejected_token_is_refreshed_once_and_a_bad_refresh_asks_to_sign_in() {

@@ -356,6 +356,8 @@ test('helper folders are linked, saved and rehydrated from IndexedDB; Chrome han
   helperState.lost = true; t.after(() => { helperState.lost = false; delete globalThis.showDirectoryPicker; });
   await disk.create('disk', false, 'proj2', [{ path: 'main.tex', content: 'chrome' }], 'main.tex', 'pdflatex', []);
   assert.equal(asked, 1); assert.equal(await textOf(await (await chrome.getDirectoryHandle('proj2')).getFileHandle('main.tex')), 'chrome', 'Chrome\'s picker: the same own folder');
+  await assert.rejects(disk.create('disk', false, 'proj2', [{ path: 'main.tex', content: 'again' }], 'main.tex', 'pdflatex', []), /“proj2” already exists/, 'a taken folder name is refused, not renamed');
+  await assert.rejects(chrome.getDirectoryHandle('proj2 2'), { name: 'NotFoundError' });
 });
 
 test('pickMain: main.tex, else the shallowest .tex that starts a document, else the first .tex', () => {

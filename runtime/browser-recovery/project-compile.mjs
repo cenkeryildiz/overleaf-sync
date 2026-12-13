@@ -15,15 +15,16 @@ export async function fingerprint(project, files) {
 // SIZE-02 (b): an idle compiler holds its WebAssembly heap and the preloaded TeX tree (hundreds of MiB) and wasm memory cannot shrink, so the worker is terminated
 // after this long without a compile; the next compile restarts it (about a second) and typing restarts it early (see warm()).
 export const COMPILER_IDLE_MS = 60000;
+const CATALOG = ['/recovery/busytex/texlive-recommended.js', '/recovery/busytex/texlive-extra.js'];
+const MISSING_FILE = /^!pdfTeX error: .*cannot open|^! LaTeX Error: File `[^']+\.(?:cls|clo|def|fd|cfg|tex)' not found|^! Font .* not loadable/m;
 export class LocalCompiler {
-  runner; ready; carry; idle; busy = 0; progress = () => {};
+  runner; ready; carry; idle; tiers; busy = 0; progress = () => {};
   stop() { clearTimeout(this.idle); this.runner?.terminate(); this.runner = this.ready = undefined; }
   rest() { clearTimeout(this.idle); if (this.runner && !this.busy) this.idle = setTimeout(() => { if (!this.busy) this.stop(); }, COMPILER_IDLE_MS); }
   // Starts the one shared initialize (the SDK is unsafe to initialize concurrently); a failed start is retried by the next compile.
   warm() {
     const runner = this.runner ||= new BusyTexRunner({ busytexBasePath: '/recovery/busytex', engineMode: 'combined', initRetries: 0,
-      preloadDataPackages: ['/recovery/busytex/texlive-basic.js'],
-      catalogDataPackages: ['/recovery/busytex/texlive-recommended.js', '/recovery/busytex/texlive-extra.js'],
+      preloadDataPackages: ['/recovery/busytex/texlive-basic.js'], catalogDataPackages: CATALOG,
       onDownloadProgress: p => this.progress(`Loading local compiler: ${Math.floor(p.percent)}%`) });
     const ready = this.ready ||= runner.initialize(true).then(() => performance.mark('compile:initialized'));
     ready.catch(() => { if (this.ready === ready) this.stop(); });
@@ -50,10 +51,13 @@ export class LocalCompiler {
         const carried = this.carry?.key === key ? this.carry.files.filter(file => !files.some(source => source.path === file.path)) : [];
         // draft (Overleaf's "Fast" compile mode): the same options Overleaf's own compile service passes, so images are drawn as boxes
         const input = project.draft ? '\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}' + root.content : root.content;
-        const run = extra => new Tool(runner).compile({ input, mainTexPath: project.main,
+        const run = extra => new Tool(runner).compile({ input, mainTexPath: project.main, dataPackagesJs: this.tiers,
           additionalFiles: [...files.filter(file => file !== root), ...extra], rerun: true, shellEscape: false, remoteEndpoint: '', shellHandlerScripts: [] });
         let result = await run(carried);
         if (carried.length && !(result.success && result.pdf && result.synctex)) { this.carry = undefined; result = await run([]); }
+        // TeX tiers are chosen from \usepackage lines only, so a file needed without one (itemize's TS1 bullet → cm-super-ts1.enc) can be
+        // in a tier that was not loaded: retry once with every tier, and keep them for this session's later compiles.
+        if (!result.success && !this.tiers && MISSING_FILE.test(result.log ?? '')) { this.tiers = CATALOG; this.carry = undefined; result = await run([]); }
         const carry = result.success ? result.logs?.at(-1)?.carry : null;
         this.carry = carry ? { key, files: Object.entries(carry).map(([path, content]) => ({ path, content })) } : undefined;
         performance.mark('compile:result');
