@@ -14,6 +14,10 @@ const FILE_MAX: u64 = 64 * 1024 * 1024;
 const GRANTS_MAX: usize = 256;
 const STAGED_MAX: usize = 16;
 const LIST_MAX: usize = 800_000; // a reply must stay under one frame (main.rs send: 900 kB)
+const SNAPSHOT_MAX: usize = 700_000; // one snapshot reply: listing plus inlined bytes; leaves headroom below the 900 kB frame
+const SMALL_WRITE: usize = 512 * 1024; // folder_write: a whole file in one message (main.rs accepts frames up to 1 MB; base64 is 4/3 larger)
+const PROJECT_FILES: usize = 1000; // the project limits of local-disk-core.mjs scan()
+const PROJECT_BYTES: u64 = 64 * 1024 * 1024;
 type Fail = (&'static str, String); // (kind, message); kind is one of not_found | conflict | denied | invalid | io
 type Res<T> = Result<T, Fail>;
 fn fail<T>(kind: &'static str, message: &str) -> Res<T> { Err((kind, message.into())) }
@@ -75,6 +79,41 @@ fn sha_file(path: &Path) -> Res<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 fn mtime_ms(meta: &fs::Metadata) -> i64 { meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000 }
+/// The files and folders of a directory (never links or special files, never our staging files) with their `folder_list` records.
+fn listing(path: &Path) -> Res<Vec<(String, fs::Metadata, Value)>> {
+    let (mut entries, mut bytes) = (Vec::new(), 0);
+    for item in fs::read_dir(path).map_err(io_err)?.flatten() {
+        let (Some(name), Ok(meta)) = (item.file_name().to_str().map(String::from), fs::symlink_metadata(item.path())) else { continue };
+        if name.starts_with(".latex-local-") && name.ends_with(".tmp") || !(meta.is_file() || meta.is_dir()) { continue; } // our staging files, links, special files
+        let record = json!({"name": name, "kind": if meta.is_dir() { "directory" } else { "file" }, "size": if meta.is_dir() { 0 } else { meta.len() }, "mtime_ms": mtime_ms(&meta)});
+        bytes += record.to_string().len() + 1;
+        if bytes > LIST_MAX { return fail("invalid", "This folder has too many entries"); }
+        entries.push((name, meta, record));
+    }
+    Ok(entries)
+}
+/// The file types and names a project folder contributes: the same rules as `supported` and the credentials filter in local-disk-core.mjs scan().
+fn project_file(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    ["tex", "ltx", "sty", "cls", "bib", "bst", "bbl", "bbx", "cbx", "lbx", "def", "cfg", "clo", "fd", "map", "png", "jpg", "jpeg", "pdf", "svg", "eps", "ps", "csv", "tsv", "dat", "txt"].contains(&ext)
+        && !["credentials", "secrets", "passwords"].iter().any(|word| lower == *word || lower.starts_with(&format!("{word}.")))
+}
+struct Found { rel: String, path: PathBuf, size: u64, mtime: i64 }
+/// scan()'s walk: skips dot names and node_modules/target/__pycache__/build/dist, at most 16 levels, 1000 files and 64 MB (same error texts).
+fn collect(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<Found>, total: &mut u64) -> Res<()> {
+    if depth > 16 { return fail("invalid", "Project folder nesting is too deep"); }
+    for (name, meta, _) in listing(dir)? {
+        if name.starts_with('.') || ["node_modules", "target", "__pycache__", "build", "dist"].contains(&name.to_lowercase().as_str()) { continue; }
+        if meta.is_dir() { let rel = format!("{prefix}{name}"); parts(&rel)?; collect(&dir.join(&name), &format!("{rel}/"), depth + 1, found, total)?; continue; }
+        if !project_file(&name) { continue; }
+        let rel = format!("{prefix}{name}"); parts(&rel)?;
+        *total += meta.len();
+        if found.len() >= PROJECT_FILES || *total > PROJECT_BYTES { return fail("invalid", "Project exceeds 1,000 files or 64 MB; choose its own project folder"); }
+        found.push(Found { rel, path: dir.join(&name), size: meta.len(), mtime: mtime_ms(&meta) });
+    }
+    Ok(())
+}
 
 struct Stage { root: String, rel: String, file: File, temp: PathBuf, size: u64, written: u64, hash: Sha256 }
 pub struct Folders { store: PathBuf, home: PathBuf, cache: PathBuf, staged: HashMap<String, Stage>, kind: Option<&'static str> }
@@ -222,16 +261,19 @@ impl Folders {
             "folder_list" => {
                 let (path, meta) = entry(root, arg(value, "dir")?, true)?;
                 if !meta.is_dir() { return fail("invalid", "Not a folder"); }
-                let (mut entries, mut bytes) = (Vec::new(), 0);
-                for item in fs::read_dir(path).map_err(io_err)?.flatten() {
-                    let (Some(name), Ok(meta)) = (item.file_name().to_str().map(String::from), fs::symlink_metadata(item.path())) else { continue };
-                    if name.starts_with(".latex-local-") && name.ends_with(".tmp") || !(meta.is_file() || meta.is_dir()) { continue; } // our staging files, links, special files
-                    let record = json!({"name": name, "kind": if meta.is_dir() { "directory" } else { "file" }, "size": if meta.is_dir() { 0 } else { meta.len() }, "mtime_ms": mtime_ms(&meta)});
-                    bytes += record.to_string().len() + 1;
-                    if bytes > LIST_MAX { return fail("invalid", "This folder has too many entries"); }
-                    entries.push(record);
-                }
+                let entries: Vec<Value> = listing(&path)?.into_iter().map(|(_, _, record)| record).collect();
                 Ok(json!({"entries": entries}))
+            },
+            "folder_snapshot" => self.snapshot(arg(value, "dir")?, root),
+            "folder_write" => {
+                let data = arg(value, "data")?;
+                if data.len() > SMALL_WRITE * 4 / 3 + 4 { return fail("invalid", "File too large for one message"); }
+                let bytes = STANDARD.decode(data).map_err(|_| ("invalid", "Invalid file encoding".to_string()))?;
+                if bytes.len() > SMALL_WRITE { return fail("invalid", "File too large for one message"); }
+                let mut stage = self.stage(root, arg(value, "root")?, arg(value, "path")?, bytes.len() as u64)?;
+                if let Err(error) = stage.file.write_all(&bytes) { let _ = fs::remove_file(&stage.temp); return Err(io_err(error)); }
+                stage.hash.update(&bytes); stage.written = stage.size;
+                self.complete(&stage, value)
             },
             "folder_stat" => {
                 let (_, meta) = entry(root, arg(value, "path")?, true)?;
@@ -262,19 +304,10 @@ impl Folders {
                 Ok(json!({"created": created}))
             },
             "folder_write_begin" => {
-                let (token, rel) = (arg(value, "root")?, arg(value, "path")?);
                 let size = value["size"].as_u64().filter(|size| *size <= FILE_MAX).ok_or(("invalid", "File exceeds 64 MB".to_string()))?;
                 if self.staged.len() >= STAGED_MAX { return fail("invalid", "Too many writes in progress"); }
-                let (parent, name) = split(root, rel)?;
-                match fs::symlink_metadata(parent.join(name)) {
-                    Ok(meta) if meta.file_type().is_symlink() => return fail("denied", "Symbolic links are not allowed"),
-                    Ok(meta) if !meta.is_file() => return fail("invalid", "Not a file"),
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_err(error)),
-                    _ => (),
-                }
-                let temp = parent.join(format!(".latex-local-{}.tmp", random_hex()?));
-                let file = open(&temp, true).map_err(io_err)?; let handle = random_hex()?;
-                self.staged.insert(handle.clone(), Stage { root: token.into(), rel: rel.into(), file, temp, size, written: 0, hash: Sha256::new() });
+                let handle = random_hex()?; let stage = self.stage(root, arg(value, "root")?, arg(value, "path")?, size)?;
+                self.staged.insert(handle.clone(), stage);
                 Ok(json!({"token": handle}))
             },
             "folder_remove" => {
@@ -298,9 +331,49 @@ impl Folders {
     }
     fn commit(&mut self, value: &Value) -> Res<Value> {
         let stage = self.staged.remove(arg(value, "token")?).ok_or(("invalid", "Unknown write".to_string()))?;
-        let result = self.finish(&stage, value);
-        if result.is_err() { let _ = fs::remove_file(&stage.temp); } // after a rename the temp name no longer exists
+        self.complete(&stage, value)
+    }
+    /// `finish`, and a failed one removes its temp file (after a rename the temp name no longer exists).
+    fn complete(&self, stage: &Stage, value: &Value) -> Res<Value> {
+        let result = self.finish(stage, value);
+        if result.is_err() { let _ = fs::remove_file(&stage.temp); }
         result
+    }
+    /// The start of every write, staged or one-message: refuses links and non-files at the target, then opens the temp file beside it.
+    fn stage(&self, root: &Path, token: &str, rel: &str, size: u64) -> Res<Stage> {
+        let (parent, name) = split(root, rel)?;
+        match fs::symlink_metadata(parent.join(name)) {
+            Ok(meta) if meta.file_type().is_symlink() => return fail("denied", "Symbolic links are not allowed"),
+            Ok(meta) if !meta.is_file() => return fail("invalid", "Not a file"),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_err(error)),
+            _ => (),
+        }
+        let temp = parent.join(format!(".latex-local-{}.tmp", random_hex()?));
+        let file = open(&temp, true).map_err(io_err)?;
+        Ok(Stage { root: token.into(), rel: rel.into(), file, temp, size, written: 0, hash: Sha256::new() })
+    }
+    /// Every project file below `dir` in one reply: size, mtime, sha256 of the bytes, and the bytes (base64) of as many small files as fit under
+    /// SNAPSHOT_MAX, smallest first; the rest are listed without bytes and read with folder_read. Paths are relative to `dir`.
+    fn snapshot(&self, dir: &str, root: &Path) -> Res<Value> {
+        let (base, meta) = entry(root, dir, true)?;
+        if !meta.is_dir() { return fail("invalid", "Not a folder"); }
+        let (mut found, mut total) = (Vec::new(), 0); collect(&base, "", 0, &mut found, &mut total)?;
+        let record = |file: &Found, sha: &str| json!({"path": file.rel, "size": file.size, "mtime_ms": file.mtime, "sha256": sha});
+        let listed: usize = found.iter().map(|file| record(file, &"0".repeat(64)).to_string().len() + 1).sum();
+        if listed > SNAPSHOT_MAX { return fail("invalid", "Listing too large for one reply"); }
+        let (mut room, mut inline, mut order) = (SNAPSHOT_MAX - listed, std::collections::HashSet::new(), (0..found.len()).collect::<Vec<_>>());
+        order.sort_by_key(|at| found[*at].size);
+        for at in order { let cost = (found[at].size as usize).div_ceil(3) * 4 + 10; if cost > room { break; } room -= cost; inline.insert(at); }
+        let mut files = Vec::with_capacity(found.len());
+        for (at, file) in found.iter().enumerate() {
+            let out = if inline.contains(&at) {
+                let mut bytes = Vec::new(); open(&file.path, false).map_err(io_err)?.take(file.size + 1).read_to_end(&mut bytes).map_err(io_err)?;
+                if bytes.len() as u64 != file.size { return fail("io", "File changed while reading"); }
+                let mut out = record(file, &format!("{:x}", Sha256::digest(&bytes))); out["data"] = json!(STANDARD.encode(&bytes)); out
+            } else { record(file, &sha_file(&file.path)?) };
+            files.push(out);
+        }
+        Ok(json!({"files": files}))
     }
     fn finish(&self, stage: &Stage, value: &Value) -> Res<Value> {
         let hash = arg(value, "hash")?;
@@ -482,5 +555,84 @@ impl Folders {
         let mut tight = Folders::new(rig.base.join("s.json"), PathBuf::new()); assert!(tight.grant(&home.join("Desktop")).is_err(), "no HOME: nothing under it is granted");
         let mut grants = Map::new(); for n in 0..GRANTS_MAX { grants.insert(format!("{n:032x}"), json!(format!("/x/{n}"))); } rig.folders.save(&grants).unwrap();
         assert!(rig.folders.grant(&home.join("Desktop")).is_err(), "grant limit");
+    }
+    fn paths_of(reply: &Value) -> Vec<String> { reply["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect() }
+    #[test] fn snapshot_lists_a_project_like_the_page_walk() {
+        let mut rig = rig("snap"); let root = rig.root.clone();
+        for dir in ["chapters", "figs", "node_modules", "build", ".git", "deep/er"] { fs::create_dir_all(root.join(dir)).unwrap(); }
+        for (path, text) in [("main.tex", "hello"), ("chapters/one.TEX", "one"), ("figs/a.png", "png"), ("deep/er/x.bib", "bib"), ("empty.txt", ""), ("node_modules/x.tex", "n"), ("build/y.tex", "b"),
+            (".git/z.tex", "g"), (".hidden.tex", "h"), ("main.aux", "aux"), ("Credentials.txt", "k"), ("secrets.tex", "k"), ("credentials-old.txt", "keep"), ("notes.md", "md")] { fs::write(root.join(path), text).unwrap(); }
+        symlink(rig.base.join("outside"), root.join("linkdir")).unwrap(); fs::write(rig.base.join("outside/leak.tex"), "leak").unwrap();
+        symlink(rig.base.join("outside/leak.tex"), root.join("link.tex")).unwrap();
+        fs::write(root.join(".latex-local-abc.tmp"), "staged").unwrap();
+        let reply = rig.call("folder_snapshot", json!({"dir": ""})).unwrap();
+        let mut names = paths_of(&reply); names.sort();
+        assert_eq!(names, ["chapters/one.TEX", "credentials-old.txt", "deep/er/x.bib", "empty.txt", "figs/a.png", "main.tex"]);
+        for file in reply["files"].as_array().unwrap() {
+            let path = file["path"].as_str().unwrap(); let bytes = fs::read(root.join(path)).unwrap();
+            assert_eq!(file["size"].as_u64(), Some(bytes.len() as u64)); assert_eq!(file["sha256"], sha(&bytes));
+            assert_eq!(file["mtime_ms"].as_i64(), Some(mtime_ms(&fs::metadata(root.join(path)).unwrap())));
+            assert_eq!(file["data"], STANDARD.encode(&bytes), "small files come with their bytes: {path}");
+        }
+        let inner = rig.call("folder_snapshot", json!({"dir": "deep"})).unwrap(); assert_eq!(paths_of(&inner), ["er/x.bib"], "paths are relative to dir");
+        assert!(rig.call("folder_snapshot", json!({"dir": "main.tex"})).is_err()); assert_eq!(rig.kind(), Some("invalid"));
+    }
+    #[test] fn snapshot_refuses_links_and_obeys_the_project_limits() {
+        let mut rig = rig("snaplimits"); let root = rig.root.clone();
+        symlink(rig.base.join("outside"), root.join("linkdir")).unwrap();
+        assert!(rig.call("folder_snapshot", json!({"dir": "linkdir"})).is_err()); assert_eq!(rig.kind(), Some("denied"));
+        assert!(rig.call("folder_snapshot", json!({"dir": "../outside"})).is_err()); assert_eq!(rig.kind(), Some("invalid"));
+        assert!(rig.call("folder_snapshot", json!({"dir": "missing"})).is_err()); assert_eq!(rig.kind(), Some("not_found"));
+        let mut deep = root.clone(); for n in 0..17 { deep.push(format!("d{n}")); } fs::create_dir_all(&deep).unwrap(); fs::write(deep.join("x.tex"), "x").unwrap();
+        assert!(rig.call("folder_snapshot", json!({"dir": ""})).is_err()); assert_eq!(rig.kind(), Some("invalid")); fs::remove_dir_all(root.join("d0")).unwrap();
+        for n in 0..1000 { fs::write(root.join(format!("f{n}.tex")), "x").unwrap(); }
+        assert_eq!(rig.call("folder_snapshot", json!({"dir": ""})).unwrap()["files"].as_array().unwrap().len(), 1000);
+        fs::write(root.join("one-more.tex"), "x").unwrap(); fs::write(root.join("skipped.aux"), "x").unwrap();
+        assert_eq!(rig.call("folder_snapshot", json!({"dir": ""})).unwrap_err(), "Project exceeds 1,000 files or 64 MB; choose its own project folder"); assert_eq!(rig.kind(), Some("invalid"));
+        let _ = fs::remove_dir_all(&root); fs::create_dir_all(&root).unwrap(); // the byte limit alone, in a fresh folder
+        File::create(root.join("a.pdf")).unwrap().set_len(PROJECT_BYTES).unwrap(); // sparse: nothing is read before the limit decides
+        assert!(rig.call("folder_snapshot", json!({"dir": ""})).is_ok());
+        File::create(root.join("b.pdf")).unwrap().set_len(1).unwrap();
+        assert_eq!(rig.call("folder_snapshot", json!({"dir": ""})).unwrap_err(), "Project exceeds 1,000 files or 64 MB; choose its own project folder");
+    }
+    #[test] fn snapshot_fills_the_reply_with_the_smallest_files_and_stays_under_one_frame() {
+        let mut rig = rig("snapbudget"); let root = rig.root.clone();
+        for n in 0..10 { fs::write(root.join(format!("small{n}.tex")), vec![b'a' + n as u8; 1000]).unwrap(); }
+        for n in 0..3 { fs::write(root.join(format!("big{n}.png")), vec![n as u8; 400_000]).unwrap(); }
+        fs::write(root.join("huge.pdf"), vec![9u8; 3_000_000]).unwrap();
+        let reply = rig.call("folder_snapshot", json!({"dir": ""})).unwrap(); let files = reply["files"].as_array().unwrap();
+        assert!(reply.to_string().len() < 900_000, "{}", reply.to_string().len());
+        let inlined: Vec<&str> = files.iter().filter(|f| f["data"].is_string()).map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(inlined.iter().filter(|p| p.starts_with("small")).count(), 10, "the smallest always fit");
+        assert_eq!(inlined.iter().filter(|p| p.starts_with("big")).count(), 1, "one 400 kB file fills the rest");
+        assert!(!inlined.contains(&"huge.pdf"));
+        for file in files { // a file without bytes still has its hash, to be checked against what folder_read returns
+            let bytes = fs::read(root.join(file["path"].as_str().unwrap())).unwrap(); assert_eq!(file["sha256"], sha(&bytes)); assert_eq!(file["size"].as_u64(), Some(bytes.len() as u64));
+        }
+    }
+    #[test] fn one_message_write_has_the_staged_writes_safety() {
+        let mut rig = rig("onewrite"); let put = |rig: &mut Rig, path: &str, bytes: &[u8], before: Value| rig.call("folder_write", json!({"path": path, "data": STANDARD.encode(bytes), "before": before, "hash": sha(bytes)}));
+        assert_eq!(put(&mut rig, "new.tex", b"first", Value::Null).unwrap()["hash"], sha(b"first")); // a new file
+        assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"first"); assert_eq!(rig.temps(), 0); assert_eq!(fs::metadata(rig.root.join("new.tex")).unwrap().mode() & 0o777, 0o644);
+        fs::set_permissions(rig.root.join("new.tex"), Permissions::from_mode(0o600)).unwrap();
+        put(&mut rig, "new.tex", b"second", json!(sha(b"first"))).unwrap(); // a replacement
+        assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"second"); assert_eq!(fs::metadata(rig.root.join("new.tex")).unwrap().mode() & 0o777, 0o600);
+        assert!(put(&mut rig, "new.tex", b"mine", json!(sha(b"first"))).is_err()); assert_eq!(rig.kind(), Some("conflict")); // changed since the browser read it
+        assert_eq!(fs::read(rig.root.join("new.tex")).unwrap(), b"second"); assert_eq!(rig.temps(), 0);
+        assert!(put(&mut rig, "new.tex", b"mine", Value::Null).is_err()); assert_eq!(rig.kind(), Some("conflict")); // the browser saw nothing, the file is not empty
+        assert!(put(&mut rig, "gone.tex", b"x", json!(sha(b"x"))).is_err()); assert_eq!(rig.kind(), Some("conflict")); assert!(!rig.root.join("gone.tex").exists());
+        fs::write(rig.root.join("empty.tex"), "").unwrap(); put(&mut rig, "empty.tex", b"filled", Value::Null).unwrap();
+        symlink(rig.base.join("outside"), rig.root.join("linkdir")).unwrap(); fs::write(rig.base.join("outside/secret.txt"), "secret").unwrap();
+        symlink(rig.base.join("outside/secret.txt"), rig.root.join("link.txt")).unwrap();
+        for path in ["link.txt", "linkdir/f.tex"] { assert!(put(&mut rig, path, b"x", Value::Null).is_err(), "{path}"); assert_eq!(rig.kind(), Some("denied"), "{path}"); }
+        assert_eq!(fs::read_to_string(rig.base.join("outside/secret.txt")).unwrap(), "secret"); assert!(!rig.base.join("outside/f.tex").exists());
+        for path in ["../x.tex", ".hidden", "a//b", "nodir/f.tex"] { assert!(put(&mut rig, path, b"x", Value::Null).is_err(), "{path}"); }
+        assert_eq!(rig.kind(), Some("not_found")); // the last: a missing parent is not created
+        // the declared hash must match the bytes; oversize and bad encodings are refused before a temp file exists
+        assert!(rig.call("folder_write", json!({"path": "bad.tex", "data": STANDARD.encode("ab"), "before": null, "hash": sha(b"zz")})).is_err()); assert!(!rig.root.join("bad.tex").exists());
+        assert!(put(&mut rig, "big.tex", &vec![0u8; SMALL_WRITE + 1], Value::Null).is_err()); assert_eq!(rig.kind(), Some("invalid"));
+        assert!(rig.call("folder_write", json!({"path": "bad.tex", "data": "***", "before": null, "hash": sha(b"")})).is_err());
+        assert!(put(&mut rig, "limit.tex", &vec![7u8; SMALL_WRITE], Value::Null).is_ok());
+        assert_eq!(rig.temps(), 0); assert!(rig.folders.staged.is_empty(), "nothing is left staged");
     }
 }

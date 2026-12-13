@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parts, digest, bytesOf, write, applyChanges, scan, pickMain } from '../runtime/chrome-extension/local-disk-core.mjs';
+import { parts, digest, bytesOf, write, applyChanges, scan, stampsFor, pickMain } from '../runtime/chrome-extension/local-disk-core.mjs';
 import { configureSettings, jsonView } from '../runtime/chrome-extension/desktop/settings.mjs';
 import { NativeDirectory, pickNative } from '../runtime/chrome-extension/native-folder.mjs';
 import { texHost } from '../runtime/chrome-extension/lan-compile.mjs';
@@ -184,7 +184,7 @@ test('VS Code uses the installed launcher without changing unrelated JSONC setti
 // ---- Helper-backed folders: a fake native helper (the folder_* protocol of native/src/folders.rs) over a temp directory ----
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const fault = (kind, message) => Object.assign(Error(message), { kind });
-const helperState = { grants: new Map(), staged: new Map(), picks: [], lost: false, beforeCommit: null, frames: [] };
+const helperState = { grants: new Map(), staged: new Map(), picks: [], lost: false, beforeCommit: null, frames: [], calls: [], inlineMax: 262144, lieHash: null };
 async function absent(path) { try { await lstat(path); return false; } catch { return true; } }
 const ops = {
   async choose() { // one grant per folder
@@ -231,6 +231,29 @@ const ops = {
     const { rename } = await import('node:fs/promises'); await rename(w.temp, w.target); return { hash };
   },
   async write_abort({ token }) { helperState.staged.delete(token); return { aborted: true }; },
+  // folder_snapshot: every project file in one reply; files up to helperState.inlineMax carry their bytes (the real helper fills a byte budget instead)
+  async snapshot({ root, dir }) {
+    const files = [], walk = async (at, prefix) => {
+      for (const e of await readdir(at, { withFileTypes: true })) {
+        if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+        if (e.isDirectory()) { await walk(join(at, e.name), prefix + e.name + '/'); continue; }
+        if (!e.isFile() || !/\.(tex|png|bib)$/i.test(e.name)) continue;
+        const bytes = await readFile(join(at, e.name)), info = await stat(join(at, e.name));
+        files.push({ path: prefix + e.name, size: bytes.length, mtime_ms: info.mtimeMs, sha256: helperState.lieHash ?? sha(bytes), ...(bytes.length <= helperState.inlineMax ? { data: bytes.toString('base64') } : {}) });
+      }
+    };
+    await walk(resolve(root, dir, true), ''); return { files };
+  },
+  // folder_write: the staged write's commit rules in one message
+  async write({ root, path, data, before, hash }) {
+    const target = resolve(root, path), bytes = Buffer.from(data, 'base64');
+    if (await absent(dirname(target))) throw fault('not_found', 'Parent folder is missing');
+    if (sha(bytes) !== hash) throw fault('invalid', 'bytes do not match');
+    await helperState.beforeCommit?.(target);
+    const now = await absent(target) ? null : await readFile(target), current = now && now.length ? sha(now) : null;
+    if (before === null ? current !== null : current !== before) throw fault('conflict', 'changed');
+    await writeFile(target, bytes); return { hash };
+  },
   async remove({ root, path, before }) {
     const target = resolve(root, path); if (sha(await readFile(target)) !== before) throw fault('conflict', 'changed');
     await unlink(target); return { removed: true };
@@ -247,7 +270,7 @@ globalThis.chrome = { runtime: { connectNative: () => {
   return { onMessage: { addListener: f => listeners.push(f) }, onDisconnect: { addListener: f => gone.push(f) }, disconnect() {},
     postMessage(m) { setImmediate(async () => {
       if (helperState.lost) return gone.forEach(f => f());
-      let reply; try { reply = { id: m.id, result: await ops[m.op.slice(7)](m) }; } catch (error) { reply = { id: m.id, error: error.message, kind: error.kind }; }
+      helperState.calls.push(m.op.slice(7)); let reply; try { reply = { id: m.id, result: await ops[m.op.slice(7)](m) }; } catch (error) { reply = { id: m.id, error: error.message, kind: error.kind }; }
       helperState.frames.push(JSON.stringify(reply).length); listeners.forEach(f => f(reply));
     }); } };
 } } };
@@ -388,3 +411,57 @@ test('a new project saved to GitHub needs no second screen: the repository takes
   assert.deepEqual(removed, []);
 });
 
+test('helper folder: one snapshot reply gives the same files and stamps as walking, in a handful of round trips', async t => {
+  const { base, dir } = await picked(t), big = Buffer.from(new Uint8Array(600000).map((_, i) => i * 11 % 256));
+  await mkdir(join(base, 'sections')); await mkdir(join(base, 'figs')); await mkdir(join(base, 'node_modules')); await mkdir(join(base, '.git'));
+  const tree = { 'main.tex': '\\documentclass{article}\r\n', 'sections/a.tex': 'İlk', 'sections/refs.bib': '@book{x}', 'figs/big.png': big, 'figs/s.png': Buffer.from([1, 2, 3]), '.hidden.tex': 'h', 'node_modules/x.tex': 'n', 'notes.md': 'md' };
+  for (const [path, bytes] of Object.entries(tree)) await writeFile(join(base, path), bytes);
+  for (let n = 0; n < 24; n++) await writeFile(join(base, `sections/c${n}.tex`), `chapter ${n}`);
+  const walked = Object.create(dir, { snapshot: { value: undefined } }); // the same folder without the snapshot: the old walk
+  const open = async root => { helperState.calls.length = 0; const scanned = await scan(root), calls = helperState.calls.length; return { scanned, calls }; };
+  const old = await open(walked), fresh = await open(dir);
+  const describe = async ({ scanned: { files } }) => Promise.all(files.map(async f => [f.name, f.lastModified, f.type, await digest(await f.arrayBuffer())]));
+  assert.deepEqual(await describe(fresh), await describe(old)); assert.equal(fresh.scanned.files.length, 29);
+  const resources = async ({ files }) => Promise.all(files.map(async f => ({ path: f.name, content: /\.(tex|bib)$/.test(f.name) ? await f.text() : undefined })));
+  assert.deepEqual(await stampsFor(await resources(fresh.scanned), fresh.scanned.originals, fresh.scanned.hashes), await stampsFor(await resources(old.scanned), old.scanned.originals));
+  assert.equal((await stampsFor([{ path: 'main.tex', content: 'x\r\n' }], fresh.scanned.originals, fresh.scanned.hashes))['main.tex'].crlf, true);
+  // 29 files in 3 folders: the walk lists each folder and stats + reads each file (the 600 kB image takes 3 reads); the snapshot is one call, plus the image's stat + 3 reads
+  assert.equal(old.calls, 63); // measured 13 Dec 2026: 3 listings, 2 calls per small file, 4 for the image
+  assert.equal(fresh.calls, 1 + 4); assert.deepEqual(helperState.calls.slice(0, 1), ['snapshot']);
+  helperState.inlineMax = 1e9; try { assert.equal((await open(dir)).calls, 1); } finally { helperState.inlineMax = 262144; }
+  // a file that changes between the listing and the read is not stamped from bytes that differ from the helper's hash
+  helperState.lieHash = 'f'.repeat(64);
+  try { const lied = await scan(dir); await assert.rejects(stampsFor(await resources(lied), lied.originals, lied.hashes), /changed while the folder was being opened/); } finally { helperState.lieHash = null; }
+  // an older helper has no folder_snapshot: the walk is used and nothing is lost
+  const real = ops.snapshot; ops.snapshot = async () => { throw fault('invalid', 'Unknown folder operation'); };
+  try { assert.deepEqual(await describe(await open(dir)), await describe(old)); } finally { ops.snapshot = real; }
+  ops.snapshot = async () => { throw fault('invalid', 'Project exceeds 1,000 files or 64 MB; choose its own project folder'); };
+  try { await assert.rejects(scan(dir), /Project exceeds 1,000 files/); } finally { ops.snapshot = real; } // a limit is shown, not walked around
+});
+test('helper folder: a small file is saved in one message, a large one staged, and an older helper still saves', async t => {
+  const { base, dir, stamps } = await picked(t), file = { path: 'main.tex', content: 'one' }, calls = async work => { helperState.calls.length = 0; await work(); return [...helperState.calls]; };
+  await applyChanges(dir, stamps, [], [file]); await applyChanges(dir, stamps, [file], [{ ...file, content: 'two' }]);
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'two');
+  const handle = await dir.getFileHandle('main.tex'), stream = await handle.createWritable(); await stream.write(encode('three'));
+  assert.deepEqual(await calls(() => stream.close()), ['write'], 'one round trip for the write itself'); stamps['main.tex'] = { hash: await digest(encode('three')) };
+  const before = (await calls(() => applyChanges(dir, stamps, [{ ...file, content: 'three' }], [{ ...file, content: 'four' }]))).length;
+  assert.equal(before, 15); // measured 13 Dec 2026: the page's check and read-back reads (14) plus the one write; it was 17 with begin, chunk, commit
+  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'four'); assert.ok(!helperState.calls.includes('write_begin'));
+  // an outside edit is a conflict in the one-message path too, and the file stays
+  await writeFile(join(base, 'main.tex'), 'outside');
+  const late = await (await dir.getFileHandle('main.tex')).createWritable(); await late.write(encode('browser')); await writeFile(join(base, 'main.tex'), 'outside again');
+  await assert.rejects(late.close(), { name: 'ConflictError' }); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'outside again');
+  // a file over the one-message size is staged as before
+  const big = new Uint8Array(600000).map((_, i) => i % 251), made = await dir.getFileHandle('big.png', { create: true }), bigStream = await made.createWritable(); await bigStream.write(big);
+  assert.deepEqual([...new Set(await calls(() => bigStream.close()))], ['write_begin', 'write_chunk', 'write_commit']);
+  assert.deepEqual(new Uint8Array(await readFile(join(base, 'big.png'))), big);
+  // an older helper has no folder_write: the staged path saves the file, and later saves do not ask again
+  const real = ops.write; ops.write = async () => { throw fault('invalid', 'Unknown folder operation'); };
+  try {
+    const old = await (await dir.getFileHandle('main.tex')).createWritable(); await old.write(encode('staged')); await old.close();
+    assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'staged');
+    const again = await (await dir.getFileHandle('main.tex')).createWritable(); await again.write(encode('staged again'));
+    assert.ok(!(await calls(() => again.close())).includes('write')); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'staged again');
+  } finally { ops.write = real; }
+  assert.deepEqual((await readdir(base)).filter(n => n.endsWith('.tmp')), []);
+});

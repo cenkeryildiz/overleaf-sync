@@ -5,6 +5,9 @@
 import { digest } from './local-disk-core.mjs';
 
 const CHUNK = 262144;
+const ONE_MESSAGE = 524288; // largest file sent by folder_write in one message (native/src/folders.rs SMALL_WRITE)
+const unknown = error => /Unknown folder operation/.test(error?.message); // an older helper: the operation does not exist yet, nothing was changed
+const withoutWrite = new WeakSet(); // helpers known to lack folder_write
 const b64 = bytes => { let text = ''; for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000)); return btoa(text); };
 const sub = (rel, name) => rel ? rel + '/' + name : name;
 const failure = (error, path) => error.kind === 'not_found' ? new DOMException(error.message, 'NotFoundError')
@@ -39,12 +42,17 @@ class NativeFile extends Entry {
     return {
       write: async bytes => { parts.push(new Uint8Array(bytes)); },
       abort: async () => { parts.length = 0; },
-      close: async () => { // the helper needs the total size up front, so the bytes are sent in one staged write on close
+      close: async () => { // the helper needs the total size up front, so the bytes are sent on close: one message when small, else a staged write
         const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { data.set(p, at); at += p.length; }
+        const hash = await digest(data);
+        if (data.length <= ONE_MESSAGE && !withoutWrite.has(this.host)) {
+          try { await this.call('write', { path: this.rel, data: b64(data), before, hash }); this.lazy = false; return; }
+          catch (error) { if (!unknown(error)) throw error; withoutWrite.add(this.host); }
+        }
         const { token } = await this.call('write_begin', { path: this.rel, size: data.length });
         try {
           for (let offset = 0; offset < data.length; offset += CHUNK) await call(this.host, 'write_chunk', { token, offset, data: b64(data.subarray(offset, offset + CHUNK)) }, this.rel);
-          await call(this.host, 'write_commit', { token, before, hash: await digest(data) }, this.rel);
+          await call(this.host, 'write_commit', { token, before, hash }, this.rel);
         } catch (error) { await this.host.folder('write_abort', { token }).catch(() => {}); throw error; }
         this.lazy = false;
       },
@@ -71,6 +79,22 @@ export class NativeDirectory extends Entry {
     try { if ((await this.call('stat', { path: rel })).kind !== 'file') throw new DOMException(`${name} is not a file`, 'TypeMismatchError'); }
     catch (error) { if (!create || error.name !== 'NotFoundError') throw error; handle.lazy = true; }
     return handle;
+  }
+  /**
+   * Every project file below this folder from one helper reply (what scan() would find by walking), as [{path, file, sha256}]; files the reply
+   * holds without bytes are read as usual. null: an older helper without folder_snapshot, or a listing too big for one reply: walk instead.
+   */
+  async snapshot() {
+    let reply;
+    try { reply = await this.call('snapshot', { dir: this.rel }); } catch (error) { if (unknown(error) || /Listing too large/.test(error.message)) return null; throw error; }
+    const found = [];
+    for (const f of reply.files) {
+      const name = f.path.slice(f.path.lastIndexOf('/') + 1), at = sub(this.rel, f.path);
+      const file = typeof f.data === 'string' ? new File([Uint8Array.from(atob(f.data), c => c.charCodeAt(0))], name, { lastModified: f.mtime_ms })
+        : await new NativeFile(this.host, this.root, at, name).getFile();
+      found.push({ path: f.path, file, sha256: f.sha256 });
+    }
+    return found;
   }
   async *entries() {
     for (const e of (await this.call('list', { dir: this.rel })).entries) {
