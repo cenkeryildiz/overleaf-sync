@@ -8,6 +8,7 @@ await globalThis.overleafDiskReady;
 await globalThis.overleafCoreReady;   // latex-core decides what the local store and recovery copies accept
 const api = joined?.api ?? globalThis.overleafLocalProjects;
 let lan = joined?.shared ?? null, savedCopyAt = null, removedShown = false; // savedCopyAt: when this tab last saved a permitted copy (shown if the owner removes the guest)
+let showGitHub = () => {}; // the toolbar chip once this project is linked to GitHub (set below)
 const report = state => dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } }));
 const status = (text, error = false) => { const node = document.querySelector('#local-status'); node.textContent = globalThis.overleafLocalDisk?.status(text) ?? text; node.title = node.textContent; node.dataset.error = error; };
 {
@@ -30,6 +31,13 @@ const status = (text, error = false) => { const node = document.querySelector('#
     ...(joined ? [{ id: 'local-savecopy', icon: 'save', label: 'Save a copy on this device', description: 'Only when the owner allows copies' }] : []),
   ]);
   list.querySelector('#local-history').hidden = true;
+  // User, 13 Dec 2026: a project saved to GitHub is not "Local only", and its saving is automatic (a manual save stays in Settings > GitHub)
+  showGitHub = () => {
+    chip.querySelector('.olx-icon').textContent = 'cloud_done'; chip.querySelector('.olx-button-label').textContent = 'GitHub'; chip.dataset.tone = 'connected';
+    chip.setAttribute('aria-label', 'GitHub options'); chip.title = 'GitHub options';
+    text.innerHTML = globalThis.overleafLocalDisk?.has(location.hash.slice(1)) ? '<strong>Saved to GitHub</strong><small>Saves to its private repository automatically while you work. A temporary copy is kept on this Mac until GitHub has every edit.</small>' : '<strong>Saved to GitHub</strong><small>Saves to its private repository automatically while you work.</small>';
+    const item = list.querySelector('#local-github'); if (item) item.hidden = true;
+  };
   const wrap = document.createElement('div'); wrap.className = 'olx-menu-wrap'; wrap.append(chip, list);
   const separator = document.createElement('span'); separator.className = 'olx-separator';
   // Project ZIP and PDF downloads live in the editor's File menu (its ZIP link is routed to exportZip below).
@@ -455,7 +463,7 @@ try {
       const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, apply: context.applyIncoming, room: view }).start();
       // GH-05 (github-people.mjs): the internet room this computer owns, for removals that cover both the room and GitHub
       const room = () => lan?.internetRoom ? { members: lan.internetRoom.members, remove: key => lan.internetRoom.remove(key) } : null;
-      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch();
+      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch(); if (sync.linked) showGitHub();
       const people = () => import('/extension/github-people.mjs').then(p => p.revokeStale(host, project.id, room())).catch(error => console.warn('[github] access check:', error.message));
       { const before = lanEvents.onMembers; lanEvents.onMembers = (...a) => { const r = before?.(...a); people(); return r; }; } // a linked member removed or limited to live work loses repository access
       for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed

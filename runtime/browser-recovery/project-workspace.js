@@ -237,6 +237,9 @@
           panel.setAttribute('aria-labelledby', title.id); shut.setAttribute('aria-label', 'Close'); shut.onclick = () => panel.close();
           panel.append(el('div', { className: 'dialog-head' }, el('div', {}, title), shut), el('div', { className: 'step-body' }, finder)); document.body.append(panel);
           githubCard.button.hidden = false; githubCard.button.onclick = () => { panel.showModal(); finder.refresh(); };
+          host.github('status').then(status => { for (const p of status.projects ?? []) if (p.state === 'bound') { // a project on GitHub is not "Local only"
+            const tag = document.querySelector(`#chooser-list .project-row[data-project="${CSS.escape(p.project)}"] .tag`); if (tag) { tag.textContent = 'GitHub'; tag.dataset.kind = 'shared'; }
+          } }).catch(() => {});
           // The GitHub account (user, 13 Dec 2026: on the start screen, not in the dialog): the Settings › GitHub account row, beside "Saved on this device".
           let connected;
           return ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; if (panel.open) finder.refresh(); } } }, host).then(([account]) => {
@@ -249,7 +252,7 @@
       const size = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
       document.querySelector('#project-count').textContent = String(latest.length);
       for (const project of latest) {
-        const row = document.createElement('div'); row.className = 'project-row';
+        const row = document.createElement('div'); row.className = 'project-row'; row.dataset.project = project.id;
         const title = project.name || project.main, badge = document.createElement('span'); badge.className = 'project-icon'; badge.setAttribute('aria-hidden', 'true'); badge.textContent = 'TeX';
         const main = document.createElement('div'); main.className = 'project-main';
         const link = document.createElement('a'); link.href = '/recovery/' + (project.native ? 'native-workspace.html' : 'project-workspace.html') + '#' + project.id;
