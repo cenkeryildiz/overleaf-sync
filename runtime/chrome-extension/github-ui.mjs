@@ -37,6 +37,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
 
   const render = async () => {
     status = await call('status').catch(() => status);
+    context.account?.(status.connected); // the projects page lists GitHub projects once connected
     const set = (row, ...nodes) => control(row).replaceChildren(...nodes);
     if (!status.connected) {
       account.describe('Not connected. Signing in opens GitHub in a new tab, where you enter a short code.');

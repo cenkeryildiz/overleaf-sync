@@ -127,7 +127,7 @@ impl Folders {
     fn run(&mut self, op: &str, value: &Value) -> Res<Value> {
         match op {
             "folder_choose" => {
-                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "POSIX path of (choose folder with prompt \"Choose your LaTeX project folder\")"]).output()
+                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Choose your LaTeX project folder\")"]).output()
                     .map_err(|_| ("io", "Folder picker unavailable".to_string()))?;
                 if !picked.status.success() { return fail("denied", "Folder selection canceled"); }
                 self.grant(Path::new(String::from_utf8_lossy(&picked.stdout).trim()))

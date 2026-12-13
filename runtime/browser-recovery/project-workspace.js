@@ -231,11 +231,18 @@
           }
           catch (error) { dialog.close(); report(error.message, true); create.disabled = false; }
         };
-        if (githubCard) import('/extension/github-open.mjs').then(m => { // GH-04: needs the extension's helper; absent elsewhere
-          const finder = m.githubProjects(api, bundled), panel = el('dialog', { className: 'new-project' }), title = el('h2', { id: 'github-title', textContent: 'Open from GitHub' }), shut = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' });
+        if (githubCard) Promise.all(['github-open', 'github-ui', 'lan-compile'].map(name => import(`/extension/${name}.mjs`))).then(([m, ui, lan]) => { // GH-04: needs the extension's helper; absent elsewhere
+          const host = lan.texHost(), finder = m.githubProjects(api, bundled, host), panel = el('dialog', { className: 'new-project' }), title = el('h2', { id: 'github-title', textContent: 'Open from GitHub' }), shut = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' });
           panel.setAttribute('aria-labelledby', title.id); shut.setAttribute('aria-label', 'Close'); shut.onclick = () => panel.close();
           panel.append(el('div', { className: 'dialog-head' }, el('div', {}, title), shut), el('div', { className: 'step-body' }, finder)); document.body.append(panel);
-          githubCard.button.hidden = false; githubCard.button.onclick = () => { panel.showModal(); finder.querySelector('button')?.focus(); };
+          // The account row of Settings › GitHub (Connect/Disconnect); the list loads on opening and again whenever the connection changes.
+          let account = null, connected;
+          githubCard.button.hidden = false; githubCard.button.onclick = async () => {
+            panel.showModal();
+            if (account) return finder.refresh();
+            [account] = await ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; finder.refresh(); } } }, host);
+            finder.prepend(account); if (connected === undefined) finder.refresh(); // no helper or not set up: the list says why
+          };
         }, () => {});
         if (folderCard) await globalThis.overleafLocalDisk.chooser(bundled, folderCard, report);
       }

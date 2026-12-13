@@ -2,7 +2,7 @@
 // GH-04: discovery, safe open and immutable links, against a fake GitHub account (the helper's own rules are tested in native/src/github/tests/bind_tests.rs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findProjects, openRow, openSeparate, githubProjects } from '../runtime/chrome-extension/github-open.mjs';
+import { findProjects, openRow, openSeparate, githubProjects, deleteRow } from '../runtime/chrome-extension/github-open.mjs';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
@@ -121,7 +121,7 @@ test('the projects page entry finds, opens and reports in plain words', async ()
   buttons()[0].onclick(); await wait();
   const status = section.all().find(n => n.tag === 'p'); assert.match(status.textContent, /2 projects found/);
   const names = section.all().filter(n => n.tag === 'strong').map(n => n.textContent); assert.deepEqual(names, ['grace/paper', 'grace/new']);
-  assert.deepEqual(buttons().map(b => b.textContent), ['Find projects on GitHub', 'Open as a new local copy'], 'the unreadable one offers no action');
+  assert.deepEqual(buttons().map(b => b.textContent), ['Refresh', 'Open'], 'the unreadable one offers no action, and only the owner is offered Delete');
   await buttons()[1].onclick({ currentTarget: buttons()[1] }); await wait(); assert.deepEqual(went, [Q]);
 });
 
@@ -133,4 +133,20 @@ test('the real project store accepts only a UUID as the id of a copy, and decide
   for (const id of ['../x', 'ABCDEF', '', 'not-a-uuid']) await assert.rejects(context.overleafLocalProjects.local({ scripts: [], meta: [] }, 'p', resources, 'main.tex', 'pdflatex', undefined, [], id), /Invalid local project/);
   assert.equal(opens, 0);
   await assert.rejects(context.overleafLocalProjects.local({ scripts: [], meta: [] }, 'p', resources, 'main.tex', 'pdflatex', undefined, [], Q), error => !/Invalid local project/.test(error.message), 'a valid UUID passes the id check (this stub has no editor data, so a later check refuses)');
+});
+
+test('deleting a listed repository links it only for the deletion, and takes that link back when nothing was deleted', async () => {
+  let state = null, refuse = false;
+  const host = { github: async op => {
+    if (op === 'removal') return { state, linked: !!state, reachable: !!state, owner: 'ada', me: 'ada', name: 'paper' };
+    if (op === 'adopt') { state = 'bound'; return {}; }
+    if (op === 'unlink') { state = null; return {}; }
+    if (op === 'delete') { if (refuse) throw Error('GitHub refused'); state = null; return { deleted: true }; }
+    throw Error('unexpected ' + op);
+  } };
+  const row = { entry: { project: Q, repository_id: 10, full_name: 'ada/paper' } };
+  await assert.rejects(deleteRow(host, row, 'wrong'), /exactly/); assert.equal(state, null, 'a wrong name: the temporary link is taken back');
+  refuse = true; await assert.rejects(deleteRow(host, row, 'paper'), /refused/); assert.equal(state, null);
+  refuse = false; assert.equal((await deleteRow(host, row, 'paper')).deletedOnGithub, true);
+  state = 'bound'; refuse = true; await assert.rejects(deleteRow(host, row, 'paper'), /refused/); assert.equal(state, 'bound', 'an existing link is never taken away');
 });

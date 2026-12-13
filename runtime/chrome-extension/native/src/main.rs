@@ -214,7 +214,7 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
                 },
                 "choose" => {
                     if running.is_some() { return Err("Stop compilation before choosing TeX".into()); }
-                    let selected = std::process::Command::new("/usr/bin/osascript").args(["-e", "POSIX path of (choose folder with prompt \"Choose your TeX installation or its bin folder\")"]).output().map_err(|_| "Folder picker unavailable")?;
+                    let selected = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Choose your TeX installation or its bin folder\")"]).output().map_err(|_| "Folder picker unavailable")?;
                     if !selected.status.success() { return Err("TeX selection canceled".into()); }
                     save_directory(Path::new(String::from_utf8_lossy(&selected.stdout).trim()))
                 },

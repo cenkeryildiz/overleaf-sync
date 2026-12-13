@@ -14,13 +14,28 @@ const plan = async (host, store, entry, same) => run('binding.plan', { entry, bi
 export async function findProjects(host, store) {
   const status = await host.github('status');
   if (!status.configured) throw Error('GitHub storage is not set up in this version yet');
-  if (!status.connected) throw Error('Connect to GitHub first (Settings › GitHub in a project)');
+  if (!status.connected) throw Error('Connect to GitHub first to see your projects');
   const { repositories, truncated } = await host.github('discover'), bindings = links(status), local = (await store.list()).map(p => p.id);
   const rows = repositories.map(entry => {
     const full = { ...entry, claims: repositories.filter(o => o.repository_id !== entry.repository_id && entry.project && o.project === entry.project).length };
     return { entry: full, ...run('binding.plan', { entry: full, bindings, local, same: null }) };
   });
-  return { rows, truncated };
+  return { rows, truncated, login: status.login ?? null };
+}
+
+/**
+ * Delete one listed repository on GitHub; the local project, if any, stays. The helper deletes only a linked repository, so an unlinked one is
+ * linked first (no download) and the link is taken back when the deletion did not start. Owner and typed name are checked again by the helper.
+ */
+export async function deleteRow(host, row, typed) {
+  const { entry } = row, project = entry.project, { removal, removeProject } = await import('./github-remove.mjs');
+  const linked = ['bound', 'deleting'].includes((await removal(host, project)).state);
+  if (!linked) await host.github('adopt', { project, repository_id: entry.repository_id });
+  try { return await removeProject({ host, store: null, project, choice: 'github_keep', typed }); }
+  catch (error) {
+    if (!linked && (await removal(host, project).catch(() => null))?.state === 'bound') await host.github('unlink', { project }).catch(() => {});
+    throw error;
+  }
 }
 
 /** True when the local project `id` has exactly the files, folders, main file and compiler of the pulled snapshot (history and PDF are not compared). */
@@ -63,12 +78,13 @@ const el = (tag, props = {}, ...children) => { const n = Object.assign(document.
 /** One entry for the projects page: "Projects on GitHub". `native` is the bundled editor data; `host` the helper client (tests pass a fake). */
 export function githubProjects(store, native, host, go = id => location.assign('/recovery/native-workspace.html#' + id)) {
   const status = el('p', { role: 'status', className: 'library-note' }), list = el('div', { className: 'project-list' });
-  const find = el('button', { type: 'button', textContent: 'Find projects on GitHub', className: 'ghost' });
+  const find = el('button', { type: 'button', textContent: 'Refresh', className: 'ghost' });
   const say = text => { status.textContent = text; };
+  let login = null;
   const show = async () => {
     list.replaceChildren(); find.disabled = true; say('Looking on GitHub…');
     try {
-      const { rows, truncated } = await findProjects(host ??= await import('./lan-compile.mjs').then(m => m.texHost()), store);
+      const found = await findProjects(host ??= await import('./lan-compile.mjs').then(m => m.texHost()), store), { rows, truncated } = found; login = found.login;
       for (const row of rows) list.append(entryRow(row));
       say(rows.length ? `${rows.length} project${rows.length === 1 ? '' : 's'} found${truncated ? ' among your 200 most recently updated repositories' : ''}.` : 'No LaTeX Local projects found in your GitHub account or the repositories shared with you.');
     } catch (error) { say(error.lost ? 'Needs the LaTeX Local helper: double-click \"Install LaTeX Local\" in the extension folder, then quit and reopen Chrome.' : error.message); }
@@ -76,7 +92,7 @@ export function githubProjects(store, native, host, go = id => location.assign('
   };
   const entryRow = row => {
     const { entry } = row, line = el('div', { className: 'project-row' }), info = el('div', { className: 'project-main' }, el('strong', { textContent: entry.full_name }));
-    const note = el('div', { className: 'project-meta', textContent: row.reason || ({ open_existing: 'Already on this computer, linked.', open_copy: 'Not on this computer yet.', compare: 'A project with this id is already here; it is compared before linking.' })[row.action] || '' });
+    const note = el('div', { className: 'project-meta', textContent: row.reason || ({ open_existing: 'Already on this computer, linked.', open_copy: 'Not on this computer yet. Open downloads it from GitHub.', compare: 'A project with this id is already here; it is compared before linking.' })[row.action] || '' });
     const act = (label, work) => el('button', { type: 'button', textContent: label, className: 'ghost', onclick: async event => {
       const button = event.currentTarget; button.disabled = true; note.textContent = 'Working…';
       try { const done = await work(); if (done) { note.textContent = done.note ?? ''; if (done.go) go(done.go); } } catch (error) { note.textContent = error.message; } button.disabled = false;
@@ -86,11 +102,19 @@ export function githubProjects(store, native, host, go = id => location.assign('
       if (done.action === 'separate_copy') { line.append(act('Open the GitHub version as a separate copy', async () => { const copy = await openSeparate(store, native, row, done.pulled); return { go: copy.id }; })); return { note: done.reason }; }
       return done.linkError ? { note: `Opened here, but not linked: ${done.linkError}. Open it from this list again to link it.`, go: undefined } : { go: done.id };
     });
-    const actions = { open_existing: 'Open', open_copy: 'Open as a new local copy', compare: 'Open or link' };
-    if (actions[row.action]) info.append(note, open(actions[row.action])); else info.append(note);
-    info.append(el('a', { href: `https://github.com/${entry.full_name}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'View on GitHub' }));
+    info.append(note);
+    if (row.action !== 'inspect') { const button = open('Open'); button.className = 'primary'; info.append(button); }
+    const [owner, name] = entry.full_name.split('/');
+    if (row.action !== 'inspect' && login && owner.toLowerCase() === login.toLowerCase()) { // only the owner may delete; the helper checks again
+      const typed = el('input', { type: 'text', placeholder: name, spellcheck: false, autocomplete: 'off', ariaLabel: `Type ${name} to delete it on GitHub` });
+      const confirm = el('div', { className: 'project-meta', hidden: true }, `Deletes the repository on GitHub for everyone. A copy on this computer stays. Type ${name} to confirm: `, typed,
+        act('Delete on GitHub', async () => { await deleteRow(host, row, typed.value); line.remove(); say(`Deleted ${entry.full_name} on GitHub.`); }),
+        el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { confirm.hidden = true; } }));
+      info.append(el('button', { type: 'button', className: 'ghost', textContent: 'Delete…', onclick: () => { confirm.hidden = false; typed.focus(); } }), confirm);
+    }
+    info.append(el('a', { href: `https://github.com/${entry.full_name}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'View on GitHub', className: 'project-meta' }));
     line.append(info); return line;
   };
   find.onclick = show;
-  return el('section', { className: 'library-section', ariaLabel: 'Projects on GitHub' }, el('h2', { className: 'section-title', textContent: 'Projects on GitHub' }), find, status, list);
+  return Object.assign(el('section', { className: 'library-section', ariaLabel: 'Projects on GitHub' }, el('h2', { className: 'section-title', textContent: 'Projects on GitHub' }), find, status, list), { refresh: show });
 }
