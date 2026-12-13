@@ -113,8 +113,13 @@ test('automatic saving: one plain list of choices, Save now uses the saver, and 
   const sync = await githubSync({ host, project: ID, store, snapshot: context.snapshot, room: () => room, timers: { set: () => 0, clear: () => {} } }).start();
   Object.assign(context, { sync, host });
   const rows = await githubRows(context, host), auto = rows[4], select = auto.find('select')[0];
-  assert.equal(auto.hidden, false); assert.deepEqual(select.children.map(o => o.textContent), ['Every 5 minutes', 'Every 15 minutes', 'Every hour', 'Only when I press Save']); assert.equal(select.value, 'auto:5');
-  select.value = 'manual:5'; await select.onchange(); await new Promise(r => setTimeout(r, 5)); assert.deepEqual([sync.queue.mode, sync.queue.minutes], ['manual', 5]); assert.equal(data.get(ID + 'github').mode, 'manual');
+  assert.equal(auto.hidden, false); assert.deepEqual(select.children.map(o => o.textContent), ['Every few minutes', 'After every compile', 'Only when I press Save']); assert.equal(select.value, 'auto');
+  const minutes = auto.find('input')[0], tick = () => new Promise(r => setTimeout(r, 5)); assert.equal(Number(minutes.value), 5); assert.equal(minutes.hidden, false);
+  minutes.value = '2'; await minutes.onchange(); await tick(); assert.deepEqual([sync.queue.mode, sync.queue.minutes], ['auto', 2], 'any whole number of minutes');
+  minutes.value = '0.5'; await minutes.onchange(); await tick(); assert.equal(sync.queue.minutes, 2, 'under a minute is refused'); assert.match(text(auto), /from 1 to 1440/);
+  select.value = 'compile'; await select.onchange(); await tick(); assert.equal(sync.queue.mode, 'compile');
+  sync.touch(); await tick(); await sync.compiled(); assert.ok(sync.queue.due > 0, 'an unsaved project is saved after the compile');
+  select.value = 'manual'; await select.onchange(); await tick(); assert.deepEqual([sync.queue.mode, sync.queue.minutes], ['manual', 2]); assert.equal(data.get(ID + 'github').mode, 'manual');
   const { save, line } = await shown(context, host);
   await buttons(save)[0].onclick(); assert.match(line(), /Saved to GitHub \(\d+ files\), and read back to check\./); assert.equal(host.repo.commits, 1); assert.equal(sync.state().state, 'idle');
   room = { me: 'b', coordinator: 'a', roles: { a: 'copy', b: 'copy' }, succession: ['b'] }; sync.roomChanged();

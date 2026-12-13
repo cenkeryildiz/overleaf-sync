@@ -22,7 +22,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   const account = settingRow({ id: 'github-account', title: 'GitHub account', control: el('span') });
   const project = settingRow({ id: 'github-project', title: 'Store this project on GitHub', control: el('span') });
   const saving = settingRow({ id: 'github-snapshot', title: 'Save to GitHub', control: el('span') });
-  const auto = settingRow({ id: 'github-auto', title: 'Save to GitHub automatically', description: 'Saves this project in the background while you work. Editing and compiling here keep working without a connection; a save that cannot reach GitHub is kept and tried again.', control: el('span') });
+  const auto = settingRow({ id: 'github-auto', title: 'Save to GitHub automatically', description: 'Saves this project in the background while you work: every few minutes (at least 1), after every compile (at most once a minute), or only when you press Save. Editing and compiling here keep working without a connection; a save that cannot reach GitHub is kept and tried again.', control: el('span') });
   // GH-06 (approved design, 9 December 2026): an unresolved conflict on GitHub is named here, reviewed, and applied only on confirmation.
   const conflict = settingRow({ id: 'github-conflict', title: 'Unresolved conflict on GitHub', control: el('span') });
   const note = conflict.row.querySelector('.ide-setting-description'); if (note?.style) note.style.whiteSpace = 'pre-line'; // one change per line
@@ -70,15 +70,20 @@ export async function githubRows(context, host = context.host ?? texHost()) {
   };
   // GH-02: manual Save and Open from GitHub for a linked project. The status line names one of: not saved yet, synchronized, changed
   // locally, changed on GitHub, or the reason the last attempt failed. Saving never touches the open project.
-  // GH-03: the choice is stored with the project (github-sync.mjs); one list, four plain options.
-  const CHOICES = [['auto:5', 'Every 5 minutes'], ['auto:15', 'Every 15 minutes'], ['auto:60', 'Every hour'], ['manual:5', 'Only when I press Save']];
+  // GH-03: the choice is stored with the project (github-sync.mjs). User, 13 Dec 2026: any interval from 1 minute to a day, or after every
+  // compile (at most once a minute); the limits are latex-core's (sync.rs MINUTES), which refuses anything else.
+  const CHOICES = [['auto', 'Every few minutes'], ['compile', 'After every compile'], ['manual', 'Only when I press Save']];
   const renderAuto = () => {
     const queue = context.sync?.queue; if (!queue) return;
-    const select = el('select', { className: 'form-control form-control-sm', ariaLabel: 'Save to GitHub automatically' });
-    for (const [value, label] of CHOICES) select.append(el('option', { value, textContent: label, selected: value === `${queue.mode}:${queue.minutes}` }));
-    select.value = `${queue.mode}:${queue.minutes}`;
-    select.onchange = () => { const [mode, minutes] = select.value.split(':'); context.sync.settings(mode, Number(minutes)).then(render, error => auto.describe(error.message)); };
-    control(auto).replaceChildren(select);
+    const select = el('select', { className: 'form-control form-control-sm', ariaLabel: 'When to save to GitHub' });
+    for (const [value, label] of CHOICES) select.append(el('option', { value, textContent: label }));
+    select.value = queue.mode;
+    const minutes = el('input', { type: 'number', min: 1, max: 1440, step: 1, value: queue.minutes, className: 'form-control form-control-sm', ariaLabel: 'Minutes between saves', title: 'Minutes between saves (1 to 1440)' });
+    if (minutes.style) minutes.style.width = '5.5em'; minutes.hidden = queue.mode !== 'auto';
+    const apply = () => context.sync.settings(select.value, Number(minutes.value)).then(render, error => auto.describe(error.message));
+    select.onchange = () => { minutes.hidden = select.value !== 'auto'; apply(); };
+    minutes.onchange = () => { if (Number.isInteger(Number(minutes.value)) && minutes.value >= 1 && minutes.value <= 1440) apply(); else { minutes.value = context.sync.queue.minutes; auto.describe('Choose a whole number of minutes, from 1 to 1440.'); } }; // a refused value is not kept
+    control(auto).replaceChildren(select, minutes);
   };
   let busy = false, last = '', link = null;
   const when = seconds => new Date(seconds * 1000).toLocaleString();

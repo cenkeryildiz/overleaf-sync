@@ -42,6 +42,7 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
     if (plan.action === 'hold') return { ...base, state: 'held', message: 'Another computer in this session saves this project to GitHub' };
     if (record.since === null) return { ...base, state: 'idle', message: 'Everything is saved to GitHub' };
     if (record.mode === 'manual') return { ...base, state: 'pending', message: 'Changes here are not on GitHub yet. Save when you are ready' };
+    if (record.mode === 'compile' && !record.due && !(record.next > at)) return { ...base, state: 'pending', message: 'Changes here are saved to GitHub after the next compile' };
     return { ...base, state: record.next && record.next > at ? 'waiting' : 'pending', message: record.next && record.next > at ? `GitHub could not be reached. Trying again at ${new Date(record.next).toLocaleTimeString()}` : 'Changes here will be saved to GitHub soon' };
   }
 
@@ -121,6 +122,8 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
     async resolving(merge) { if (!record) throw Error('This project is not linked to a GitHub repository'); record = run('github.sync_normal', { now: now(), record: { ...record, merge } }); await persist(); },
     /** The person cancelled a save in progress: nothing is published by an unfinished upload; the revision stays queued. */
     cancel() { abort?.abort(); },
+    /** A compile succeeded: in "after every compile" mode an unsaved project is saved (at most once a minute; core `sync_compiled`). */
+    async compiled() { if (record && record.mode === 'compile' && !ended) await change(sync('compiled')); },
     /** Automatic or manual, and the interval. */
     async settings(mode, minutes) { if (!record) throw Error('This project is not linked to a GitHub repository'); await change(run('github.sync_set', { record, now: now(), mode, minutes })); },
     /** Leaving (last browser closing, stopping a session): one bounded best-effort attempt. Correctness never depends on it: the record is already stored. */

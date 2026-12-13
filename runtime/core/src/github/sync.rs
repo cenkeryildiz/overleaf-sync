@@ -7,7 +7,10 @@
 use serde_json::{json, Value};
 
 /// Automatic saving intervals offered to the person, in minutes; the first is the default.
-pub const MINUTES: [u64; 3] = [5, 15, 60];
+pub const MINUTES: (u64, u64) = (1, 1440); // the person's interval: whole minutes, at least one (user, 13 Dec 2026: under a minute is too often), at most a day
+const DEFAULT_MINUTES: u64 = 5;
+const COMPILE_GAP: u64 = 60_000; // "after every compile" saves at most once a minute: automatic compiles can run every few seconds
+const MODES: [&str; 3] = ["auto", "compile", "manual"];
 const BASE: u64 = 5_000; // first retry after a transient failure
 const CAP: u64 = 15 * 60_000; // longest backoff
 const MAX_ATTEMPTS: u64 = 8; // consecutive failures in one burst, then the next burst waits a whole interval
@@ -18,7 +21,7 @@ const BLOCKING: [&str; 5] = ["auth", "permission", "quota", "conflict", "local"]
 
 fn num(v: &Value) -> Option<u64> { v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && *f < 9e15).map(|f| f as u64)) }
 fn text(v: &Value) -> String { v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(MESSAGE).collect() }
-fn minutes(v: &Value) -> u64 { num(v).filter(|m| MINUTES.contains(m)).unwrap_or(MINUTES[0]) }
+fn minutes(v: &Value) -> u64 { num(v).filter(|m| (MINUTES.0..=MINUTES.1).contains(m)).unwrap_or(DEFAULT_MINUTES) }
 fn interval(r: &Value) -> u64 { minutes(&r["minutes"]) * 60_000 }
 
 /// A stored record made safe to use: unknown fields dropped, numbers bounded, text cut. `reopen` also clears a block and the failure count, because the person may
@@ -36,16 +39,23 @@ pub fn normal(record: &Value, now: u64, reopen: bool) -> Value {
         (!commits.is_empty()).then(|| json!({"head": head, "commits": commits}))
     });
     // a reopened project starts a fresh burst of retries; `next` (a rate limit) still holds
-    json!({"v": 1, "mode": if record["mode"] == "manual" { "manual" } else { "auto" }, "minutes": minutes(&record["minutes"]), "since": at("since"),
+    json!({"v": 1, "mode": record["mode"].as_str().filter(|m| MODES.contains(m)).unwrap_or("auto"), "minutes": minutes(&record["minutes"]), "since": at("since"), "due": at("due"),
         "attempts": if reopen { 0 } else { num(&record["attempts"]).unwrap_or(0).min(MAX_ATTEMPTS) }, "next": at("next").map(|n| n.min(now + DAY)), "blocked": blocked, "saved": saved, "last": last, "merge": merge})
 }
 
 /// The person's choice: `auto` or `manual`, and one of the offered intervals.
 pub fn set(record: &Value, mode: &str, minutes_in: &Value) -> Result<Value, String> {
-    if !["auto", "manual"].contains(&mode) { return Err("Choose automatic or manual saving".into()); }
-    let m = num(minutes_in).filter(|m| MINUTES.contains(m)).ok_or("Choose one of the offered intervals")?;
-    let mut r = record.clone(); r["mode"] = json!(mode); r["minutes"] = json!(m); r["next"] = Value::Null; // a new interval applies from the first unsaved change
+    if !MODES.contains(&mode) { return Err("Choose when to save to GitHub".into()); }
+    let m = num(minutes_in).filter(|m| (MINUTES.0..=MINUTES.1).contains(m)).ok_or("Choose a whole number of minutes, from 1 to 1440")?;
+    let mut r = record.clone(); r["mode"] = json!(mode); r["minutes"] = json!(m); r["next"] = Value::Null; r["due"] = Value::Null; // a new interval applies from the first unsaved change
     Ok(r)
+}
+
+/// A compile succeeded: in `compile` mode an unsaved project is due now, or one minute after the last save if that is later.
+pub fn compiled(record: &Value, now: u64) -> Value {
+    let mut r = record.clone();
+    if r["mode"] == "compile" && !r["since"].is_null() { r["due"] = json!(num(&r["saved"]["at"]).map_or(now, |at| now.max(at + COMPILE_GAP))); } // never saved: due now
+    r
 }
 
 /// The project changed: it is unsaved from now on (the earliest change keeps counting).
@@ -59,7 +69,9 @@ pub fn next(record: &Value, now: u64, publisher: bool, manual: bool) -> Value {
     if !record["blocked"].is_null() { return json!({"action": "blocked", "why": record["blocked"]["kind"]}); }
     if record["since"].is_null() { return json!({"action": "idle", "why": "saved"}); }
     if record["mode"] == "manual" { return json!({"action": "idle", "why": "manual"}); }
-    let due = (num(&record["since"]).unwrap_or(now) + interval(record)).max(num(&record["next"]).unwrap_or(0));
+    let planned = if record["mode"] == "compile" { match num(&record["due"]) { Some(due) => due, None => return json!({"action": "idle", "why": "compile"}) } }
+        else { num(&record["since"]).unwrap_or(now) + interval(record) };
+    let due = planned.max(num(&record["next"]).unwrap_or(0));
     if now >= due { json!({"action": "save"}) } else { json!({"action": "wait", "at": due}) }
 }
 
@@ -73,7 +85,7 @@ pub fn result(record: &Value, now: u64, started: u64, touched: u64, jitter: f64,
         let digest = outcome["digest"].as_str().filter(|d| super::is_sha256(d)).map(str::to_owned);
         r["saved"] = digest.map(|d| json!({"digest": d, "at": now, "commit": text(&outcome["commit"])})).unwrap_or(r["saved"].clone());
         r["since"] = if touched > started { json!(touched) } else { Value::Null }; // edits made while it saved stay unsaved
-        r["attempts"] = json!(0); r["next"] = Value::Null; r["blocked"] = Value::Null; r["last"] = json!({"ok": true, "at": now, "message": ""}); r["merge"] = Value::Null;
+        r["attempts"] = json!(0); r["next"] = Value::Null; r["blocked"] = Value::Null; r["last"] = json!({"ok": true, "at": now, "message": ""}); r["merge"] = Value::Null; r["due"] = Value::Null; // the next compile asks again
         return json!({"record": r, "retryAt": null});
     }
     let kind = outcome["kind"].as_str().unwrap_or("transient");
@@ -121,12 +133,13 @@ pub fn call(name: &str, a: &Value) -> crate::Output {
         "normal" => normal(record, now, a["reopen"] == true),
         "set" => set(&normal(record, now, false), a["mode"].as_str().unwrap_or(""), &a["minutes"])?,
         "touch" => touch(record, now),
+        "compiled" => compiled(record, now),
         "next" => next(record, now, a["publisher"] == true, a["manual"] == true),
         "result" => result(record, now, num(&a["started"]).unwrap_or(0), num(&a["touched"]).unwrap_or(0), a["jitter"].as_f64().unwrap_or(0.5), &a["outcome"]),
         "unblock" => { let mut r = record.clone(); r["blocked"] = Value::Null; r["attempts"] = json!(0); r["next"] = Value::Null; r }
         "publisher" => publisher(a),
         "may_save" => may_save(a),
-        "constants" => json!({"minutes": MINUTES}),
+        "constants" => json!({"minutes": [MINUTES.0, MINUTES.1], "default": DEFAULT_MINUTES}),
         _ => return Err(format!("Unknown github operation: sync_{name}")),
     };
     Ok((value, Vec::new()))
@@ -143,11 +156,12 @@ mod tests {
     fn defaults_and_damaged_records() {
         let r = fresh(); assert_eq!((r["mode"].as_str(), r["minutes"].as_u64(), r["since"].is_null()), (Some("auto"), Some(5), true));
         let one = normal(&json!({"mode": "sometimes", "minutes": 3, "since": "x", "blocked": {"kind": "auth"}, "attempts": 400, "saved": {"digest": 5}}), 1000, false); assert_eq!(one["attempts"], MAX_ATTEMPTS);
-        let bad = normal(&json!({"mode": 7, "minutes": 3, "since": 1e300, "attempts": 99, "blocked": {"kind": "auth", "message": "a\u{0}b"}, "saved": {"digest": "no"}, "junk": 1}), 1000, false);
+        let bad = normal(&json!({"mode": 7, "minutes": 0, "since": 1e300, "attempts": 99, "blocked": {"kind": "auth", "message": "a\u{0}b"}, "saved": {"digest": "no"}, "junk": 1}), 1000, false);
         assert_eq!((bad["minutes"].as_u64(), bad["since"].is_null(), bad["attempts"].as_u64(), bad["saved"].is_null(), bad.get("junk").is_none()), (Some(5), true, Some(MAX_ATTEMPTS), true, true));
         assert_eq!(bad["blocked"]["message"], "ab");
         assert!(normal(&bad, 1000, true)["blocked"].is_null(), "a reopened project tries again");
-        assert!(set(&r, "auto", &json!(7)).is_err() && set(&r, "sometimes", &json!(5)).is_err() && set(&r, "manual", &json!(60)).unwrap()["minutes"] == 60);
+        assert!(set(&r, "auto", &json!(0)).is_err() && set(&r, "auto", &json!(1441)).is_err() && set(&r, "sometimes", &json!(5)).is_err() && set(&r, "manual", &json!(60)).unwrap()["minutes"] == 60);
+        assert_eq!(set(&r, "auto", &json!(7)).unwrap()["minutes"], 7, "any whole number of minutes from 1 to 1440");
     }
     #[test]
     fn five_minutes_from_the_first_unsaved_change() {
@@ -157,6 +171,19 @@ mod tests {
         assert_eq!(next(&fresh(), 5, true, false)["action"], "idle"); assert_eq!(next(&fresh(), 5, false, false)["action"], "hold");
         let manual = set(&r, "manual", &json!(5)).unwrap(); assert_eq!(next(&manual, 9e9 as u64, true, false)["action"], "idle"); assert_eq!(next(&manual, 0, true, true)["action"], "save");
         assert_eq!(next(&r, 301_000, false, false)["action"], "hold"); assert_eq!(next(&r, 0, false, true)["action"], "hold");
+    }
+    #[test]
+    fn custom_interval_and_after_every_compile() {
+        let one = set(&touch(&fresh(), 1_000), "auto", &json!(1)).unwrap(); assert_eq!(next(&one, 1_000, true, false)["at"], 61_000);
+        let c = set(&fresh(), "compile", &json!(5)).unwrap();
+        assert_eq!(compiled(&c, 50)["due"], Value::Null, "nothing unsaved: a compile asks for nothing");
+        let edited = touch(&c, 1_000); assert_eq!(next(&edited, 9e9 as u64, true, false)["action"], "idle", "no timer in compile mode");
+        let asked = compiled(&edited, 2_000); assert_eq!(next(&asked, 2_000, true, false)["action"], "save");
+        let saved = result(&asked, 3_000, 2_000, 0, 0.5, &json!({"ok": true, "digest": D, "commit": "c1"}))["record"].clone();
+        assert!(saved["due"].is_null() && saved["since"].is_null());
+        let again = compiled(&touch(&saved, 4_000), 5_000); assert_eq!(again["due"], 63_000, "at most once a minute after the last save");
+        assert_eq!(next(&again, 5_000, true, false)["action"], "wait"); assert_eq!(normal(&again, 5_000, false)["due"], 63_000, "kept when reopened");
+        assert!(set(&again, "auto", &json!(5)).unwrap()["due"].is_null(), "changing the choice drops it");
     }
     #[test]
     fn success_clears_only_what_was_saved() {

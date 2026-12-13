@@ -52,7 +52,7 @@ test('settings are simple: automatic every 5, 15 or 60 minutes, or only when ask
   await a.settings('auto', 15); a.text.value = 'x'; a.touch(); await w.advance(14 * MIN); assert.equal(a.host.repo.commits, 0); await w.advance(MIN); assert.equal(a.host.repo.commits, 1);
   await a.settings('manual', 5); a.text.value = 'y'; a.touch(); await w.advance(24 * 60 * MIN); assert.equal(a.host.repo.commits, 1, 'manual: never on its own'); assert.equal(a.state().state, 'pending');
   const result = await a.saveNow(); assert.equal(result.ok, true); assert.equal(a.host.repo.commits, 2); assert.equal(a.state().state, 'idle');
-  await assert.rejects(a.settings('auto', 7), /offered intervals/); await assert.rejects(a.settings('often', 5), /automatic or manual/);
+  await assert.rejects(a.settings('auto', 0), /from 1 to 1440/); await assert.rejects(a.settings('auto', 1441), /from 1 to 1440/); await assert.rejects(a.settings('often', 5), /when to save/);
   assert.deepEqual([a.queue.mode, a.queue.minutes], ['manual', 5], 'a refused choice changes nothing');
   assert.equal((await a.store.getMeta(ID, 'github')).mode, 'manual', 'stored on the project');
 });
@@ -174,7 +174,7 @@ test('a handover changes nothing when both computers already hold the same state
 test('a project that is not linked, or a damaged stored record, is handled without losing the edit', async () => {
   const w = world(), host = fakeRepoHost(ID); host.state.projects = [];
   const off = await computer(w, { host }); off.touch(); assert.equal(off.state().state, 'off'); await w.advance(10 * MIN); assert.equal(host.repo.commits, 0);
-  const store = memory(); store.data.set(ID + 'github', { mode: 'sometimes', minutes: 3, since: 'x', blocked: { kind: 'auth' }, attempts: 400, saved: { digest: 5 } });
+  const store = memory(); store.data.set(ID + 'github', { mode: 'sometimes', minutes: 0, since: 'x', blocked: { kind: 'auth' }, attempts: 400, saved: { digest: 5 } });
   const b = await computer(w, { store }); assert.deepEqual([b.queue.mode, b.queue.minutes, b.queue.attempts, b.queue.saved, b.queue.blocked], ['auto', 5, 0, null, null]);
   const broken = { ...store, setMeta: async () => { throw Error('disk full'); } }, c = await computer(w, { store: broken }); c.text.value = 'k'; c.touch(); await w.advance(5 * MIN);
   assert.equal(c.host.repo.commits, 1, 'saving to GitHub does not depend on the local record being written'); assert.equal(c.state().persistError, 'disk full');

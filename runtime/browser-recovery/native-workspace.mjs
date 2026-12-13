@@ -57,7 +57,7 @@ const sourceKey = (list, packages) => fingerprint(project, packages.manifest.len
 let compileLog = 'Compiled locally.\n';
 // Native CE+ reuses one editor view for every document: read each document's own text, never another file's.
 const textOf = editor => editor?.container.doc?.getSnapshot?.() ?? (editor && editor === active ? editor.facade.getValue() : undefined);
-let gitTouch = () => {}; // GH-03: set when the linked-project saver (github-sync.mjs) starts; called on every change that could differ from GitHub
+let gitTouch = () => {}, gitCompiled = () => {}; // GH-03: set when the linked-project saver (github-sync.mjs) starts; called on every change that could differ from GitHub
 async function flush() {
   for (const editor of editors.values()) editor.container.flush();
   let writing;
@@ -455,6 +455,15 @@ try {
     const inCode = inFile(/\.(?:py|r)$/i), inCells = inFile(/\.(?:py|r|ipynb)$/i);   // .ipynb: right-click converts; it never runs
     addEventListener('contextmenu', event => { if (inCells(event)) { event.preventDefault(); research().then(m => m.cellMenu(context, event)); } }, true);
     addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && inCode(event)) { event.preventDefault(); event.stopPropagation(); research().then(m => m.runCell(context)); } }, true);
+    // User, 13 Dec 2026: the compile menu's options that the local compiler never reads (compile mode Normal/Fast [draft], syntax checks,
+    // stop on first error) are dead ends here, so they are hidden: the group holding "[draft]" and the two groups after it, each ended by a divider.
+    addEventListener('click', () => requestAnimationFrame(() => {
+      const fast = [...document.querySelectorAll('.subdued')].find(node => node.textContent === '[draft]')?.closest('li');
+      if (!fast || fast.hidden) return;
+      const items = [...fast.parentElement.children], divider = li => !!li.querySelector('hr') || li.getAttribute('role') === 'separator';
+      let at = items.indexOf(fast); while (at > 0 && !divider(items[at - 1])) at--;
+      for (let groups = 0; at < items.length && groups < 3; at++) { items[at].hidden = true; if (divider(items[at])) groups++; }
+    }), true);
     addEventListener('click', () => requestAnimationFrame(() => { if (document.querySelector('.ide-settings-tab-nav') && !document.getElementById('ide-settings-tabs-tab-this-computer')) import('/extension/settings-dialog.mjs').then(m => m.install(context)); /* GH-09: the dialog by topic, search and scope tags */ }), true);
     lanEvents.onSharing = () => { for (const listener of onSharing) listener(); return research().then(m => m.revoke(project.id)); };
     // GH-03 (github-sync.mjs): a project linked to GitHub is saved in the background (default every five minutes). It starts quietly and never holds up editing or compiling.
@@ -463,7 +472,7 @@ try {
       const sync = await m.githubSync({ host, project: project.id, store: api, snapshot: context.snapshot, apply: context.applyIncoming, room: view }).start();
       // GH-05 (github-people.mjs): the internet room this computer owns, for removals that cover both the room and GitHub
       const room = () => lan?.internetRoom ? { members: lan.internetRoom.members, remove: key => lan.internetRoom.remove(key) } : null;
-      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch(); if (sync.linked) showGitHub();
+      Object.assign(context, { host, sync, room }); gitTouch = () => sync.touch(); gitCompiled = () => sync.compiled().catch(() => {}); if (sync.linked) showGitHub();
       const people = () => import('/extension/github-people.mjs').then(p => p.revokeStale(host, project.id, room())).catch(error => console.warn('[github] access check:', error.message));
       { const before = lanEvents.onMembers; lanEvents.onMembers = (...a) => { const r = before?.(...a); people(); return r; }; } // a linked member removed or limited to live work loses repository access
       for (const name of ['onRole', 'onMembers', 'onStopped', 'onSharing']) { const before = lanEvents[name]; lanEvents[name] = (...a) => { const r = before?.(...a); sync.roomChanged(); return r; }; } // who saves may have changed
@@ -721,7 +730,7 @@ try {
           if (digest !== await sourceKey([...files.values()], packages)) { if (attempt < 3) { status('Source changed; compiling the latest version…'); continue; } throw Error('Source changed during compilation. Compile again.'); }
           project = await api.output(project, saved.files, new Blob([result.pdf], { type: 'application/pdf' }), result.synctex, digest);
           nav = await navigation(project.synctex, project, [...files.values()]); outputDigest = digest;
-          outcome.ok = true; status('Compiled and saved in this browser.'); packageHint(null);
+          outcome.ok = true; status('Compiled and saved in this browser.'); packageHint(null); if (url.searchParams.get("auto_compile") !== "true") gitCompiled(); // "after every compile" saving (github-sync.mjs); user, 13 Dec 2026: an automatic compile never saves to GitHub
           return Response.json({ status: 'success', outputFiles: outputFiles(),
             compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
         }
