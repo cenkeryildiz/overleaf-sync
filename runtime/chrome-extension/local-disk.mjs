@@ -64,7 +64,7 @@ export async function connect(api) {
   async function importFolder(dir) {
     await permitted(dir);
     const scanned = await scan(dir), imported = await readProject(scanned.files);
-    return { ...imported, stamps: await stampsFor(imported.resources, scanned.originals) };
+    return { ...imported, stamps: await stampsFor(imported.resources, scanned.originals, scanned.hashes) };
   }
   async function openFolder(dir, native, request = null) {
     return locked('bind', async () => {

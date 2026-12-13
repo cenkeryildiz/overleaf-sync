@@ -85,7 +85,11 @@ export async function applyChanges(root, stamps, before, after, full = false) {
 }
 const supported = /\.(tex|ltx|sty|cls|bib|bst|bbl|bbx|cbx|lbx|def|cfg|clo|fd|map|png|jpe?g|pdf|svg|eps|ps|csv|tsv|dat|txt)$/i;
 export async function scan(root) {
-  const files = [], originals = new Map(); let total = 0;
+  const files = [], originals = new Map(), hashes = new Map(); let total = 0;
+  const add = (path, file) => { files.push(new File([file], path, { type: file.type, lastModified: file.lastModified })); originals.set(path, file); };
+  // A helper folder lists, hashes and reads small files in one reply (the helper applies the rules and limits below); anything else is walked.
+  const found = await root.snapshot?.();
+  if (found) { for (const { path, file, sha256 } of found) { add(path, file); hashes.set(path, sha256); } return { files, originals, hashes }; }
   async function walk(dir, prefix = '', depth = 0) {
     if (depth > 16) throw Error('Project folder nesting is too deep');
     for await (const [name, handle] of dir.entries()) {
@@ -95,17 +99,20 @@ export async function scan(root) {
       if (!supported.test(name) || /^(credentials|secrets|passwords)(\.|$)/i.test(name)) continue;
       const file = await handle.getFile(); total += file.size;
       if (files.length >= 1000 || total > 64 * 1024 * 1024) throw Error('Project exceeds 1,000 files or 64 MB; choose its own project folder');
-      files.push(new File([file], path, { type: file.type, lastModified: file.lastModified })); originals.set(path, file);
+      add(path, file);
     }
   }
   await walk(root); return { files, originals };
 }
-export async function stampsFor(resources, originals) {
+/** `hashes`: what the helper hashed while listing; bytes that differ were read from a file that changed meanwhile. */
+export async function stampsFor(resources, originals, hashes) {
   const stamps = {};
   for (const resource of resources) {
     const bytes = new Uint8Array(await originals.get(resource.path).arrayBuffer());
     const text = typeof resource.content === 'string' ? resource.content : '';
-    stamps[resource.path] = { hash: await digest(bytes), bom: bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191,
+    const hash = await digest(bytes);
+    if (hashes?.get(resource.path) && hashes.get(resource.path) !== hash) throw Error(`${resource.path} changed while the folder was being opened. Open it again.`);
+    stamps[resource.path] = { hash, bom: bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191,
       crlf: text.includes('\r\n') && !/(^|[^\r])\n/.test(text) };
   }
   return stamps;
