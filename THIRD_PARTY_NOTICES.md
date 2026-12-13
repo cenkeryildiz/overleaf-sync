@@ -48,18 +48,19 @@ Everything in the package folder, with the licence that applies and the file tha
 | zip.js reader subset | vendored in `runtime/chrome-extension/zipjs/`, no version recorded | BSD-3-Clause | `extension/ZIPJS-LICENSE.txt` |
 | xzwasm (with xz-embedded, public domain, and walloc, MIT) | 0.1.2, patched as described above | MIT | `extension/packages/XZWASM-LICENSE.txt` |
 | TeX Live signing key | `extension/packages/texlive.asc` | public key, used only to verify the package list | none required |
-| Rust crates in `core.wasm` and the sharing helpers | below | MIT (chosen from each crate's licence expression) | `RUST-CRATE-LICENSES.txt` |
+| Rust crates in `core.wasm` and the sharing helpers | below | MIT (chosen from each crate's licence expression), and ISC, BSD-3-Clause, CDLA-Permissive-2.0 and Apache-2.0 AND ISC for the HTTPS crates | `RUST-CRATE-LICENSES.txt` |
 
 The package contains no test, fixture, source map, account, credential or server-configuration file; `runtime/chrome-extension/package.mjs` removes maps and test files and refuses a package whose top level or licence files differ from this list.
 
 ### Rust crates (`latex-core` and the helper binaries)
 
-`latex-core` (`runtime/core`, built to `core.wasm` and linked into the helpers) depends directly on serde_json 1.0.154, sha2 0.10.9, unicode-normalization 0.1.25 (default features off) and flate2 1.1.5 (default features off, `rust_backend`, which brings miniz_oxide). The helpers add base64 0.22.1, sha1 0.10.7, libc 0.2.177, security-framework 3.7.0 (macOS Keychain). Transitive crates are taken from the committed `Cargo.lock` files. Licence expressions from `cargo tree`:
+`latex-core` (`runtime/core`, built to `core.wasm` and linked into the helpers) depends directly on serde_json 1.0.154, sha2 0.10.9, unicode-normalization 0.1.25 (default features off) and flate2 1.1.5 (default features off, `rust_backend`, which brings miniz_oxide). The helpers add base64 0.22.1, sha1 0.10.7, libc 0.2.177, security-framework 3.7.0 (macOS Keychain) and, for GitHub, ureq 3.4.2 (in-process HTTPS, default features off; `rustls` and `platform-verifier` only, so the system's trust store decides which certificates are accepted). Transitive crates are taken from the committed `Cargo.lock` files. Licence expressions from `cargo tree`:
 
 - MIT OR Apache-2.0: base64, bitflags, block-buffer, cfg-if, core-foundation, core-foundation-sys, cpufeatures, crc32fast, crypto-common, digest, flate2, itoa, libc (0.2.177 and 0.2.191), proc-macro2, quote, security-framework, security-framework-sys, serde, serde_core, serde_derive, serde_json, sha1, sha2, syn, typenum, unicode-normalization.
 - MIT: generic-array 0.14.7, simd-adler32 0.3.10, zmij 1.0.23.
 - 0BSD OR MIT OR Apache-2.0: adler2 2.0.1. Unlicense OR MIT: memchr (2.8.3 and 2.8.4). MIT OR Zlib OR Apache-2.0: miniz_oxide 0.8.9. Zlib OR Apache-2.0 OR MIT: tinyvec 1.13.3.
 - (MIT OR Apache-2.0) AND Unicode-3.0: unicode-ident 1.0.27.
+- Added with ureq (R2): MIT OR Apache-2.0: base64 0.23.1, getrandom 0.2.17, http 1.5.0, httparse 1.10.1, log 0.4.34, once_cell 1.21.4, percent-encoding 2.3.2, rustls-pki-types 1.15.1, rustls-platform-verifier 0.7.1, ureq 3.4.2, ureq-proto 0.6.5, utf8-zero 0.8.1; Apache-2.0 OR MIT: zeroize 1.9.1; Apache-2.0 OR ISC OR MIT: rustls 0.23.46; MIT: bytes 1.12.1; ISC: rustls-webpki 0.103.15, untrusted 0.9.0; BSD-3-Clause: subtle 2.6.1; CDLA-Permissive-2.0: webpki-roots 1.0.9 (linked by ureq's `rustls` feature; the helper trusts the system store, not this list); Apache-2.0 AND ISC (with BoringSSL and further notices): ring 0.17.14. Their notices are the last sections of `RUST-CRATE-LICENSES.txt`; ring and the ISC, BSD-3-Clause and CDLA crates are not under the MIT set above.
 - proc-macro2, quote, syn and serde_derive run at build time only; they are not in the shipped binaries. No copyleft crate is linked beyond the project's own AGPL-3.0-only crates.
 
 ### External services used at run time
@@ -68,4 +69,4 @@ None is shipped, operated or paid for by this project, and no agreement exists w
 
 - Room finder for internet rooms: the public MQTT brokers `broker.emqx.io:8084`, `broker.hivemq.com:8884` and `test.mosquitto.org:8081` (secure WebSocket). They relay only AES-GCM ciphertext under a hashed topic; they see connecting IP addresses, message sizes and timing. The manifest's `connect-src` lists exactly these three hosts for rooms.
 - Connection discovery: the public STUN server `stun.l.google.com:19302` (Google). It sees the connecting IP address. No TURN server is configured.
-- Package installation (on request only): the CTAN mirrors in the manifest's `connect-src` (ftp.fau.de, mirror.init7.net, ftp.snt.utwente.nl, ctan.mirror.garr.it, mirrors.mit.edu, ctan.math.illinois.edu, mirror.aarnet.edu.au, mirrors.tuna.tsinghua.edu.cn); the package list is verified against the TeX Live key above. GitHub (device-flow sign-in and repository API) only when the user connects a GitHub account.
+- Package installation (on request only): the CTAN mirrors in the manifest's `connect-src` (ftp.fau.de, mirror.init7.net, ftp.snt.utwente.nl, ctan.mirror.garr.it, mirrors.mit.edu, ctan.math.illinois.edu, mirror.aarnet.edu.au, mirrors.tuna.tsinghua.edu.cn); the package list is verified against the TeX Live key above. GitHub (device-flow sign-in and repository API, `github.com` and `api.github.com`, from the helper's own HTTPS client) only when the user connects a GitHub account.

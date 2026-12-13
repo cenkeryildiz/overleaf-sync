@@ -13,6 +13,14 @@ const source = (over = {}) => ({ main: 'main.tex', compiler: 'pdflatex', folders
   files: [{ path: 'main.tex', content: 'Hello 😀\n' }, { path: 'figs/a.bin', data: bytes64(BINARY) }, { path: 'refs.bib', content: '@a{}' }],
   history: JSON.stringify({ entries: [{ path: 'main.tex' }], authorship: [] }), pdf: { blob: new Blob(['%PDF-1.5 x']), source: 'ab'.repeat(32), stale: false, imported: false }, ...over });
 
+test('a helper that names the files it needs gets only those; one that does not gets every file', async () => {
+  const snap = await buildSnapshot(source()), sent = [];
+  const host = need => ({ github: async (op, args) => { if (op === 'push_begin') return need ? { ready: true, need } : { ready: true }; if (op === 'push_chunk') sent.push(args.path); return { pushed: true }; } });
+  await pushSnapshot(host(['refs.bib']), PROJECT, snap); assert.deepEqual([...new Set(sent)], ['refs.bib']);
+  sent.length = 0; await pushSnapshot(host([]), PROJECT, snap); assert.deepEqual(sent, [], 'nothing changed: no bytes cross to the helper');
+  sent.length = 0; await pushSnapshot(host(null), PROJECT, snap); assert.equal(new Set(sent).size, snap.entries.length, 'an older helper does not say, so every file is sent');
+});
+
 test('the digest covers canonical content only: order, folders implied by files and ZIP details do not matter', async () => {
   const a = await buildSnapshot(source()), b = await buildSnapshot(source({ files: source().files.reverse(), folders: ['figs', 'empty', 'empty'] }));
   assert.equal(a.digest, b.digest); assert.deepEqual(a.manifest.folders, ['empty']); assert.deepEqual(a.manifest.files.map(f => f.path), ['figs/a.bin', 'main.tex', 'refs.bib']);

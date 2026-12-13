@@ -44,7 +44,7 @@ export async function buildSnapshot(source) {
   return { digest: built.digest, complete: built.complete, omitted: built.omitted, manifest, total: built.total, entries: [...entries, ...extra.filter(e => kept.has(e.path)), { path: SNAPSHOT, bytes, size: bytes.length, sha256: await sha256(bytes) }] };
 }
 
-/** Upload to the bound project's repository. Resolves with the helper's answer ({ pushed, unchanged, commit, digest }); rejects with its message. */
+/** Upload to the bound project's repository; only the files that differ from this computer's last saved snapshot cross to the helper. Resolves with the helper's answer ({ pushed, unchanged, commit, digest }); rejects with its message. */
 /** `expect`/`merge` (GH-06): a resolution built on GitHub's head `expect` that closes the conflict commits `merge`. */
 export async function pushSnapshot(host, project, snapshot, { signal, expect, merge } = {}) {
   const files = snapshot.entries.map(({ path, size, sha256 }) => ({ path, size, sha256 }));
@@ -53,8 +53,11 @@ export async function pushSnapshot(host, project, snapshot, { signal, expect, me
   // (a lost answer is recognised on the next save by the helper's journal).
   const stop = () => { if (signal?.aborted) throw Object.assign(Error('Cancelled. Nothing was uploaded'), { name: 'AbortError', kind: 'cancelled' }); };
   try {
-    stop(); await host.github('push_begin', { project, files, ...(merge?.length ? { expect, merge } : {}) });
-    for (const { path, bytes } of snapshot.entries) for (let at = 0; at < bytes.length; at += RAW) { stop(); await host.github('push_chunk', { project, path, offset: at, data: b64(bytes.subarray(at, at + RAW)) }); }
+    stop(); const begun = await host.github('push_begin', { project, files, ...(merge?.length ? { expect, merge } : {}) });
+    // The helper names the files whose bytes it needs: the others are exactly what it last saved and verified (path, size and SHA-256 equal). A helper that
+    // does not say (older) gets every file, as before; one that is sent a file it did not ask for accepts it.
+    const need = Array.isArray(begun?.need) ? new Set(begun.need) : null;
+    for (const { path, bytes } of snapshot.entries) { if (need && !need.has(path)) continue; for (let at = 0; at < bytes.length; at += RAW) { stop(); await host.github('push_chunk', { project, path, offset: at, data: b64(bytes.subarray(at, at + RAW)) }); } }
     stop();
   } catch (error) { await host.github('push_abort', {}).catch(() => {}); throw error; }
   return host.github('push_commit', { project });

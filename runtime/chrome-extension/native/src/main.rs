@@ -10,7 +10,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread};
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, thread};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 pub(crate) const ORIGIN: &str = "chrome-extension://oekjjadnainlmdbgbdjokegaikafafke/";
 const HOST: &str = "com.cenker.latex_local";
@@ -20,10 +20,42 @@ const MAX: usize = 64 * 1024 * 1024;
 pub const PACKAGES: &str = ".latex-local-texmf/";
 const PACKAGE_MAX: usize = 128 * 1024 * 1024;
 const PACKAGE_FILES: usize = 4000;
-type Output = Arc<Mutex<io::Stdout>>;
+type Output = Arc<Mutex<Box<dyn Write + Send>>>;
 struct Running { cancel: Arc<AtomicBool>, thread: Option<thread::JoinHandle<()>> }
 impl Drop for Running {
     fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); if let Some(thread) = self.thread.take() { let _ = thread.join(); } }
+}
+
+/// GitHub operations (each may wait on the network for up to 30 s) run one at a time, in the order they arrived, on their own thread, and reply by id
+/// through the same output as compile jobs, so folder and compile messages are answered while one is under way. The thread owns the GitHub state
+/// (sign-in, staged saves, the fetched snapshot); a temporary project folder is written from it through the one shared `Folders`.
+struct GithubQueue { jobs: Option<mpsc::Sender<(u64, Value)>>, thread: Option<thread::JoinHandle<()>> }
+impl GithubQueue {
+    fn start(output: Output, folders: Arc<Mutex<folders::Folders>>, make: impl FnOnce() -> github::Github + Send + 'static) -> Self {
+        let (jobs, queue) = mpsc::channel::<(u64, Value)>();
+        let thread = thread::spawn(move || {
+            let mut github = make(); // made here: the GitHub state belongs to this thread alone
+            for (id, value) in queue {
+                let op = value["op"].as_str().unwrap_or("");
+                // the fetched, verified snapshot written straight into a temporary project folder, so the page never sends the files back
+                let result = if op == "github_pull_save" { github.pulled_files().and_then(|files| folders.lock().map_err(|_| "Folders unavailable".to_string())?.temp(value["project"].as_str().unwrap_or(""), &files)) } else { github.handle(op, &value) };
+                let frame = match result {
+                    Ok(result) => json!({"id": id, "result": result}),
+                    Err(error) => { // a GitHub failure also says which kind it is, and how long GitHub asked to wait (github.rs `failure`)
+                        let mut frame = json!({"id": id, "error": error});
+                        if let Some((kind, wait)) = github.failure().filter(|_| op != "github_pull_save") { frame["kind"] = json!(kind); if let Some(wait) = wait { frame["retry_after"] = json!(wait); } }
+                        frame
+                    },
+                };
+                if send(&output, frame).is_err() { return; }
+            }
+        });
+        GithubQueue { jobs: Some(jobs), thread: Some(thread) }
+    }
+    fn submit(&self, id: u64, value: Value) -> Result<(), String> { self.jobs.as_ref().ok_or("GitHub queue closed")?.send((id, value)).map_err(|_| "GitHub worker stopped".into()) }
+}
+impl Drop for GithubQueue { // the operation under way (and any queued before the port closed) finishes, as it did when it ran on the message loop
+    fn drop(&mut self) { drop(self.jobs.take()); if let Some(thread) = self.thread.take() { let _ = thread.join(); } }
 }
 
 fn send(output: &Output, value: Value) -> io::Result<()> {
@@ -186,11 +218,11 @@ fn main() {
 }
 /// The TeX and GitHub operations. `input`: Chrome's stdin, led by the frame that chose this module (route.rs).
 pub fn serve(mut input: impl Read) -> Result<(), String> {
-    let output: Output = Arc::new(Mutex::new(io::stdout()));
+    let output: Output = Arc::new(Mutex::new(Box::new(io::stdout())));
     let mut stage: Option<Job> = None;
     let mut running: Option<Running> = None;
-    let mut github = github::Github::production(settings_path().with_file_name("github.json"));
-    let mut folders = folders::Folders::production();
+    let folders = Arc::new(Mutex::new(folders::Folders::production()));
+    let github = GithubQueue::start(Arc::clone(&output), Arc::clone(&folders), || github::Github::production(settings_path().with_file_name("github.json")));
     let settings = migrate_settings(); // once per connection; a current record is only read
     loop {
         let mut header = [0; 4];
@@ -242,30 +274,47 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
                     })) });
                     return Ok(Value::Null);
                 },
-                // shortcut: GitHub calls run on this loop (each at most 30 s), so a cancel waits for one; move to a thread if that is felt
-                // the fetched, verified snapshot written straight into a temporary project folder, so the page never sends the files back
-                "github_pull_save" => github.pulled_files().and_then(|files| folders.temp(value["project"].as_str().unwrap_or(""), &files)),
-                op if op.starts_with("github_") => github.handle(op, &value),
-                op if op.starts_with("folder_") => folders.handle(op, &value), // helper-backed project folders (folders.rs)
+                op if op.starts_with("github_") => { github.submit(id, value.clone())?; return Ok(Value::Null); }, // answered by the GitHub thread
+                op if op.starts_with("folder_") => { let mut folders = folders.lock().map_err(|_| "Folders unavailable")?; folders.handle(op, &value) }, // helper-backed project folders (folders.rs)
                 _ => Err("Unknown local TeX operation".into()),
             }
         })();
         match result {
             Ok(value) if !value.is_null() => { send(&output, json!({"id": id, "result": value})).map_err(|_| "Output closed")?; },
-            Err(error) => { // a GitHub failure also says which kind it is, and how long GitHub asked to wait (github.rs `failure`)
+            Err(error) => {
                 let mut frame = json!({"id": id, "error": error});
-                if let Some((kind, wait)) = github.failure().filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("github_"))) { frame["kind"] = json!(kind); if let Some(wait) = wait { frame["retry_after"] = json!(wait); } }
-                if let Some(kind) = folders.failure().filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("folder_"))) { frame["kind"] = json!(kind); }
+                if let Some(kind) = folders.lock().ok().and_then(|f| f.failure()).filter(|_| value["op"].as_str().is_some_and(|op| op.starts_with("folder_"))) { frame["kind"] = json!(kind); }
                 send(&output, frame).map_err(|_| "Output closed")?;
             }, _ => (),
         }
     }
-    drop(running);
+    drop(github); drop(running);
     Ok(())
 }
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn a_github_call_under_way_does_not_hold_up_folder_messages_and_replies_by_id_in_order() {
+        struct Slow(u64); impl github::Http for Slow { fn call(&self, _: &str, _: &str, _: Option<&str>, _: Option<&Value>) -> Result<(u16, Value), String> {
+            thread::sleep(std::time::Duration::from_millis(self.0)); Ok((200, json!({"device_code": "d", "user_code": "ABCD", "verification_uri": "https://github.com/login/device"}))) } }
+        struct Nothing; impl github::Store for Nothing { fn get(&self) -> Option<String> { None } fn set(&self, _: &str) -> Result<(), String> { Ok(()) } fn delete(&self) {} }
+        struct Shared(Arc<Mutex<Vec<u8>>>); impl Write for Shared { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.0.lock().unwrap().extend_from_slice(b); Ok(b.len()) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
+        let sink = Arc::new(Mutex::new(Vec::new())); let output: Output = Arc::new(Mutex::new(Box::new(Shared(sink.clone()))));
+        let folders = Arc::new(Mutex::new(folders::Folders::production()));
+        let journal = std::env::temp_dir().join(format!("latex-local-queue-{}", std::process::id())).join("github.json");
+        let queue = GithubQueue::start(Arc::clone(&output), Arc::clone(&folders), { let journal = journal.clone(); move || github::Github::with(Box::new(Slow(300)), Box::new(Nothing), journal) });
+        queue.submit(1, json!({"op": "github_connect"})).unwrap(); queue.submit(2, json!({"op": "github_unknown"})).unwrap();
+        let started = std::time::Instant::now();
+        let answer = folders.lock().unwrap().handle("folder_check", &json!({"op": "folder_check", "root": "none"})).unwrap(); // a folder message, while the first call waits 300 ms
+        assert_eq!(answer["granted"], false); assert!(started.elapsed() < std::time::Duration::from_millis(150), "not held up: {:?}", started.elapsed());
+        assert!(sink.lock().unwrap().is_empty(), "the GitHub call has not answered yet");
+        drop(queue); // waits for the queued calls; the replies come in the order asked
+        let bytes = sink.lock().unwrap().clone(); let mut frames = Vec::new(); let mut at = 0;
+        while at < bytes.len() { let n = u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap()) as usize; frames.push(serde_json::from_slice::<Value>(&bytes[at + 4..at + 4 + n]).unwrap()); at += 4 + n; }
+        assert_eq!(frames.len(), 2); assert_eq!((frames[0]["id"].as_u64(), frames[0]["result"]["user_code"].as_str()), (Some(1), Some("ABCD")));
+        assert_eq!(frames[1]["id"], 2); assert!(frames[1]["error"].is_string()); assert!(frames[1].get("kind").is_none() || frames[1]["kind"].is_string());
+        let _ = fs::remove_dir_all(journal.parent().unwrap());
+    }
     #[test] fn paths_cannot_escape_the_private_copy() {
         for path in ["/secret", "../secret", "a/../b", "a\\b", "a//b", "a:b", "a\0b", ".", "$(command).tex", "`command`.tex", "a\".tex", "a;b.tex"] { assert!(!safe_path(path)); }
         assert!(safe_path("chapters/Türkçe notes.tex"));
