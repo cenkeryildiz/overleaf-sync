@@ -74,7 +74,11 @@
     document.head.append(link);
   }
   // Edit durability, never overstated: no off-host backup exists, so none is claimed.
-  const durabilityLabels = {
+  const durabilityLabels = globalThis.overleafStandalone ? { // no server in the standalone app (dead-end audit, 13 Dec 2026)
+    visible: ['warning', 'Not saved: on screen only. Export your work before closing.'],
+    local: ['history', 'Saving…'], acknowledged: ['history', 'Saving…'],
+    device: ['offline_pin', 'Saved on this device'], server: ['offline_pin', 'Saved on this device'],
+  } : {
     visible: ['warning', 'Not saved: on screen only. Export your work before closing.'],
     local: ['history', 'Not yet saved to server — kept on this device'],
     acknowledged: ['cloud_sync', 'Received by collaboration — not yet saved to server, kept on this device'],

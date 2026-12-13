@@ -9,6 +9,9 @@ await globalThis.overleafCoreReady;   // latex-core decides what the local store
 const api = joined?.api ?? globalThis.overleafLocalProjects;
 let lan = joined?.shared ?? null, savedCopyAt = null, removedShown = false; // savedCopyAt: when this tab last saved a permitted copy (shown if the owner removes the guest)
 let showGitHub = () => {}; // the toolbar chip once this project is linked to GitHub (set below)
+// Spell check (dead-end audit, 13 Dec 2026): learned words for this browser, like Overleaf's per-user dictionary; the language per project
+const WORDS = 'latex-local-learned-words', language = id => `latex-local-spell-language:${id}`;
+const learnedWords = () => { try { const list = JSON.parse(localStorage.getItem(WORDS) || '[]'); return Array.isArray(list) ? list.filter(w => typeof w === 'string') : []; } catch { return []; } };
 const report = state => dispatchEvent(new CustomEvent('overleaf-durability', { detail: { state } }));
 const status = (text, error = false) => { const node = document.querySelector('#local-status'); node.textContent = globalThis.overleafLocalDisk?.status(text) ?? text; node.title = node.textContent; node.dataset.error = error; };
 {
@@ -135,6 +138,8 @@ try {
     else node.content = type === 'json' ? JSON.stringify(value) : String(value);
     if (type) node.dataset.type = type;
   };
+  if (globalThis.overleafStandalone) try { const caps = JSON.parse(document.querySelector('meta[name="ol-capabilities"]')?.content || '[]'); setMeta('ol-capabilities', caps.filter(c => c !== 'chat'), 'json'); } catch { /* left as saved */ } // no chat service here; also for projects saved with it
+  if (globalThis.overleafStandalone) setMeta('ol-learnedWords', learnedWords(), 'json'); // spell check's "Add to dictionary" words, kept in this browser (dead-end audit, 13 Dec 2026)
   setMeta('ol-project_id', clientProject); setMeta('ol-user_id', project.account); setMeta('ol-csrfToken', 'local-only');
   for (const name of ['ol-shouldLoadHotjar', 'ol-customerIoEnabled', 'ol-showAiFeatures', 'ol-hasTrackChangesFeature']) setMeta(name, false, 'boolean');
   setMeta('ol-wsUrl', '', 'string'); setMeta('ol-useShareJsHash', false, 'boolean'); setMeta('ol-otMigrationStage', 0, 'number');
@@ -165,7 +170,7 @@ try {
     connect() { this.connected = true; setTimeout(() => {
       broadcast('connect'); broadcast('joinProjectResponse', { protocolVersion: 2, publicId: this.sessionid, permissionsLevel: 'owner',
         project: { _id: clientProject, name: project.name || document.querySelector('meta[name="ol-projectName"]')?.content || project.main,
-          rootDoc_id: files.get(project.main)?.doc, rootFolder: [structuredClone(root)], compiler: project.compiler, spellCheckLanguage: '',
+          rootDoc_id: files.get(project.main)?.doc, rootFolder: [structuredClone(root)], compiler: project.compiler, spellCheckLanguage: (() => { try { return localStorage.getItem(language(project.id)) ?? ''; } catch { return ''; } })(),
           features: {}, tokens: {}, members: [], invites: [], owner: { ...user, _id: project.account },
           publicAccesLevel: 'private', trackChangesState: false } });
     }, 100); }, disconnect() { this.connected = false; broadcast('disconnect'); } };
@@ -465,6 +470,17 @@ try {
       for (let groups = 0, i = at + 1; i < items.length && groups < 2; i++) { items[i].hidden = true; if (divider(items[i])) groups++; }
       fast.dataset.olxTrimmed = '1';
     }), true);
+    // Dead-end audit (13 Dec 2026): editor entries that lead to server pages or features that do not exist in the standalone app are hidden
+    if (globalThis.overleafStandalone) addEventListener('click', () => requestAnimationFrame(() => {
+      for (const link of document.querySelectorAll('a[href="/user/settings"]')) (link.closest('li') ?? link).hidden = true; // Settings > Account settings
+      const halt = document.getElementById('setting-stopOnFirstError'); if (halt) (halt.closest('.ide-setting') ?? halt.parentElement).hidden = true; // BusyTeX always stops at the first error
+      for (const item of document.querySelectorAll('[role=menuitem], .dropdown-item')) if (item.textContent.trim() === 'Open PDF in separate tab') (item.closest('li') ?? item).hidden = true;
+    }), true);
+    // File > Show version history opens the server's history view; the standalone app's History is the chip menu's
+    if (globalThis.overleafStandalone) addEventListener('click', event => {
+      const item = event.target.closest?.('[role=menuitem], .dropdown-item'); if (item?.textContent.trim() !== 'Show version history') return;
+      event.preventDefault(); event.stopPropagation(); document.querySelector('#local-history')?.click();
+    }, true);
     addEventListener('click', () => requestAnimationFrame(() => { if (document.querySelector('.ide-settings-tab-nav') && !document.getElementById('ide-settings-tabs-tab-this-computer')) import('/extension/settings-dialog.mjs').then(m => m.install(context)); /* GH-09: the dialog by topic, search and scope tags */ }), true);
     lanEvents.onSharing = () => { for (const listener of onSharing) listener(); return research().then(m => m.revoke(project.id)); };
     // GH-03 (github-sync.mjs): a project linked to GitHub is saved in the background (default every five minutes). It starts quietly and never holds up editing or compiling.
@@ -624,6 +640,7 @@ try {
         if (body.rootDocId !== undefined && !main) throw Error('Choose an existing text main document');
         if (lan && main !== undefined) await fsChange({ kind: 'main', path: main }); // shared: the owner orders set-main with the other tree changes
         if (!lan || body.compiler !== undefined || body.name !== undefined) await change({ kind: 'settings', main: lan ? undefined : main, compiler: body.compiler, name: body.name });
+        if (typeof body.spellCheckLanguage === 'string' && body.spellCheckLanguage.length <= 20) try { localStorage.setItem(language(project.id), body.spellCheckLanguage); } catch { /* not kept */ }
         if (body.compiler !== undefined) broadcast('compilerUpdated', project.compiler);
         if (main !== undefined) broadcast('rootDocUpdated', files.get(project.main).doc);
         return new Response(null, { status: 204 });
@@ -681,7 +698,7 @@ try {
         const parent = folders.get(body.parent_folder_id);
         if (!parent || typeof body.name !== 'string' || body.name.includes('/')) throw Error('Invalid local parent or name');
         const entity = await fsChange({ kind: creating[1], path: parent.path ? parent.path + '/' + body.name : body.name });
-        status('Created in this browser. Export the project to transfer new files.');
+        status('Created and saved on this device.');
         return Response.json(entity);
       } catch (error) { return Response.json({ message: error.message }, { status: 409 }); }
     }
@@ -755,6 +772,26 @@ try {
     }
     const asset = url.pathname.match(new RegExp(`^/project/${clientProject}/file/([a-f0-9]{24})`));
     if (asset && assets.has(asset[1])) { const file = assets.get(asset[1]); return new Response(file.content ?? Uint8Array.from(atob(file.data), c => c.charCodeAt(0))); }
+    const spelling = url.pathname.match(/^\/spelling\/(learn|unlearn)$/);
+    if (globalThis.overleafStandalone && spelling && method === 'POST') {
+      try {
+        const word = JSON.parse(init?.body ?? await input.clone().text()).word;
+        if (typeof word !== 'string' || !word || word.length > 100) throw Error('Invalid word');
+        const words = new Set(learnedWords()); if (spelling[1] === 'learn') words.add(word); else words.delete(word);
+        localStorage.setItem(WORDS, JSON.stringify([...words].slice(-5000)));
+        return new Response(null, { status: 204 });
+      } catch (error) { return Response.json({ message: error.message }, { status: 400 }); }
+    }
+    // File > Make a copy: a new local project with the same files, then opened; the editor's own move to /project/<id> does not exist here
+    if (globalThis.overleafStandalone && !joined && url.pathname === `/project/${clientProject}/clone` && method === 'POST') {
+      try {
+        await flush(); const body = JSON.parse(init?.body ?? await input.clone().text()), state = await api.read(project.id);
+        const name = typeof body.projectName === 'string' && body.projectName.trim() ? body.projectName.trim().slice(0, 200) : (project.name || project.main) + ' (copy)';
+        const id = await api.local(project.native, name, state.files.map(({ path, content, data }) => content !== undefined ? { path, content } : { path, data }), state.project.main, state.project.compiler, undefined, state.project.folders || []);
+        location.assign('/recovery/native-workspace.html#' + id); location.reload(); // only the hash differs: reload to open the copy
+        return new Promise(() => {}); // the page is replaced: the editor never sees an answer to follow
+      } catch (error) { return Response.json({ message: error.message }, { status: 409 }); }
+    }
     if (method !== 'GET') return new Response('This action requires a connection', { status: 503 });
     if (/\/messages$/.test(url.pathname)) return Response.json([]);
     return originalFetch(input, init);
@@ -814,7 +851,7 @@ try {
     catch (error) { status(error.message + '. Your source files are retained.', true); }
   }
   if (joined) { // visible state only: every handler above still needs an owner-signed ticket, and the owner re-checks the grant
-    const copyControls = ['#local-export', '#local-savecopy'].map(id => document.querySelector(id));
+    const copyControls = ['#local-export', '#local-savecopy'].map(id => document.querySelector(id)).filter(Boolean);
     const allowCopies = grant => { for (const node of copyControls) { node.disabled = grant !== 'copy'; node.title = grant === 'copy' ? '' : 'The project owner has not allowed copies of this project'; } };
     // SU-06: a viewer's editor is read-only. Visible state only: the owner (lan-room.mjs authorize) and lan-guest.mjs refuse every edit, upload, rename and delete.
     const note = document.querySelector('.olx-menu-head small'), shown = note?.textContent ?? '', VIEW = 'You can view this project. The owner can let you edit.';
@@ -834,7 +871,9 @@ try {
     const link = event.target.closest('a[href]'); if (!link) return;
     const url = new URL(link.href, location.href);
     // Only the navigation is cancelled: the menu's own click handler still runs and closes the menu.
-    if (url.origin === location.origin && url.pathname === '/project/' + clientProject + '/download/zip') {
+    // The editor's Home link goes to the server's project list: here that is the start screen (dead-end audit, 13 Dec 2026)
+    if (globalThis.overleafStandalone && url.origin === location.origin && url.pathname === '/project') { event.preventDefault(); location.assign('/recovery/project-workspace.html'); }
+    else if (url.origin === location.origin && url.pathname === '/project/' + clientProject + '/download/zip') {
       event.preventDefault(); void exportZip();
     }
     // File > Download as PDF links to a server download path; serve the saved PDF here (a joined participant needs the owner's grant).

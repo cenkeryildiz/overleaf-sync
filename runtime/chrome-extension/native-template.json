@@ -151,7 +151,7 @@
     },
     {
       "name": "ol-capabilities",
-      "content": "[\"change-password\",\"chat\",\"link-sharing\"]",
+      "content": "[\"change-password\",\"link-sharing\"]",
       "present": true,
       "type": "json"
     },
