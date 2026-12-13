@@ -55,6 +55,15 @@ fn entry(root: &Path, path: &str, root_ok: bool) -> Res<(PathBuf, fs::Metadata)>
     if meta.file_type().is_symlink() { return fail("denied", "Symbolic links are not allowed"); }
     Ok((found, meta))
 }
+/// A macOS file or folder dialog, brought to the front so Esc and the keyboard reach it. AppKit's activation takes about 0.1 s where
+/// AppleScript's `activate` took 2 s (measured 13 Dec 2026). Returns the chosen POSIX path, or None when it was cancelled.
+pub(crate) fn dialog(choose: &str, prompt: &str, types: &[&str]) -> Option<String> {
+    let options = serde_json::json!({"withPrompt": prompt, "ofType": types}); let options = if types.is_empty() { serde_json::json!({"withPrompt": prompt}) } else { options };
+    let script = format!("ObjC.import('AppKit'); $.NSApplication.sharedApplication.activateIgnoringOtherApps(true); const app = Application.currentApplication(); app.includeStandardAdditions = true; app.{choose}({options}).toString()");
+    let out = std::process::Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", &script]).output().ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && path.starts_with('/')).then_some(path)
+}
 fn open(path: &Path, write: bool) -> io::Result<File> {
     let mut options = OpenOptions::new(); options.read(!write).custom_flags(libc::O_NOFOLLOW);
     if write { options.write(true).create_new(true).mode(0o600); }
@@ -175,16 +184,12 @@ impl Folders {
         match op {
             // Import from the Mac (user, 13 Dec 2026: work where the file is): the helper's own file dialog, then `place`
             "folder_choose_file" => {
-                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose file with prompt \"Choose a .tex file or a ZIP project\" of type {\"tex\", \"zip\"})"]).output()
-                    .map_err(|_| ("io", "File picker unavailable".to_string()))?;
-                if !picked.status.success() { return fail("denied", "File selection canceled"); }
-                self.place(Path::new(String::from_utf8_lossy(&picked.stdout).trim()))
+                let Some(picked) = dialog("chooseFile", "Choose a .tex file or a ZIP project", &["tex", "zip"]) else { return fail("denied", "File selection canceled") };
+                self.place(Path::new(&picked))
             },
             "folder_choose" => {
-                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Choose your LaTeX project folder\")"]).output()
-                    .map_err(|_| ("io", "Folder picker unavailable".to_string()))?;
-                if !picked.status.success() { return fail("denied", "Folder selection canceled"); }
-                self.grant(Path::new(String::from_utf8_lossy(&picked.stdout).trim()))
+                let Some(picked) = dialog("chooseFolder", "Choose your LaTeX project folder", &[]) else { return fail("denied", "Folder selection canceled") };
+                self.grant(Path::new(&picked))
             },
             "folder_check" => Ok(match self.root(arg(value, "root")?) {
                 Ok(path) => json!({"granted": true, "name": path.file_name().and_then(|name| name.to_str()), "path": path.to_str()}),
