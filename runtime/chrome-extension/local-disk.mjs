@@ -128,6 +128,14 @@ export async function connect(api) {
       await sync(link, [], (await api.read(id)).files); return id;
     });
   }
+  /** A new GitHub project's temporary Mac copy (user, 13 Dec 2026): an empty cache folder from the helper, then the usual folder writes. */
+  async function tempCopy(id) {
+    const folder = await (await helper()).folder('temp', { project: id });
+    return locked(id, async () => {
+      const link = { id, dir: nativeRoot(await helper(), folder.root, folder.name, folder.path), stamps: {}, root: folder.path, temp: true };
+      await put(link); linked.add(id); await sync(link, [], (await api.read(id)).files);
+    });
+  }
   async function createGitHub(native, name, resources, main, compiler, folders) {
     const { texHost } = await import('./lan-compile.mjs'), host = texHost();
     const status = await host.github('status');
@@ -140,7 +148,7 @@ export async function connect(api) {
       return { main: state.project.main, compiler: state.project.compiler, folders: state.project.folders || [], files: state.files };
     };
     const dialog = el('dialog', { ariaLabel: 'Save project to GitHub' });
-    const note = el('p', { textContent: 'Create a private repository, then save and open. No .tex files are created on this Mac; browser recovery is retained if connection fails.' });
+    const note = el('p', { textContent: 'Create a private repository, then save and open. A temporary copy is kept on this Mac and deleted once GitHub has every edit; browser recovery is retained if connection fails.' });
     const saveButton = el('button', { type: 'button', textContent: 'Save to GitHub and open' });
     const cancel = el('button', { type: 'button', textContent: 'Cancel' });
     dialog.append(el('h2', { textContent: 'Save to GitHub' }), note, ...await githubRows({ project: () => id, snapshot }, host), saveButton, cancel);
@@ -154,7 +162,9 @@ export async function connect(api) {
         try {
           const now = await host.github('status');
           if (!now.connected || !now.projects?.some(p => p.project === id && p.state === 'bound')) throw Error('Connect and create the private repository first.');
-          await pushSnapshot(host, id, await buildSnapshot(await snapshot())); close(); resolve(id);
+          await pushSnapshot(host, id, await buildSnapshot(await snapshot()));
+          await tempCopy(id).catch(error => console.warn('[disk] no temporary Mac copy:', error.message)); // an older helper: Chrome only
+          close(); resolve(id);
         } catch (error) { note.textContent = error.message; saveButton.disabled = false; }
       };
     });

@@ -82,20 +82,20 @@ impl Folders {
     /// Write `files` into a fresh temporary folder for `project` (an older copy there is replaced) and grant it.
     pub fn temp(&mut self, project: &str, files: &[(&str, &[u8])]) -> Result<Value, String> {
         self.kind = None;
-        let result = (|| -> Res<Value> {
-            if project.len() != 36 || !project.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return fail("invalid", "Invalid project"); }
-            let root = self.cache.join(project);
-            if fs::symlink_metadata(&root).is_ok() { fs::remove_dir_all(&root).map_err(io_err)?; }
-            fs::create_dir_all(&root).map_err(io_err)?;
-            for (path, bytes) in files {
-                let mut names = parts(path)?; let name = names.pop().unwrap_or_default();
-                let parent = names.iter().fold(root.clone(), |at, n| at.join(n));
-                fs::create_dir_all(&parent).map_err(io_err)?;
-                let mut file = open(&parent.join(name), true).map_err(io_err)?; file.write_all(bytes).map_err(io_err)?;
-            }
-            self.grant(&root)
-        })();
-        result.map_err(|(kind, message)| { self.kind = Some(kind); message })
+        self.make_temp(project, files).map_err(|(kind, message)| { self.kind = Some(kind); message })
+    }
+    fn make_temp(&mut self, project: &str, files: &[(&str, &[u8])]) -> Res<Value> {
+        if project.len() != 36 || !project.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return fail("invalid", "Invalid project"); }
+        let root = self.cache.join(project);
+        if fs::symlink_metadata(&root).is_ok() { fs::remove_dir_all(&root).map_err(io_err)?; }
+        fs::create_dir_all(&root).map_err(io_err)?;
+        for (path, bytes) in files {
+            let mut names = parts(path)?; let name = names.pop().unwrap_or_default();
+            let parent = names.iter().fold(root.clone(), |at, n| at.join(n));
+            fs::create_dir_all(&parent).map_err(io_err)?;
+            let mut file = open(&parent.join(name), true).map_err(io_err)?; file.write_all(bytes).map_err(io_err)?;
+        }
+        self.grant(&root)
     }
     /// The error kind of the last failed operation, for the reply frame.
     pub fn failure(&self) -> Option<&'static str> { self.kind }
@@ -163,6 +163,7 @@ impl Folders {
                 if grants.remove(token).is_some() { self.save(&grants)?; }
                 self.abort_where(|stage| stage.root == token); Ok(json!({"forgotten": true}))
             },
+            "folder_temp" => self.make_temp(arg(value, "project")?, &[]), // an empty temporary folder: a new GitHub project's files are written by the page
             "folder_temp_remove" => { // only a temporary copy is ever deleted whole
                 let token = arg(value, "root")?; let path = self.root(token)?;
                 if !self.is_temp(&path) { return fail("denied", "Only a temporary copy can be deleted"); }
@@ -323,6 +324,8 @@ impl Folders {
         assert!(rig.root.exists());
         rig.folders.handle("folder_temp_remove", &json!({"root": token})).unwrap();
         assert!(!dir.exists()); assert!(rig.folders.handle("folder_check", &json!({"root": token})).unwrap()["granted"] != true);
+        let empty = rig.folders.handle("folder_temp", &json!({"project": id})).unwrap();
+        assert_eq!(fs::read_dir(empty["path"].as_str().unwrap()).unwrap().count(), 0, "a new GitHub project starts from an empty folder");
     }
     fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 

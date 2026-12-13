@@ -160,7 +160,7 @@
           button.append(icon, label, describe); button.setAttribute('aria-label', title); button.setAttribute('aria-describedby', describe.id); cards.append(button);
           return { button, title: text => { label.textContent = text; button.setAttribute('aria-label', text); }, note: text => { describe.textContent = text; } };
         };
-        const blankCard = card('blank', 'Blank project', 'Start from an empty document.');
+        const blankCard = card('blank', 'New project', 'Start from an empty document.');
         const importCard = bundled ? card('import', 'Import files or a ZIP', 'Bring LaTeX sources or a ZIP archive.') : null;
         const folderCard = bundled ? card('folder', 'Open a folder from this Mac', 'Edits save to the original files on this Mac.') : null;
         const githubCard = bundled ? card('github', 'Open from GitHub', 'A project saved in one of your private repositories.') : null;
@@ -182,7 +182,7 @@
         // Step: where to save (a radio group; Mac first)
         const destinations = el('div', { className: 'choice-tiles', role: 'radiogroup' }); destinations.setAttribute('aria-label', 'Save project to');
         const destination = { value: 'disk' };
-        for (const [value, title, text] of [['disk', 'This Mac', 'Choose a project folder. Your .tex files are ordinary files there.'], ['github', 'GitHub', 'A new private repository. No local .tex copy.']]) {
+        for (const [value, title, text] of [['disk', 'This Mac', 'Choose a project folder. Your .tex files are ordinary files there.'], ['github', 'GitHub', 'A new private repository, with a temporary copy on this Mac.']]) {
           const radio = el('input', { type: 'radio', name: 'destination', value, checked: value === 'disk' }); radio.onchange = () => { destination.value = value; };
           destinations.append(el('label', { className: 'choice-tile' }, radio, el('span', {}, el('strong', { textContent: title }), el('span', { textContent: text }))));
         }

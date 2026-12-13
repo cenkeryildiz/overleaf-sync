@@ -95,7 +95,7 @@ try {
   const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message.slice(0, 200)));
   await page.goto(`chrome-extension://${id}/extension/index.html`);
   await page.waitForURL(/\/recovery\/project-workspace\.html$/);
-  await page.getByRole('button', { name: 'Blank project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic cells project');
+  await page.getByRole('button', { name: 'New project', exact: true }).click(); await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('textbox', { name: 'New local project name', exact: true }).fill('Synthetic cells project');
   await page.getByRole('button', { name: 'Create local project', exact: true }).click();
   await editorOf(page).waitFor({ timeout: 60000 });
   for (const [path, text] of [['analysis.py', analysis], ['slow.py', slow], ['model.R', model]]) assert.match(await upload(page, path, text), /^200 /, path);
