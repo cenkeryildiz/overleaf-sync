@@ -150,19 +150,17 @@ export async function connect(api) {
     const status = await host.github('status');
     if (!status.configured) throw Error('GitHub saving is not configured in the installed helper. Update the helper before choosing GitHub.');
     if (!status.connected) throw Error('Connect to GitHub first with the GitHub account button at the top of this page.');
-    // User, 13 Dec 2026: no second screen. The private repository takes the project's name; a taken name gets -2, -3, …
+    // User, 13 Dec 2026: no second screen. The private repository takes the project's name.
     const id = await api.local(native, name, resources, main, compiler, undefined, folders);
     const slug = name.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 90) || 'latex-project';
-    for (let n = 1; ; n++) {
-      try { await host.github('provision', { project: id, name: n === 1 ? slug : `${slug}-${n}` }); break; }
-      catch (error) {
-        const taken = /already exists/i.test(error.message);
-        if (taken) await host.github('unlink', { project: id }).catch(() => {}); // the helper remembers the refused name; nothing was created under it
-        if (taken && n < 10) continue;
-        if (taken) await api.remove(id).catch(() => {}); // nothing exists on GitHub for it: no half-made project is left here
-        else error.message += '. The project is kept here; finish it with Retry in Settings › GitHub.'; // the repository may be half made
-        throw error;
-      }
+    // User, 13 Dec 2026: a name that already exists on GitHub is an error the person sees, not a silent "-2"
+    try { await host.github('provision', { project: id, name: slug }); }
+    catch (error) {
+      const taken = /already exists/i.test(error.message);
+      if (taken) { await host.github('unlink', { project: id }).catch(() => {}); await api.remove(id).catch(() => {}); // nothing was created on GitHub: no half-made project is left here
+        throw Object.assign(Error(`A repository named “${slug}” already exists in your GitHub account. Choose another project name.`), { nameTaken: true }); }
+      error.message += '. The project is kept here; finish it with Retry in Settings › GitHub.'; // the repository may be half made
+      throw error;
     }
     const { buildSnapshot, pushSnapshot } = await import('./github-snapshot.mjs'), state = await api.read(id);
     // a first save that fails is not lost: the project is linked, and the background saver tries again once it opens

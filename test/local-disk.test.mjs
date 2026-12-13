@@ -387,7 +387,7 @@ test('a GitHub project opened as a temporary Mac copy is linked without reading 
   assert.equal(await lstat(base).then(() => true, () => false), false, 'the temporary folder is gone');
 });
 
-test('a new project saved to GitHub needs no second screen: the repository takes its name (taken names get -2), then it is linked to a temporary Mac copy', async t => {
+test('a new project saved to GitHub needs no second screen: the repository takes its name (a taken name is an error), then it is linked to a temporary Mac copy', async t => {
   const base = await mkdtemp(join(tmpdir(), 'll-new-gh-')); t.after(() => rm(base, { recursive: true, force: true }));
   const calls = [], taken = new Set(['My-Thesis']); let connected = false, journal = null;
   Object.assign(ops, {
@@ -405,8 +405,11 @@ test('a new project saved to GitHub needs no second screen: the repository takes
   await connect(api); const disk = globalThis.overleafLocalDisk, files = [{ path: 'main.tex', content: 'hi' }];
   await assert.rejects(disk.create('github', false, 'My Thesis', files, 'main.tex', 'pdflatex', []), /Connect to GitHub first/);
   connected = true;
-  assert.equal(await disk.create('github', false, 'My Thesis', files, 'main.tex', 'pdflatex', []), 'g1');
-  assert.deepEqual(calls, [['provision', 'My-Thesis'], ['unlink'], ['provision', 'My-Thesis-2']]);
+  await assert.rejects(disk.create('github', false, 'My Thesis', files, 'main.tex', 'pdflatex', []), /“My-Thesis” already exists in your GitHub account/);
+  assert.deepEqual([calls, removed], [[['provision', 'My-Thesis'], ['unlink']], ['g1']], 'nothing is left half made: the refused name is cleared and the draft removed');
+  calls.length = 0; removed = [];
+  assert.equal(await disk.create('github', false, 'My Thesis 2', files, 'main.tex', 'pdflatex', []), 'g1');
+  assert.deepEqual(calls, [['provision', 'My-Thesis-2']]);
   assert.equal(records.get('g1').temp, true); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'hi', 'the files are in the temporary Mac folder');
   assert.deepEqual(removed, []);
 });

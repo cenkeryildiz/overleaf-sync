@@ -189,7 +189,8 @@
         const saveStep = el('section', {}, destinations);
         // Step: name
         const name = el('input', { placeholder: 'Give your project a name', required: true, maxLength: 200 }); name.setAttribute('aria-label', 'New local project name');
-        const detailsStep = el('section', {}, el('label', { className: 'field', textContent: 'Project name' }, name));
+        const problem = el('p', { className: 'step-note', role: 'alert' }); problem.dataset.error = 'true'; name.addEventListener('input', () => { problem.textContent = ''; });
+        const detailsStep = el('section', {}, el('label', { className: 'field', textContent: 'Project name' }, name), problem); // errors show here, the dialog stays open
 
         let imported, steps = [], at = 0;
         const TITLES = new Map([[filesStep, 'Choose files'], [saveStep, 'Where to save'], [detailsStep, 'Project name']]);
@@ -227,14 +228,17 @@
         };
         form.onsubmit = async event => {
           event.preventDefault(); if (!name.value.trim()) { name.focus(); name.reportValidity(); return; }
-          create.disabled = true;
+          create.disabled = true; problem.textContent = '';
           try {
+            // User, 13 Dec 2026: a name already used by a project on this computer is refused with a message
+            const wanted = name.value.trim().toLocaleLowerCase();
+            if ((await api.list()).some(p => (p.name || '').trim().toLocaleLowerCase() === wanted)) throw Error(`A project named “${name.value.trim()}” already exists on this computer. Choose another name.`);
             const id = bundled ? await globalThis.overleafLocalDisk.create(destination.value, bundled, name.value, imported?.resources || [{ path: 'main.tex', content: '\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n' }],
               imported ? imported.main : 'main.tex', 'pdflatex', imported?.folders || []) : await api.blank(template.id, name.value);
             if (bundled && imported?.history) await import('/extension/history.mjs').then(async m => m.restore(id, (await api.read(id)).files, imported.history)).catch(() => {}); // a project without history is still imported
             location.assign('/recovery/native-workspace.html#' + id);
           }
-          catch (error) { dialog.close(); report(error.message, true); create.disabled = false; }
+          catch (error) { if (error.name === 'AbortError') { create.disabled = false; return; } problem.textContent = error.message; create.disabled = false; name.focus(); } // a cancelled folder choice says nothing
         };
         if (githubCard) Promise.all(['github-open', 'github-ui', 'lan-compile'].map(name => import(`/extension/${name}.mjs`))).then(([m, ui, lan]) => { // GH-04: needs the extension's helper; absent elsewhere
           const host = lan.texHost(), finder = m.githubProjects(api, bundled, host), panel = el('dialog', { className: 'new-project' }), title = el('h2', { id: 'github-title', textContent: 'Open from GitHub' }), shut = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' });
