@@ -66,7 +66,7 @@ async function macCompile(list, draft) {
     if (draft && file.path === project.main) bytes = new TextEncoder().encode('\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}' + file.content); // same as the browser engine
     return { path: file.path, bytes }; });
   try { const result = await macTeX.compile(files, project.main, project.compiler); return { ...result, success: true }; }
-  catch (error) { if (error.log) throw Object.assign(Error(error.message), { log: error.log }); macTeX = null; return null; } // a LaTeX error is shown; a missing helper falls back
+  catch (error) { if (error.log) throw Object.assign(Error(error.message), { log: error.log, latex: true }); macTeX = null; return null; } // a LaTeX error is shown; a missing helper falls back
 }
 const packageSet = () => import('/extension/packages/store.mjs').then(m => m.compileSet()).catch(() => ({ files: [], manifest: [] }));
 const packageHint = log => import('/extension/packages-ui.mjs').then(m => m.compileHint(log)).catch(() => {});
@@ -732,7 +732,11 @@ try {
         status('Autocompile is off. Recompile to update the PDF.');
         return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
       }
-      if (controller) return Response.json({ error: 'Compilation already running' }, { status: 409 });
+      // User, 13 Dec 2026 ("an error I cannot read under autocompile, server error it says"): an automatic compile that arrives while one runs
+      // waits for it and then compiles the latest text; a compile the person starts meanwhile is told so in words (not an HTTP error)
+      const automatic = url.searchParams.get('auto_compile') === 'true';
+      if (controller && automatic) await compileRun?.catch(() => {});
+      if (controller) return Response.json({ status: 'compile-in-progress', error: 'Compilation already running', outputFiles: outputFiles() });
       // Compile mode "Fast [draft]" (user, 13 Dec 2026: make it work): images become boxes for this compile only; its PDF gets its own source key, so it is never taken for the full PDF
       const draft = await (async () => { try { return JSON.parse(init?.body ?? await input.clone().text()).draft === true; } catch { return false; } })();
       const keyOf = (list, packages) => sourceKey(draft ? [...list, { path: '.texmf/draft', content: 'draft' }] : list, packages);
@@ -770,7 +774,8 @@ try {
           return Response.json({ status: 'success', outputFiles: outputFiles(),
             compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
         }
-      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); return Response.json({ status: error.latex ? 'failure' : 'error', outputFiles: outputFiles() }); } // failure: TeX ran and its log explains the error; error: the compiler itself failed
+      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); if (automatic && !error.latex) return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null }); // an automatic compile that could not finish (text changed, cancelled): the previous PDF stays, the status line says why
+        return Response.json({ status: 'failure', outputFiles: outputFiles() }); } // failure, never 'error' (the editor shows that as an unreadable "Server error"): the log on the right holds the reason
       finally { controller = undefined; ended.resolve({ ...outcome, log: compileLog }); }
     }
     if (url.pathname.startsWith(`/project/${clientProject}/sync/`)) {
