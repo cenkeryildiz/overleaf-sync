@@ -33,7 +33,6 @@ const rootOf = (dir, request) => {
   const at = request.lastIndexOf('/' + dir.name + '/'); return at < 0 ? null : request.slice(0, at + dir.name.length + 1);
 };
 const locked = (id, work) => navigator.locks.request('latex-local-disk:' + id, work);
-const el = (tag, properties = {}, ...children) => { const node = Object.assign(document.createElement(tag), properties); node.append(...children); return node; };
 const permitted = async dir => { if (await dir.queryPermission({ mode: 'readwrite' }) !== 'granted') throw Error('Folder access ended. Open the project folder again to allow saving.'); };
 
 export async function connect(api) {
@@ -140,34 +139,27 @@ export async function connect(api) {
     const { texHost } = await import('./lan-compile.mjs'), host = texHost();
     const status = await host.github('status');
     if (!status.configured) throw Error('GitHub saving is not configured in the installed helper. Update the helper before choosing GitHub.');
+    if (!status.connected) throw Error('Connect to GitHub first with the GitHub account button at the top of this page.');
+    // User, 13 Dec 2026: no second screen. The private repository takes the project's name; a taken name gets -2, -3, …
     const id = await api.local(native, name, resources, main, compiler, undefined, folders);
-    const { githubRows } = await import('./github-ui.mjs');
-    const { buildSnapshot, pushSnapshot } = await import('./github-snapshot.mjs');
-    const snapshot = async () => {
-      const state = await api.read(id);
-      return { main: state.project.main, compiler: state.project.compiler, folders: state.project.folders || [], files: state.files };
-    };
-    const dialog = el('dialog', { ariaLabel: 'Save project to GitHub' });
-    const note = el('p', { textContent: 'Create a private repository, then save and open. A temporary copy is kept on this Mac and deleted once GitHub has every edit; browser recovery is retained if connection fails.' });
-    const saveButton = el('button', { type: 'button', textContent: 'Save to GitHub and open' });
-    const cancel = el('button', { type: 'button', textContent: 'Cancel' });
-    dialog.append(el('h2', { textContent: 'Save to GitHub' }), note, ...await githubRows({ project: () => id, snapshot }, host), saveButton, cancel);
-    document.body.append(dialog); dialog.showModal();
-    return new Promise((resolve, reject) => {
-      const close = () => { dialog.close(); dialog.remove(); };
-      const canceled = event => { event?.preventDefault(); close(); reject(Error('Creation canceled. Your draft is retained in browser recovery; nothing was saved as a local .tex file.')); };
-      cancel.onclick = canceled; dialog.addEventListener('cancel', canceled);
-      saveButton.onclick = async () => {
-        saveButton.disabled = true;
-        try {
-          const now = await host.github('status');
-          if (!now.connected || !now.projects?.some(p => p.project === id && p.state === 'bound')) throw Error('Connect and create the private repository first.');
-          await pushSnapshot(host, id, await buildSnapshot(await snapshot()));
-          await tempCopy(id).catch(error => console.warn('[disk] no temporary Mac copy:', error.message)); // an older helper: Chrome only
-          close(); resolve(id);
-        } catch (error) { note.textContent = error.message; saveButton.disabled = false; }
-      };
-    });
+    const slug = name.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 90) || 'latex-project';
+    for (let n = 1; ; n++) {
+      try { await host.github('provision', { project: id, name: n === 1 ? slug : `${slug}-${n}` }); break; }
+      catch (error) {
+        const taken = /already exists/i.test(error.message);
+        if (taken) await host.github('unlink', { project: id }).catch(() => {}); // the helper remembers the refused name; nothing was created under it
+        if (taken && n < 10) continue;
+        if (taken) await api.remove(id).catch(() => {}); // nothing exists on GitHub for it: no half-made project is left here
+        else error.message += '. The project is kept here; finish it with Retry in Settings › GitHub.'; // the repository may be half made
+        throw error;
+      }
+    }
+    const { buildSnapshot, pushSnapshot } = await import('./github-snapshot.mjs'), state = await api.read(id);
+    // a first save that fails is not lost: the project is linked, and the background saver tries again once it opens
+    await pushSnapshot(host, id, await buildSnapshot({ main: state.project.main, compiler: state.project.compiler, folders: state.project.folders || [], files: state.files }))
+      .catch(error => console.warn('[github] first save:', error.message));
+    await tempCopy(id).catch(error => console.warn('[disk] no temporary Mac copy:', error.message)); // an older helper: Chrome only
+    return id;
   }
   const disk = {
     has: id => linked.has(id),

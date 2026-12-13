@@ -363,3 +363,27 @@ test('a GitHub project opened as a temporary Mac copy is linked without reading 
   assert.deepEqual(await disk.sweep(), ['p1']); assert.deepEqual(removed, ['p1']); assert.equal(records.has('p1'), false);
   assert.equal(await lstat(base).then(() => true, () => false), false, 'the temporary folder is gone');
 });
+
+test('a new project saved to GitHub needs no second screen: the repository takes its name (taken names get -2), then it is linked to a temporary Mac copy', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'll-new-gh-')); t.after(() => rm(base, { recursive: true, force: true }));
+  const calls = [], taken = new Set(['My-Thesis']); let connected = false, journal = null;
+  Object.assign(ops, {
+    status: async () => ({ configured: true, connected }),
+    provision: async ({ project, name }) => { calls.push(['provision', name]); if (journal && journal !== name) throw fault('invalid', 'already being created as ' + journal);
+      if (taken.has(name)) { journal = name; throw fault('invalid', `A repository named ${name} already exists`); } return { state: 'bound', name }; },
+    unlink: async () => { calls.push(['unlink']); journal = null; return { unlinked: true }; },
+    temp: async ({ project }) => { helperState.grants.set('tg', base); return { root: 'tg', name: project, path: base }; },
+  });
+  t.after(() => { for (const op of ['status', 'provision', 'unlink', 'temp']) delete ops[op]; });
+  let current = [], removed = [];
+  const api = { local: async (native, name, resources) => { current = resources.map(r => ({ ...r, workspace: 'g1' })); return 'g1'; },
+    read: async () => ({ project: { id: 'g1', main: 'main.tex', compiler: 'pdflatex', folders: [] }, files: current }), remove: async id => { removed.push(id); },
+    save: async (file, text) => ({ ...file, content: text }) };
+  await connect(api); const disk = globalThis.overleafLocalDisk, files = [{ path: 'main.tex', content: 'hi' }];
+  await assert.rejects(disk.create('github', false, 'My Thesis', files, 'main.tex', 'pdflatex', []), /Connect to GitHub first/);
+  connected = true;
+  assert.equal(await disk.create('github', false, 'My Thesis', files, 'main.tex', 'pdflatex', []), 'g1');
+  assert.deepEqual(calls, [['provision', 'My-Thesis'], ['unlink'], ['provision', 'My-Thesis-2']]);
+  assert.equal(records.get('g1').temp, true); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'hi', 'the files are in the temporary Mac folder');
+  assert.deepEqual(removed, []);
+});
