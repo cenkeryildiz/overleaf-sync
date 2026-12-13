@@ -237,15 +237,20 @@
           panel.setAttribute('aria-labelledby', title.id); shut.setAttribute('aria-label', 'Close'); shut.onclick = () => panel.close();
           panel.append(el('div', { className: 'dialog-head' }, el('div', {}, title), shut), el('div', { className: 'step-body' }, finder)); document.body.append(panel);
           githubCard.button.hidden = false; githubCard.button.onclick = () => { panel.showModal(); finder.refresh(); };
-          host.github('status').then(status => { for (const p of status.projects ?? []) if (p.state === 'bound') { // a project on GitHub is not "Local only"
+          const usedGitHub = (() => { try { return localStorage.getItem(lan.GITHUB_USED) === '1'; } catch { return true; } })(); // until GitHub is used here, the page never starts the helper
+          if (usedGitHub) host.github('status').then(status => { for (const p of status.projects ?? []) if (p.state === 'bound') { // a project on GitHub is not "Local only"
             const tag = document.querySelector(`#chooser-list .project-row[data-project="${CSS.escape(p.project)}"] .tag`); if (tag) { tag.textContent = 'GitHub'; tag.dataset.kind = 'shared'; }
           } }).catch(() => {});
           // The GitHub account (user, 13 Dec 2026: on the start screen, not in the dialog): the Settings › GitHub account row, beside "Saved on this device".
           let connected;
-          return ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; if (panel.open) finder.refresh(); } } }, host).then(([account]) => {
-            const heading = document.querySelector('.library-heading'), pill = heading.querySelector(':scope > .library-note');
-            account.classList.add('github-account'); heading.append(el('div', { className: 'heading-side' }, account, ...(pill ? [pill] : [])));
+          const heading = document.querySelector('.library-heading'), pill = heading.querySelector(':scope > .library-note'), side = el('div', { className: 'heading-side' });
+          heading.append(side); side.append(...(pill ? [pill] : []));
+          const load = () => ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; if (panel.open) finder.refresh(); } } }, host).then(([account]) => {
+            account.classList.add('github-account'); side.prepend(account); return account;
           });
+          if (usedGitHub) return load();
+          const start = el('button', { type: 'button', className: 'ghost', textContent: 'Connect GitHub' }); side.prepend(start);
+          start.onclick = async () => { start.disabled = true; const account = await load().finally(() => start.remove()); account.querySelector('button')?.click(); }; // its Connect starts the sign-in
         }).catch(() => {});
         if (folderCard) await globalThis.overleafLocalDisk.chooser(bundled, folderCard, report);
       }

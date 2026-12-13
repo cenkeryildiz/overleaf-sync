@@ -46,9 +46,11 @@ export class LocalCompiler {
         const Tool = { pdflatex: PdfLatex, xelatex: XeLatex, lualatex: LuaLatex }[project.compiler];
         if (!Tool) throw Error('Unsupported compiler');
         // Auxiliary files from this project's previous compile let an unchanged structure finish in one pass; sources win.
-        const key = [project.id, project.main, project.compiler].join('\n');
+        const key = [project.id, project.main, project.compiler, !!project.draft].join('\n');
         const carried = this.carry?.key === key ? this.carry.files.filter(file => !files.some(source => source.path === file.path)) : [];
-        const run = extra => new Tool(runner).compile({ input: root.content, mainTexPath: project.main,
+        // draft (Overleaf's "Fast" compile mode): the same options Overleaf's own compile service passes, so images are drawn as boxes
+        const input = project.draft ? '\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}' + root.content : root.content;
+        const run = extra => new Tool(runner).compile({ input, mainTexPath: project.main,
           additionalFiles: [...files.filter(file => file !== root), ...extra], rerun: true, shellEscape: false, remoteEndpoint: '', shellHandlerScripts: [] });
         let result = await run(carried);
         if (carried.length && !(result.success && result.pdf && result.synctex)) { this.carry = undefined; result = await run([]); }

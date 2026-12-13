@@ -455,14 +455,15 @@ try {
     const inCode = inFile(/\.(?:py|r)$/i), inCells = inFile(/\.(?:py|r|ipynb)$/i);   // .ipynb: right-click converts; it never runs
     addEventListener('contextmenu', event => { if (inCells(event)) { event.preventDefault(); research().then(m => m.cellMenu(context, event)); } }, true);
     addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && inCode(event)) { event.preventDefault(); event.stopPropagation(); research().then(m => m.runCell(context)); } }, true);
-    // User, 13 Dec 2026: the compile menu's options that the local compiler never reads (compile mode Normal/Fast [draft], syntax checks,
-    // stop on first error) are dead ends here, so they are hidden: the group holding "[draft]" and the two groups after it, each ended by a divider.
+    // User, 13 Dec 2026: compile-menu options the local compiler cannot honour are hidden: Syntax checks (needs chktex, not shipped) and
+    // Compile error handling (BusyTeX always halts on the first error): the two groups after the one holding "[draft]", each ended by a divider.
     addEventListener('click', () => requestAnimationFrame(() => {
       const fast = [...document.querySelectorAll('.subdued')].find(node => node.textContent === '[draft]')?.closest('li');
-      if (!fast || fast.hidden) return;
+      if (!fast || fast.dataset.olxTrimmed) return;
       const items = [...fast.parentElement.children], divider = li => !!li.querySelector('hr') || li.getAttribute('role') === 'separator';
-      let at = items.indexOf(fast); while (at > 0 && !divider(items[at - 1])) at--;
-      for (let groups = 0; at < items.length && groups < 3; at++) { items[at].hidden = true; if (divider(items[at])) groups++; }
+      let at = items.indexOf(fast); while (at < items.length && !divider(items[at])) at++;
+      for (let groups = 0, i = at + 1; i < items.length && groups < 2; i++) { items[i].hidden = true; if (divider(items[i])) groups++; }
+      fast.dataset.olxTrimmed = '1';
     }), true);
     addEventListener('click', () => requestAnimationFrame(() => { if (document.querySelector('.ide-settings-tab-nav') && !document.getElementById('ide-settings-tabs-tab-this-computer')) import('/extension/settings-dialog.mjs').then(m => m.install(context)); /* GH-09: the dialog by topic, search and scope tags */ }), true);
     lanEvents.onSharing = () => { for (const listener of onSharing) listener(); return research().then(m => m.revoke(project.id)); };
@@ -700,6 +701,9 @@ try {
         return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
       }
       if (controller) return Response.json({ error: 'Compilation already running' }, { status: 409 });
+      // Compile mode "Fast [draft]" (user, 13 Dec 2026: make it work): images become boxes for this compile only; its PDF gets its own source key, so it is never taken for the full PDF
+      const draft = await (async () => { try { return JSON.parse(init?.body ?? await input.clone().text()).draft === true; } catch { return false; } })();
+      const keyOf = (list, packages) => sourceKey(draft ? [...list, { path: '.texmf/draft', content: 'draft' }] : list, packages);
       controller = new AbortController();
       const ended = Promise.withResolvers(), outcome = { ok: false }; compileRun = ended.promise; // agent.mjs waits for the same compile the person sees
       try {
@@ -707,7 +711,7 @@ try {
           await flush();
           const saved = await api.read(project.id);
           if ([...files.values()].some(file => saved.files.find(other => other.path === file.path)?.revision !== file.revision)) throw Error('Another tab changed this project. Reload before compiling.');
-          const packages = await packageSet(), digest = await sourceKey(saved.files, packages);   // installed TeX packages are part of what a PDF was made from
+          const packages = await packageSet(), digest = await keyOf(saved.files, packages);   // installed TeX packages are part of what a PDF was made from
           // A PDF the person opened stays until they ask to compile: the automatic compile on open must not replace it.
           if (attempt === 0 && url.searchParams.get('auto_compile') === 'true' && project.pdf && project.pdfImported) {
             outcome.ok = true; status('Showing the PDF you opened. Recompile to replace it with a new compile.');
@@ -722,12 +726,12 @@ try {
             }
           }
           status('Compiling on this device…');
-          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? compiler.compile(project, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
+          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? compiler.compile({ ...project, draft }, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
           compileLog = result.log || 'Compiled locally.\n';
           await flush();
           if (controller.signal.aborted) throw Error('Source changed during compilation. Compile again.');
           // Typing (or a participant's edit while sharing) during the compile: compile the latest source instead of reporting an error.
-          if (digest !== await sourceKey([...files.values()], packages)) { if (attempt < 3) { status('Source changed; compiling the latest version…'); continue; } throw Error('Source changed during compilation. Compile again.'); }
+          if (digest !== await keyOf([...files.values()], packages)) { if (attempt < 3) { status('Source changed; compiling the latest version…'); continue; } throw Error('Source changed during compilation. Compile again.'); }
           project = await api.output(project, saved.files, new Blob([result.pdf], { type: 'application/pdf' }), result.synctex, digest);
           nav = await navigation(project.synctex, project, [...files.values()]); outputDigest = digest;
           outcome.ok = true; status('Compiled and saved in this browser.'); packageHint(null); if (url.searchParams.get("auto_compile") !== "true") gitCompiled(); // "after every compile" saving (github-sync.mjs); user, 13 Dec 2026: an automatic compile never saves to GitHub
