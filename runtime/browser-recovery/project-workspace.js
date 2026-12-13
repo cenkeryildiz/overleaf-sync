@@ -141,6 +141,7 @@
         document.querySelector('#prepare-compiler').hidden = true;
         document.querySelector('#connect').hidden = true;
       }
+      if (bundled) await globalThis.overleafLocalDisk?.sweep?.().catch(() => {}); // temporary GitHub copies already safe on GitHub and not open (local-disk.mjs)
       const saved = await api.list(), host = document.querySelector('#chooser-list'), chooser = document.querySelector('#chooser');
       document.body.dataset.view = 'chooser'; chooser.hidden = false; chooser.querySelector('.chooser-inner').append(document.querySelector('#status'));
       const latest = [...saved].sort((a, b) => b.preparedAt - a.preparedAt);

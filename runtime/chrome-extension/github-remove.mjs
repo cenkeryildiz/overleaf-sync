@@ -45,7 +45,7 @@ export async function removeProject({ host, store, project, choice, typed = '', 
   if (github) { await host.github('delete', { project, confirm: typed }); await sync?.end(); }
   else if (info.linked) { await host.github('unlink', { project }); await sync?.end(); }
   if (choice === 'computer' || choice === 'github_delete') {
-    try { await store.remove(project); await import('./history.mjs').then(m => m.erase(project)); }
+    try { await globalThis.overleafLocalDisk?.dropTemp?.(project); await store.remove(project); await import('./history.mjs').then(m => m.erase(project)); } // a temporary Mac copy goes with it
     catch (error) { throw Error(`${github ? 'Deleted on GitHub, but r' : 'R'}emoving it from this computer failed: ${error.message}. ${github ? 'Use “Remove from this computer only” to finish.' : 'Nothing else changed.'}`); }
   }
   return { choice, deletedOnGithub: github, removedHere: choice === 'computer' || choice === 'github_delete' };

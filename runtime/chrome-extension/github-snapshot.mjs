@@ -83,16 +83,16 @@ export function resource(path, bytes) {
 }
 /** Fetch the latest snapshot, check every file against the manifest and recompute the digest. Nothing local changes. */
 export const pullSnapshot = (host, project, repository, options) => alone(() => pulled(host, project, repository, options));
-async function pulled(host, project, repository, { commit } = {}) { // `repository` (GH-04): read one that is not linked yet, by its numeric id; `commit` (GH-06): an older version
+async function pulled(host, project, repository, { commit, save } = {}) { // `save`: the helper also writes the project files into a temporary Mac folder // `repository` (GH-04): read one that is not linked yet, by its numeric id; `commit` (GH-06): an older version
   const head = await host.github('pull', repository ? { repository_id: repository } : { project, ...(commit ? { commit } : {}) });
   try {
     const manifest = JSON.parse(new TextDecoder().decode(await fetchFile(host, SNAPSHOT)));
     run('github.check', { manifest, reviewMax: REVIEW_LIMITS.bytes + 16384 }); // shape, limits, safe unreserved unique names, the main file among them
-    const resources = [];
+    const resources = [], originals = new Map();
     for (const item of manifest.files) {
       const bytes = await fetchFile(host, item.path);
       if (bytes.length !== item.size || await sha256(bytes) !== item.sha256) throw Error(`${item.path} does not match the snapshot; nothing was opened`);
-      resources.push(resource(item.path, bytes));
+      resources.push(resource(item.path, bytes)); if (save) originals.set(item.path, new Blob([bytes]));
     }
     let history = null, pdf = null, review = []; const omitted = [...(Array.isArray(manifest.omitted) ? manifest.omitted.filter(x => typeof x === 'string').slice(0, 10) : [])];
     if (manifest.history) {
@@ -114,7 +114,8 @@ async function pulled(host, project, repository, { commit } = {}) { // `reposito
       pdf = new Blob([bytes], { type: 'application/pdf' });
     }
     if (await digestOf(manifest) !== manifest.digest) throw Error('The snapshot digest does not match its contents; nothing was opened');
-    return { commit: head.commit, project: head.project, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
+    const folder = save ? await host.github('pull_save', { project: head.project }).catch(() => null) : null; // an older helper: the copy stays in Chrome only
+    return { folder, originals, commit: head.commit, project: head.project, digest: manifest.digest, main: manifest.main, compiler: manifest.compiler, folders: manifest.folders, resources, history, review, pdf,
       pdfStale: !!manifest.pdf?.stale, omitted, ignored: head.ignored ?? [] };
   } finally { await host.github('pull_end', {}).catch(() => {}); }
 }

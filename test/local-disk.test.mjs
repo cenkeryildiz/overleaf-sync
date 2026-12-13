@@ -146,7 +146,7 @@ globalThis.indexedDB = { open: () => later(() => ({ createObjectStore() {}, tran
     put: link => wrap(() => records.set(link.id, copy(link))), delete: id => wrap(() => records.delete(id)) }); return tx; } })) };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (name, work) => {
   const turn = (queues.get(name) || Promise.resolve()).then(async () => { held.add(name); try { return await work(); } finally { held.delete(name); } });
-  queues.set(name, turn.catch(() => {})); return turn; } } } });
+  queues.set(name, turn.catch(() => {})); return turn; }, query: async () => ({ held: [...held].map(name => ({ name })) }) } } });
 const { connect } = await import('../runtime/chrome-extension/local-disk.mjs');
 async function linked(state, files) {
   const { root, stamps } = await fixture('m', false, state); let current = files;
@@ -341,4 +341,25 @@ test('pickMain: main.tex, else the shallowest .tex that starts a document, else 
   assert.equal(pickMain([tex('ch/one.tex', '\\section{x}'), tex('deep/x/paper.tex', '\\documentclass{article}\\begin{document}'), tex('paper.tex', '\\documentclass{article}\n\\begin {document}')]), 'paper.tex');
   assert.equal(pickMain([tex('b.tex', '% \\documentclass{article}\\begin{document}'), tex('d/c.tex', '\\documentclass{article}\\begin{document}')]), 'd/c.tex'); // a commented-out \\documentclass does not count
   assert.equal(pickMain([{ path: 'fig.png', data: new Uint8Array() }]), undefined);
+});
+
+test('a GitHub project opened as a temporary Mac copy is linked without reading it back, and deleted only once GitHub has every edit and no tab has it open', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'll-temp-')); t.after(() => rm(base, { recursive: true, force: true }));
+  await writeFile(join(base, 'main.tex'), 'hello'); helperState.grants.set('t1', base);
+  const removed = [], meta = new Map(); let current = [{ workspace: 'p1', path: 'main.tex', content: 'hello' }];
+  ops.temp_remove = async ({ root }) => { await rm(helperState.grants.get(root), { recursive: true }); helperState.grants.delete(root); return { removed: true }; };
+  ops.status = async () => ({ projects: [{ project: 'p1', state: 'bound', digest: 'd2' }] });
+  t.after(() => { delete ops.temp_remove; delete ops.status; });
+  const api = { read: async () => ({ project: { id: 'p1', folders: [] }, files: current }), save: async (file, text) => ({ ...file, content: text }),
+    getMeta: async id => meta.get(id) ?? null, remove: async id => { removed.push(id); } };
+  await connect(api); const disk = globalThis.overleafLocalDisk;
+  await disk.linkTemp('p1', { root: 't1', name: 'p1', path: base }, [{ path: 'main.tex', content: 'hello' }], new Map([['main.tex', new Blob([encode('hello')])]]));
+  assert.equal(records.get('p1').temp, true); assert.equal(records.get('p1').stamps['main.tex'].hash, await digest(encode('hello')));
+  await globalThis.overleafLocalProjects.save(current[0], 'edited'); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'edited', 'edits reach the Mac folder');
+  meta.set('p1', { since: 5, saved: { digest: 'd1' } }); assert.deepEqual(await disk.sweep(), [], 'unsaved edits: kept');
+  meta.set('p1', { since: null, saved: { digest: 'd1' } }); assert.deepEqual(await disk.sweep(), [], 'GitHub has another version: kept');
+  meta.set('p1', { since: null, saved: { digest: 'd2' } }); held.add('latex-local-open:p1');
+  assert.deepEqual(await disk.sweep(), [], 'open in a tab: kept'); held.delete('latex-local-open:p1');
+  assert.deepEqual(await disk.sweep(), ['p1']); assert.deepEqual(removed, ['p1']); assert.equal(records.has('p1'), false);
+  assert.equal(await lstat(base).then(() => true, () => false), false, 'the temporary folder is gone');
 });

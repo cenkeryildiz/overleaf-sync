@@ -68,13 +68,34 @@ fn sha_file(path: &Path) -> Res<String> {
 fn mtime_ms(meta: &fs::Metadata) -> i64 { meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000 }
 
 struct Stage { root: String, rel: String, file: File, temp: PathBuf, size: u64, written: u64, hash: Sha256 }
-pub struct Folders { store: PathBuf, home: PathBuf, staged: HashMap<String, Stage>, kind: Option<&'static str> }
+pub struct Folders { store: PathBuf, home: PathBuf, cache: PathBuf, staged: HashMap<String, Stage>, kind: Option<&'static str> }
 impl Drop for Folders { fn drop(&mut self) { for stage in self.staged.values() { let _ = fs::remove_file(&stage.temp); } } }
 impl Folders {
     pub fn production() -> Self { Self::new(settings_path().with_file_name("folders.json"), PathBuf::from(std::env::var_os("HOME").unwrap_or_default())) }
     fn new(store: PathBuf, home: PathBuf) -> Self {
         let home = fs::canonicalize(&home).unwrap_or(home); // an empty HOME matches nothing: only /Volumes can then be granted
-        Folders { store, home, staged: HashMap::new(), kind: None }
+        let cache = home.join("Library/Caches/LaTeX Local/projects"); // temporary copies of GitHub projects (user, 13 Dec 2026)
+        Folders { store, home, cache, staged: HashMap::new(), kind: None }
+    }
+    /// A temporary copy: one folder directly in the cache, named by the project id.
+    fn is_temp(&self, path: &Path) -> bool { path.strip_prefix(&self.cache).is_ok_and(|rel| rel.components().count() == 1) }
+    /// Write `files` into a fresh temporary folder for `project` (an older copy there is replaced) and grant it.
+    pub fn temp(&mut self, project: &str, files: &[(&str, &[u8])]) -> Result<Value, String> {
+        self.kind = None;
+        let result = (|| -> Res<Value> {
+            if project.len() != 36 || !project.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return fail("invalid", "Invalid project"); }
+            let root = self.cache.join(project);
+            if fs::symlink_metadata(&root).is_ok() { fs::remove_dir_all(&root).map_err(io_err)?; }
+            fs::create_dir_all(&root).map_err(io_err)?;
+            for (path, bytes) in files {
+                let mut names = parts(path)?; let name = names.pop().unwrap_or_default();
+                let parent = names.iter().fold(root.clone(), |at, n| at.join(n));
+                fs::create_dir_all(&parent).map_err(io_err)?;
+                let mut file = open(&parent.join(name), true).map_err(io_err)?; file.write_all(bytes).map_err(io_err)?;
+            }
+            self.grant(&root)
+        })();
+        result.map_err(|(kind, message)| { self.kind = Some(kind); message })
     }
     /// The error kind of the last failed operation, for the reply frame.
     pub fn failure(&self) -> Option<&'static str> { self.kind }
@@ -84,6 +105,7 @@ impl Folders {
     }
     /// Under $HOME (not $HOME itself, ~/Library or ~/.*) or under /Volumes/<x>/; Downloads, Desktop and Documents themselves are allowed.
     fn allowed(&self, path: &Path) -> bool {
+        if self.is_temp(path) { return true; }
         if let Ok(rel) = path.strip_prefix(&self.home) {
             return !self.home.as_os_str().is_empty() && rel.components().next().is_some_and(|first| { let name = first.as_os_str().to_string_lossy(); !name.starts_with('.') && name != "Library" });
         }
@@ -140,6 +162,13 @@ impl Folders {
                 let token = arg(value, "root")?; let mut grants = self.grants();
                 if grants.remove(token).is_some() { self.save(&grants)?; }
                 self.abort_where(|stage| stage.root == token); Ok(json!({"forgotten": true}))
+            },
+            "folder_temp_remove" => { // only a temporary copy is ever deleted whole
+                let token = arg(value, "root")?; let path = self.root(token)?;
+                if !self.is_temp(&path) { return fail("denied", "Only a temporary copy can be deleted"); }
+                self.abort_where(|stage| stage.root == token);
+                fs::remove_dir_all(&path).map_err(io_err)?;
+                let mut grants = self.grants(); grants.remove(token); self.save(&grants)?; Ok(json!({"removed": true}))
             },
             "folder_write_chunk" => self.chunk(value),
             "folder_write_commit" => self.commit(value),
@@ -278,6 +307,22 @@ impl Folders {
             self.call("folder_write_commit", json!({"token": token, "before": before, "hash": format!("{:x}", Sha256::digest(bytes))}))
         }
         fn temps(&self) -> usize { fs::read_dir(&self.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".latex-local-")).count() }
+    }
+    #[test]
+    fn temporary_copy_is_written_granted_replaced_and_removed_only_whole() {
+        let mut rig = rig("temp"); let id = "11111111-2222-4333-8444-555555555555";
+        assert!(rig.folders.temp("../x", &[]).is_err());
+        assert!(rig.folders.temp(id, &[("../a.tex", b"x")]).is_err(), "a bad path is refused");
+        let made = rig.folders.temp(id, &[("main.tex", b"A"), ("figs/a.png", &[0, 1])]).unwrap();
+        let dir = PathBuf::from(made["path"].as_str().unwrap());
+        assert_eq!(fs::read(dir.join("figs/a.png")).unwrap(), vec![0, 1]);
+        let again = rig.folders.temp(id, &[("main.tex", b"B")]).unwrap();
+        assert_eq!(again["root"], made["root"], "same folder, same grant"); assert!(!dir.join("figs").exists(), "an older copy is replaced");
+        let token = made["root"].as_str().unwrap();
+        assert!(rig.folders.handle("folder_temp_remove", &json!({"root": rig.token})).is_err(), "a chosen folder is never deleted whole");
+        assert!(rig.root.exists());
+        rig.folders.handle("folder_temp_remove", &json!({"root": token})).unwrap();
+        assert!(!dir.exists()); assert!(rig.folders.handle("folder_check", &json!({"root": token})).unwrap()["granted"] != true);
     }
     fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 

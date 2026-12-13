@@ -56,7 +56,8 @@ export async function openRow(host, store, native, row) {
   const { entry } = row; let { action, reason } = await plan(host, store, entry);
   if (action === 'inspect') throw Error(reason);
   if (action === 'open_existing') return { action, id: entry.project };
-  const pulled = await pullSnapshot(host, null, entry.repository_id); // verified against its manifest; nothing local changes
+  const disk = action === 'open_copy' ? globalThis.overleafLocalDisk : null; // a new copy goes to a temporary Mac folder (user, 13 Dec 2026)
+  const pulled = await pullSnapshot(host, null, entry.repository_id, { save: !!disk?.linkTemp }); // verified against its manifest; nothing local changes
   if (pulled.project !== entry.project) throw Error('The repository now belongs to another project. Nothing was opened');
   if (action === 'compare') {
     ({ action, reason } = await plan(host, store, entry, await sameContent(store, entry.project, pulled)));
@@ -67,6 +68,7 @@ export async function openRow(host, store, native, row) {
   if (action === 'link_existing') { await link(); return { action, id: entry.project }; }
   if (action !== 'open_copy') throw Error('This project cannot be opened');
   const done = await openCopy(store, native, entry.full_name.split('/')[1].slice(0, 200), pulled, entry.project); // adds a project with the shared UUID; refused if one exists
+  if (pulled.folder) await disk.linkTemp(done.id, pulled.folder, pulled.resources, pulled.originals);
   try { await link(); } catch (error) { return { action, id: done.id, linkError: error.message }; }
   return { action, id: done.id };
 }

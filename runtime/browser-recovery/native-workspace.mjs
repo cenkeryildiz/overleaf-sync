@@ -106,6 +106,7 @@ function download(bytes, name, type = 'application/octet-stream') {
 }
 try {
   const stored = await api.read(location.hash.slice(1)); project = stored.project; files = new Map(stored.files.map(file => [file.path, file]));
+  navigator.locks?.request('latex-local-open:' + project.id, () => new Promise(() => {})); // held while this tab is open: the projects page never deletes an open temporary copy
   // Stable local UUID namespace keeps native preferences across reloads without using a shared project's ID.
   const clientProject = project.id.replaceAll('-', '').slice(0, 24);
   let sourceOf;

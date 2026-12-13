@@ -244,6 +244,8 @@ pub fn serve(mut input: impl Read) -> Result<(), String> {
                     return Ok(Value::Null);
                 },
                 // shortcut: GitHub calls run on this loop (each at most 30 s), so a cancel waits for one; move to a thread if that is felt
+                // the fetched, verified snapshot written straight into a temporary project folder, so the page never sends the files back
+                "github_pull_save" => github.pulled_files().and_then(|files| folders.temp(value["project"].as_str().unwrap_or(""), &files)),
                 op if op.starts_with("github_") => github.handle(op, &value),
                 op if op.starts_with("folder_") => folders.handle(op, &value), // helper-backed project folders (folders.rs)
                 _ => Err("Unknown local TeX operation".into()),

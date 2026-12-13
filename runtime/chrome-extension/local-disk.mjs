@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { applyChanges, bytesOf, digest, scan, stampsFor, parent, pickMain } from './local-disk-core.mjs';
 import { readProject } from './imports.mjs';
-import { NativeDirectory, pickNative, revive, stored } from './native-folder.mjs';
+import { NativeDirectory, nativeRoot, pickNative, revive, stored } from './native-folder.mjs';
 
 const database = new Promise((resolve, reject) => {
   const request = indexedDB.open('latex-local-disk', 1);
@@ -191,6 +191,34 @@ export async function connect(api) {
     }),
     status: text => linked.has(location.hash.slice(1)) ? text.replace('Saved in this browser', 'Saved to your project folder') : text,
     create: (destination, ...args) => destination === 'github' ? createGitHub(...args) : createLocal(...args),
+    // Temporary Mac copies of GitHub projects (user, 13 Dec 2026): the helper wrote the files into ~/Library/Caches/LaTeX Local/projects/<id>.
+    /** Link the project `id` to the folder the helper just wrote; `originals` are the exact bytes written, so no file is read back. */
+    linkTemp: (id, folder, resources, originals) => locked(id, async () => {
+      const link = { id, dir: nativeRoot(await helper(), folder.root, folder.name, folder.path), stamps: await stampsFor(resources, originals), root: folder.path, temp: true };
+      await put(link); linked.add(id);
+    }),
+    /** Delete a temporary copy's folder and its link; a folder the person chose is never touched. */
+    dropTemp: id => locked(id, async () => {
+      const link = await get(id); if (!link?.temp) return;
+      await (await helper()).folder('temp_remove', { root: link.dir.root });
+      await record('readwrite', store => store.delete(id)); linked.delete(id);
+    }),
+    /**
+     * On the projects page: a temporary copy that is not open in any tab and whose every edit GitHub has confirmed is deleted, folder and Chrome
+     * copy; opening it from GitHub again downloads it fresh. Anything that may not be on GitHub yet is kept.
+     */
+    async sweep() {
+      const temps = (await all()).filter(link => link.temp); if (!temps.length) return [];
+      const open = new Set(((await navigator.locks.query()).held ?? []).map(lock => lock.name)), status = await (await helper()).github('status'), gone = [];
+      for (const link of temps) {
+        if (open.has('latex-local-open:' + link.id)) continue;
+        const saved = await api.getMeta(link.id, 'github').catch(() => null), bound = status.projects?.find(p => p.project === link.id && p.state === 'bound');
+        if (!saved || saved.since !== null || saved.blocked || saved.merge || !bound?.digest || saved.saved?.digest !== bound.digest) continue;
+        await disk.dropTemp(link.id); await api.remove(link.id); await import('./history.mjs').then(m => m.erase(link.id)).catch(() => {});
+        gone.push(link.id);
+      }
+      return gone;
+    },
     /** Drives the projects page's folder card ({button, title(text), note(text)}); a `?open=` request from Finder/VS Code retitles it. */
     async chooser(native, card, report) {
       const requested = new URL(location.href).searchParams.get('open'), { button } = card;

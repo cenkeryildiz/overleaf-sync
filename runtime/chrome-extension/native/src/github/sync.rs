@@ -374,6 +374,10 @@ impl Github {
         self.pulled = Some(Pulled { files });
         Ok(json!({"commit": head, "digest": manifest["digest"], "files": listing, "ignored": ignored, "project": project}))
     }
+    /// The project's own files of the fetched snapshot: not the manifest, history, PDF or review log (all under `.latex-local/`).
+    pub(crate) fn pulled_files(&self) -> Result<Vec<(&str, &[u8])>, String> {
+        Ok(self.pulled.as_ref().ok_or("Nothing was fetched")?.files.iter().filter(|(path, _)| !path.starts_with(".latex-local/")).map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect())
+    }
     pub(super) fn pull_read(&self, value: &Value) -> Result<Value, String> {
         let bytes = self.pulled.as_ref().ok_or("Nothing was fetched")?.files.get(field(value, "path")?).ok_or("Unknown snapshot file")?;
         let at = value["offset"].as_u64().and_then(|o| usize::try_from(o).ok()).filter(|o| *o <= bytes.len()).ok_or("Invalid offset")?;
