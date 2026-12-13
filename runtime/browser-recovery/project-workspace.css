@@ -59,8 +59,13 @@ body[data-view=chooser] #chooser{display:block}
 .project-row:hover,.project-row:focus-within{border-color:var(--olx-accent);box-shadow:0 3px 12px #00000008}
 .project-icon{flex:none;width:46px;height:54px;border:1px solid var(--olx-line);border-radius:5px 12px 5px 5px;display:grid;place-items:center;background:var(--olx-accent-soft);color:var(--olx-accent);font:600 14px Georgia,serif}
 .project-main{min-width:0;flex:1}
-.project-row a{display:block;width:fit-content;max-width:100%;color:var(--olx-fg);font-size:15px;font-weight:600;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.project-row a::after{content:'';position:absolute;inset:0;border-radius:12px}
+.heading-side{display:flex;align-items:center;gap:12px}
+.github-account{display:flex;align-items:center;gap:12px;max-width:480px;padding:10px 14px;border:1px solid var(--olx-line);border-radius:12px}
+.github-account .ide-setting-title{font-weight:600;font-size:13px}
+.github-account .ide-setting-description{color:var(--olx-fg-3);font-size:12px}
+.github-account .ide-setting-input{display:flex;gap:8px;flex-wrap:wrap}
+#chooser-list .project-row a{display:block;width:fit-content;max-width:100%;color:var(--olx-fg);font-size:15px;font-weight:600;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#chooser-list .project-row a::after{content:'';position:absolute;inset:0;border-radius:12px}
 .project-meta{font-size:12px;color:var(--olx-fg-3);margin-top:5px;overflow-wrap:anywhere}
 .when{display:block;font-size:11px;color:var(--olx-fg-3);margin-top:7px}
 .tag{flex:none;font-size:11px;font-weight:500;padding:5px 10px;border:1px solid var(--olx-line);border-radius:6px;color:var(--olx-fg-2)}

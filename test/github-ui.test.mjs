@@ -53,7 +53,8 @@ test('connect, enter the code, then create the private repository; a refusal kee
   assert.deepEqual(host.calls.filter(c => c[0] === 'provision').at(-1)[1], { project: context.project(), name: 'thesis' });
   assert.match(text(project), /ada\/thesis/); assert.equal(project.find('a')[0].href, 'https://github.com/ada/thesis');
   assert.ok(host.calls.every(([, args]) => !JSON.stringify(args ?? {}).match(/token/i)));
-  await buttons(account)[0].onclick(); assert.match(text(account), /Not connected/);
+  assert.deepEqual(buttons(account).map(b => b.textContent), ['Change account', 'Disconnect']);
+  await buttons(account)[1].onclick(); assert.match(text(account), /Not connected/);
 });
 
 // GH-02: Save to GitHub and Open from GitHub for a linked project, with the status line naming each state.

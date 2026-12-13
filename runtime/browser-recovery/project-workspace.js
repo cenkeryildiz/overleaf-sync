@@ -235,15 +235,14 @@
           const host = lan.texHost(), finder = m.githubProjects(api, bundled, host), panel = el('dialog', { className: 'new-project' }), title = el('h2', { id: 'github-title', textContent: 'Open from GitHub' }), shut = el('button', { type: 'button', className: 'ghost dialog-close', textContent: '✕' });
           panel.setAttribute('aria-labelledby', title.id); shut.setAttribute('aria-label', 'Close'); shut.onclick = () => panel.close();
           panel.append(el('div', { className: 'dialog-head' }, el('div', {}, title), shut), el('div', { className: 'step-body' }, finder)); document.body.append(panel);
-          // The account row of Settings › GitHub (Connect/Disconnect); the list loads on opening and again whenever the connection changes.
-          let account = null, connected;
-          githubCard.button.hidden = false; githubCard.button.onclick = async () => {
-            panel.showModal();
-            if (account) return finder.refresh();
-            [account] = await ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; finder.refresh(); } } }, host);
-            finder.prepend(account); if (connected === undefined) finder.refresh(); // no helper or not set up: the list says why
-          };
-        }, () => {});
+          githubCard.button.hidden = false; githubCard.button.onclick = () => { panel.showModal(); finder.refresh(); };
+          // The GitHub account (user, 13 Dec 2026: on the start screen, not in the dialog): the Settings › GitHub account row, beside "Saved on this device".
+          let connected;
+          return ui.githubRows({ project: () => null, account: now => { if (now !== connected) { connected = now; if (panel.open) finder.refresh(); } } }, host).then(([account]) => {
+            const heading = document.querySelector('.library-heading'), pill = heading.querySelector(':scope > .library-note');
+            account.classList.add('github-account'); heading.append(el('div', { className: 'heading-side' }, account, ...(pill ? [pill] : [])));
+          });
+        }).catch(() => {});
         if (folderCard) await globalThis.overleafLocalDisk.chooser(bundled, folderCard, report);
       }
       const size = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';

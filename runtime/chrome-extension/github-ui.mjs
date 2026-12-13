@@ -44,7 +44,8 @@ export async function githubRows(context, host = context.host ?? texHost()) {
       set(account, button('Connect', connect));
     } else {
       account.describe(`Connected as ${status.login}. The sign-in is kept in this Mac’s Keychain.`);
-      set(account, button('Disconnect', async () => { polling++; await call('disconnect').catch(() => {}); await render(); }));
+      // GitHub's code page signs in whichever account is signed in on github.com in this browser: switch there first to change account
+      set(account, button('Change account', async () => { polling++; await call('disconnect').catch(() => {}); await connect(); }), button('Disconnect', async () => { polling++; await call('disconnect').catch(() => {}); await render(); }));
     }
     const id = context.project?.(), bound = status.projects?.find(p => p.project === id);
     saving.row.hidden = auto.row.hidden = bound?.state !== 'bound' || !context.sync; handover.row.hidden = true;
@@ -204,7 +205,7 @@ export async function githubRows(context, host = context.host ?? texHost()) {
     let code;
     try { code = await call('connect'); } catch (error) { account.describe(error.message); return; }
     open(code.verification_uri, '_blank', 'noopener');
-    account.describe(`Enter ${code.user_code} on the GitHub page that opened (${code.verification_uri}). Waiting…`);
+    account.describe(`Enter ${code.user_code} on the GitHub page that opened (${code.verification_uri}). For another account, sign in to it on github.com first. Waiting…`);
     control(account).replaceChildren(button('Cancel', () => { polling++; render(); }));
     for (let wait = code.interval; mine === polling;) {
       await new Promise(resolve => setTimeout(resolve, wait * 1000));
