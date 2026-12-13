@@ -1,5 +1,0 @@
-*
-!Dockerfile
-!pdflatex
-!latexmk
-!OutputFileFinder.js
