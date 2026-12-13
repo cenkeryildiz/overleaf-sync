@@ -55,6 +55,8 @@ const compiler = new LocalCompiler(), editors = new Map();
 // made with other package versions is not shown as current. A failed compile that names missing files offers Install.
 // RUST-1 R1 (user, 13 Dec 2026): once a TeX installation is chosen in Settings, own compiles run on this Mac's TeX through the helper, which is
 // several times faster than the in-browser engine; null (use the browser engine) when it is not chosen, lacks this engine, or the helper is gone.
+// User, 13 Dec 2026 ("compilation bugs after some time"): no compile step may wait forever; a stalled one ends the compile with its name, shown even for an automatic compile
+const within = (promise, what, seconds = 30) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(Error(`${what} did not answer within ${seconds} s. Your text is kept; compile again, or reload the page if it keeps happening.`), { stuck: true })), seconds * 1000); })]).finally(() => clearTimeout(timer)); };
 let macTeX = null;
 async function macCompile(list, draft) {
   try { if (!globalThis.overleafStandalone || joined || localStorage.getItem('latex-local-mac-tex') !== '1') return null; } catch { return null; }
@@ -744,10 +746,10 @@ try {
       const ended = Promise.withResolvers(), outcome = { ok: false }; compileRun = ended.promise; // agent.mjs waits for the same compile the person sees
       try {
         for (let attempt = 0; ; attempt++) {
-          await flush();
-          const saved = await api.read(project.id);
+          await within(flush(), 'Saving your edits to the project folder');
+          const saved = await within(api.read(project.id), 'Reading the project');
           if ([...files.values()].some(file => saved.files.find(other => other.path === file.path)?.revision !== file.revision)) throw Error('Another tab changed this project. Reload before compiling.');
-          const packages = await packageSet(), digest = await keyOf(saved.files, packages);   // installed TeX packages are part of what a PDF was made from
+          const packages = await within(packageSet(), 'Reading the installed TeX packages'), digest = await keyOf(saved.files, packages);   // installed TeX packages are part of what a PDF was made from
           // A PDF the person opened stays until they ask to compile: the automatic compile on open must not replace it.
           if (attempt === 0 && url.searchParams.get('auto_compile') === 'true' && project.pdf && project.pdfImported) {
             outcome.ok = true; status('Showing the PDF you opened. Recompile to replace it with a new compile.');
@@ -762,19 +764,19 @@ try {
             }
           }
           status('Compiling on this device…');
-          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? await macCompile(saved.files, draft) ?? compiler.compile({ ...project, draft }, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
+          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? await within(macCompile(saved.files, draft), 'Compiling with this Mac’s TeX', 120) ?? compiler.compile({ ...project, draft }, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
           compileLog = result.log || 'Compiled locally.\n';
-          await flush();
+          await within(flush(), 'Saving your edits to the project folder');
           if (controller.signal.aborted) throw Error('Source changed during compilation. Compile again.');
           // Typing (or a participant's edit while sharing) during the compile: compile the latest source instead of reporting an error.
           if (digest !== await keyOf([...files.values()], packages)) { if (attempt < 3) { status('Source changed; compiling the latest version…'); continue; } throw Error('Source changed during compilation. Compile again.'); }
-          project = await api.output(project, saved.files, new Blob([result.pdf], { type: 'application/pdf' }), result.synctex, digest);
-          nav = await navigation(project.synctex, project, [...files.values()]); outputDigest = digest;
+          project = await within(api.output(project, saved.files, new Blob([result.pdf], { type: 'application/pdf' }), result.synctex, digest), 'Storing the PDF');
+          nav = await within(navigation(project.synctex, project, [...files.values()]), 'Reading the PDF’s source positions'); outputDigest = digest;
           outcome.ok = true; status('Compiled and saved in this browser.'); packageHint(null); if (url.searchParams.get("auto_compile") !== "true") gitCompiled(); // "after every compile" saving (github-sync.mjs); user, 13 Dec 2026: an automatic compile never saves to GitHub
           return Response.json({ status: 'success', outputFiles: outputFiles(),
             compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null });
         }
-      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); if (automatic && !error.latex) return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null }); // an automatic compile that could not finish (text changed, cancelled): the previous PDF stays, the status line says why
+      } catch (error) { outcome.message = error.message; compileLog = error.log || error.message; status(error.message + ' Previous PDF retained.', true); packageHint(compileLog); if (automatic && !error.latex && !error.stuck) return Response.json({ status: 'success', outputFiles: outputFiles(), compileGroup: 'standard', stats: {}, timings: {}, outputFilesArchive: null }); // an automatic compile that could not finish (text changed, cancelled): the previous PDF stays, the status line says why
         return Response.json({ status: 'failure', outputFiles: outputFiles() }); } // failure, never 'error' (the editor shows that as an unreadable "Server error"): the log on the right holds the reason
       finally { controller = undefined; ended.resolve({ ...outcome, log: compileLog }); }
     }
