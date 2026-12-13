@@ -290,6 +290,8 @@ export function participantGroup({ send, tex, onChange = () => {}, now = Date.no
 const RAW = 270000; // native frame: base64 chunk of at most 360,000 characters
 // Set once this browser uses GitHub; until then opening a project never starts the helper (github-sync.mjs start()).
 export const GITHUB_USED = 'latex-local-github-used';
+// RUST-1 R1: set once a TeX installation is chosen here; until then the editor never starts the helper to compile (native-workspace.mjs)
+export const MAC_TEX = 'latex-local-mac-tex';
 const usedGitHub = () => { try { localStorage.setItem(GITHUB_USED, '1'); } catch { /* no storage: the sync check still runs for stored records */ } };
 /** Client for this computer's TeX helper (native/src/main.rs). One compile at a time; cancel() stops it. */
 export function texHost(connectNative = (...a) => chrome.runtime.connectNative(...a), name = 'com.cenker.latex_local') {

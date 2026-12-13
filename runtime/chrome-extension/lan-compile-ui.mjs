@@ -4,7 +4,7 @@
 // compile route the workspace asks first (globalThis.overleafGroupCompile); it answers undefined whenever the bundled
 // in-browser compiler should run instead. The dialog is rebuilt on every open, so state lives here, not in the rows.
 import { settingRow } from './this-computer.mjs';
-import { participantGroup, texHost, bytesOf, compilingNow } from './lan-compile.mjs';
+import { participantGroup, texHost, bytesOf, compilingNow, MAC_TEX } from './lan-compile.mjs';
 
 let ui = null, texStatus = null; // set by mount(); computerRows() and chosenTex() read them
 
@@ -49,6 +49,7 @@ export function mount({ lan, joined, events }) {
   let rows = null;
   async function loadTex() {
     try { view.tex = await tex.status(); view.texError = ''; } catch (error) { view.tex = null; view.texError = error.message; }
+    try { if (view.tex?.directory) localStorage.setItem(MAC_TEX, '1'); else if (view.tex) localStorage.removeItem(MAC_TEX); } catch { /* the browser engine stays */ } // own compiles use this TeX (RUST-1 R1)
     // The one helper answers fast: the rows may not be in the page yet, and refresh() skips rows that are not.
     for (let tries = 0; tries < 40 && rows && !rows.texChoice.isConnected; tries++) await new Promise(resolve => setTimeout(resolve, 50));
     refresh();

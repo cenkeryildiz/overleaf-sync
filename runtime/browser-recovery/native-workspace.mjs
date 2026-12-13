@@ -53,6 +53,21 @@ let project, files, active, pending = Promise.resolve(), failure, nav, controlle
 const compiler = new LocalCompiler(), editors = new Map();
 // TEX-PKG: installed packages (store.mjs) join each compile as files; their manifest is part of the source key, so a PDF
 // made with other package versions is not shown as current. A failed compile that names missing files offers Install.
+// RUST-1 R1 (user, 13 Dec 2026): once a TeX installation is chosen in Settings, own compiles run on this Mac's TeX through the helper, which is
+// several times faster than the in-browser engine; null (use the browser engine) when it is not chosen, lacks this engine, or the helper is gone.
+let macTeX = null;
+async function macCompile(list, draft) {
+  try { if (!globalThis.overleafStandalone || joined || localStorage.getItem('latex-local-mac-tex') !== '1') return null; } catch { return null; }
+  macTeX ??= (await import('/extension/lan-compile.mjs')).texHost();
+  const info = await macTeX.status().catch(() => null);
+  if (!info?.directory || !info.engines?.includes(project.compiler)) return null;
+  status('Compiling with this Mac’s TeX…');
+  const files = list.map(file => { let bytes = typeof file.content === 'string' ? new TextEncoder().encode(file.content) : Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
+    if (draft && file.path === project.main) bytes = new TextEncoder().encode('\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}' + file.content); // same as the browser engine
+    return { path: file.path, bytes }; });
+  try { const result = await macTeX.compile(files, project.main, project.compiler); return { ...result, success: true }; }
+  catch (error) { if (error.log) throw Object.assign(Error(error.message), { log: error.log }); macTeX = null; return null; } // a LaTeX error is shown; a missing helper falls back
+}
 const packageSet = () => import('/extension/packages/store.mjs').then(m => m.compileSet()).catch(() => ({ files: [], manifest: [] }));
 const packageHint = log => import('/extension/packages-ui.mjs').then(m => m.compileHint(log)).catch(() => {});
 // Unchanged when nothing is installed, so PDFs saved before this feature stay current.
@@ -743,7 +758,7 @@ try {
             }
           }
           status('Compiling on this device…');
-          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? compiler.compile({ ...project, draft }, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
+          const result = await (globalThis.overleafGroupCompile?.(project, saved.files, text => status(text), controller.signal) ?? await macCompile(saved.files, draft) ?? compiler.compile({ ...project, draft }, [...saved.files, ...packages.files], text => status(text), controller.signal)); // stage 3: the group's TeX when chosen
           compileLog = result.log || 'Compiled locally.\n';
           await flush();
           if (controller.signal.aborted) throw Error('Source changed during compilation. Compile again.');
