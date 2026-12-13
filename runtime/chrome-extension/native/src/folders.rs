@@ -287,7 +287,7 @@ impl Folders {
                 let file = open(&path, false).map_err(io_err)?; let mut data = vec![0; length as usize]; let mut have = 0;
                 while have < data.len() { match file.read_at(&mut data[have..], offset + have as u64).map_err(io_err)? { 0 => break, n => have += n } }
                 data.truncate(have);
-                Ok(json!({"data": STANDARD.encode(&data), "size": meta.len(), "eof": offset + have as u64 >= meta.len()}))
+                Ok(json!({"data": STANDARD.encode(&data), "size": meta.len(), "mtime_ms": mtime_ms(&meta), "eof": offset + have as u64 >= meta.len()})) // mtime: the page needs no separate stat
             },
             "folder_mkdir" => {
                 let (mut current, mut created) = (root.to_path_buf(), false);

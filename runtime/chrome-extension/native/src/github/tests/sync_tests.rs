@@ -318,3 +318,12 @@ fn kind(gh: &Github) -> Option<(&'static str, Option<u64>)> { gh.failure() }
     gh.handle("github_push_abort", &json!({})).unwrap(); assert!(gh.push.is_none()); assert!(gh.handle("github_push_commit", &json!({})).unwrap_err().contains("No staged"));
     let _ = fs::remove_dir_all(dir); let _ = fs::remove_dir_all(dir2);
 }
+#[test] fn a_pull_of_the_latest_version_seeds_the_record_so_the_first_save_after_opening_sends_only_what_changed() {
+    let (mut gh, _fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap();
+    fs::remove_file(gh.cache_path(P).unwrap()).unwrap(); // as on a computer that has only opened the project
+    gh.handle("github_pull", &json!({"project": P})).unwrap(); gh.handle("github_pull_end", &json!({})).unwrap();
+    let edited: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{book}\n"), BASE[1]];
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap(), [".latex-local/snapshot.json", "main.tex"], "the pulled, verified files are known: figs/a.png does not cross");
+    gh.handle("github_push_commit", &json!({})).unwrap();
+    let _ = fs::remove_dir_all(dir);
+}

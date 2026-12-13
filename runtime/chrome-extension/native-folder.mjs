@@ -27,14 +27,14 @@ class NativeFile extends Entry {
   kind = 'file';
   lazy = false; // not on disk yet: it is created by the first committed write, so an abandoned save leaves nothing behind
   async getFile() {
-    let info;
-    try { info = await this.call('stat', { path: this.rel }); } catch (error) { if (this.lazy && error.name === 'NotFoundError') return new File([], this.name); throw error; }
-    const chunks = [];
-    for (let offset = 0; offset < info.size; ) {
-      const part = await this.call('read', { path: this.rel, offset, length: CHUNK }), bytes = Uint8Array.from(atob(part.data), c => c.charCodeAt(0));
-      chunks.push(bytes); offset += bytes.length; if (part.eof || !bytes.length) break;
-    }
-    return new File(chunks, this.name, { lastModified: info.mtime_ms });
+    const bytesOf = part => Uint8Array.from(atob(part.data), c => c.charCodeAt(0));
+    let part;
+    try { part = await this.call('read', { path: this.rel, offset: 0, length: CHUNK }); } catch (error) { if (this.lazy && error.name === 'NotFoundError') return new File([], this.name); throw error; }
+    // A helper that answers reads with the modification time needs no separate stat (RUST-1 follow-up); an older one is asked as before
+    const lastModified = part.mtime_ms ?? (await this.call('stat', { path: this.rel })).mtime_ms;
+    const chunks = [bytesOf(part)];
+    for (let offset = chunks[0].length; !part.eof && chunks.at(-1).length; offset += chunks.at(-1).length) { part = await this.call('read', { path: this.rel, offset, length: CHUNK }); chunks.push(bytesOf(part)); }
+    return new File(chunks, this.name, { lastModified });
   }
   async state() { const file = await this.getFile(); return { size: file.size, hash: await digest(await file.arrayBuffer()) }; }
   async createWritable() {

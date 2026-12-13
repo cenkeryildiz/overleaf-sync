@@ -206,9 +206,9 @@ const ops = {
   },
   async read({ root, path, offset, length }) {
     if (length > 262144) throw fault('invalid', 'chunk too large');
-    const handle = await openFile(resolve(root, path)); try {
-      const { size } = await handle.stat(), buffer = Buffer.alloc(Math.min(length, Math.max(0, size - offset))); await handle.read(buffer, 0, buffer.length, offset);
-      return { data: buffer.toString('base64'), size, eof: offset + buffer.length >= size };
+    const handle = await openFile(resolve(root, path)).catch(error => { throw error.code === 'ENOENT' ? fault('not_found', 'Not found') : error; }); try { // like the helper's entry()
+      const { size, mtimeMs } = await handle.stat(), buffer = Buffer.alloc(Math.min(length, Math.max(0, size - offset))); await handle.read(buffer, 0, buffer.length, offset);
+      return { data: buffer.toString('base64'), size, eof: offset + buffer.length >= size, ...(helperState.oldRead ? {} : { mtime_ms: mtimeMs }) }; // oldRead: a helper from before reads carried the time
     } finally { await handle.close(); }
   },
   async mkdir({ root, path }) { const at = resolve(root, path), fresh = await absent(at); await mkdir(at, { recursive: true }); return { created: fresh }; },
@@ -426,8 +426,8 @@ test('helper folder: one snapshot reply gives the same files and stamps as walki
   assert.deepEqual(await stampsFor(await resources(fresh.scanned), fresh.scanned.originals, fresh.scanned.hashes), await stampsFor(await resources(old.scanned), old.scanned.originals));
   assert.equal((await stampsFor([{ path: 'main.tex', content: 'x\r\n' }], fresh.scanned.originals, fresh.scanned.hashes))['main.tex'].crlf, true);
   // 29 files in 3 folders: the walk lists each folder and stats + reads each file (the 600 kB image takes 3 reads); the snapshot is one call, plus the image's stat + 3 reads
-  assert.equal(old.calls, 63); // measured 13 Dec 2026: 3 listings, 2 calls per small file, 4 for the image
-  assert.equal(fresh.calls, 1 + 4); assert.deepEqual(helperState.calls.slice(0, 1), ['snapshot']);
+  assert.equal(old.calls, 34); // measured 13 Dec 2026: 3 listings, 1 read per small file (reads carry the time), 3 for the image; it was 63 with a stat per file
+  assert.equal(fresh.calls, 1 + 3); // the snapshot, then 3 reads for the image (no stat: reads carry the time) assert.deepEqual(helperState.calls.slice(0, 1), ['snapshot']);
   helperState.inlineMax = 1e9; try { assert.equal((await open(dir)).calls, 1); } finally { helperState.inlineMax = 262144; }
   // a file that changes between the listing and the read is not stamped from bytes that differ from the helper's hash
   helperState.lieHash = 'f'.repeat(64);
@@ -445,7 +445,7 @@ test('helper folder: a small file is saved in one message, a large one staged, a
   const handle = await dir.getFileHandle('main.tex'), stream = await handle.createWritable(); await stream.write(encode('three'));
   assert.deepEqual(await calls(() => stream.close()), ['write'], 'one round trip for the write itself'); stamps['main.tex'] = { hash: await digest(encode('three')) };
   const before = (await calls(() => applyChanges(dir, stamps, [{ ...file, content: 'three' }], [{ ...file, content: 'four' }]))).length;
-  assert.equal(before, 15); // measured 13 Dec 2026: the page's check and read-back reads (14) plus the one write; it was 17 with begin, chunk, commit
+  assert.equal(before, 9); // measured 13 Dec 2026: the page's check and read-back reads (8, no stat now) plus the one write; 15 before reads carried the time, 17 with begin, chunk, commit
   assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'four'); assert.ok(!helperState.calls.includes('write_begin'));
   // an outside edit is a conflict in the one-message path too, and the file stays
   await writeFile(join(base, 'main.tex'), 'outside');
@@ -464,4 +464,12 @@ test('helper folder: a small file is saved in one message, a large one staged, a
     assert.ok(!(await calls(() => again.close())).includes('write')); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'staged again');
   } finally { ops.write = real; }
   assert.deepEqual((await readdir(base)).filter(n => n.endsWith('.tmp')), []);
+});
+
+test('helper folder: an older helper whose reads carry no time still gives the same file, through one extra stat', async t => {
+  const { base, dir } = await picked(t); await writeFile(join(base, 'a.tex'), 'same bytes');
+  const read = async () => { helperState.calls.length = 0; const file = await (await dir.getFileHandle('a.tex')).getFile(); return { text: await file.text(), time: file.lastModified, calls: [...helperState.calls] }; };
+  const fresh = await read(); helperState.oldRead = true; t.after(() => { helperState.oldRead = false; }); const old = await read();
+  assert.deepEqual([fresh.text, old.text, fresh.time], ['same bytes', 'same bytes', old.time]);
+  assert.deepEqual([old.calls.length, old.calls.at(-1)], [fresh.calls.length + 1, 'stat'], 'the older helper costs exactly one stat more');
 });

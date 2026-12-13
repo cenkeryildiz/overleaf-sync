@@ -433,6 +433,15 @@ impl Github {
                 files.insert((*path).clone(), bytes);
             }
         }
+        // Seed the changed-file record from a full pull of the latest version (RUST-1 follow-up): every fact in it was verified above, and it is used
+        // only once this commit is the project's recorded head (opening links it), so the first save after opening sends only what changed.
+        if only.is_none() && value["commit"].is_null() {
+            if let Some(digest) = manifest["digest"].as_str().filter(|d| is_sha256(d)) {
+                let mut record: serde_json::Map<String, Value> = plan.iter().map(|(path, _, sha, blob)| ((*path).clone(), json!([sha, blob]))).collect();
+                record.insert(SNAPSHOT.into(), json!([sha256_hex(&manifest_bytes), id]));
+                if let Some(path) = self.cache_path(&project) { let _ = self.write_private(&path, &json!({"commit": head, "digest": digest, "files": record})); }
+            }
+        }
         files.insert(SNAPSHOT.into(), manifest_bytes);
         let ignored: Vec<&String> = remote.keys().filter(|p| only.is_none() && !files.contains_key(*p) && p.as_str() != MARKER).take(20).collect();
         let listing: Vec<Value> = files.iter().map(|(p, b)| json!({"path": p, "size": b.len()})).collect();
