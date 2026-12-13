@@ -113,8 +113,18 @@ export async function connect(api) {
     });
   }
 
+  /** A new folder named after the project inside the chosen one (user, 13 Dec 2026): never the chosen folder itself, whose files would clash. */
+  async function projectFolder(chosen, name) {
+    const base = name.trim().replace(/[\/\\:\u0000-\u001f]/g, '').replace(/^\.+/, '').trim().slice(0, 100) || 'LaTeX project';
+    if (chosen instanceof NativeDirectory) { const host = await helper(), made = await host.folder('make', { root: chosen.root, name: base }); return nativeRoot(host, made.root, made.name, made.path); }
+    for (let n = 1; n <= 50; n++) {
+      const candidate = n === 1 ? base : `${base} ${n}`;
+      try { await chosen.getDirectoryHandle(candidate); } catch (error) { if (error.name === 'NotFoundError') return chosen.getDirectoryHandle(candidate, { create: true }); throw error; }
+    }
+    throw Error('Too many folders with this name here');
+  }
   async function createLocal(native, name, resources, main, compiler, folders, given = null) {
-    const dir = given ?? await chooseDirectory();
+    const dir = given ?? await projectFolder(await chooseDirectory(), name);
     return locked('bind', async () => {
       for (const candidate of await all()) if (await same(candidate.dir, dir)) throw Error('This folder is already linked. Open its existing project instead.');
       // Check every destination before making the browser recovery or the first disk file.

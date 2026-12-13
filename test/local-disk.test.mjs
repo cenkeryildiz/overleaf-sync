@@ -17,6 +17,7 @@ function directory(fold = false, state = {}) {
   const entries = new Map(), key = name => fold ? name.toLowerCase() : name;
   return {
     entries,
+    async queryPermission() { return 'granted'; }, // like every Chrome folder handle, subfolders included (a test may override it)
     async getDirectoryHandle(name, { create = false } = {}) {
       if (!entries.has(key(name)) && create) entries.set(key(name), directory(fold, state));
       const found = entries.get(key(name)); if (!found?.getDirectoryHandle) throw missing(); return found;
@@ -211,6 +212,7 @@ const ops = {
       return { data: buffer.toString('base64'), size, eof: offset + buffer.length >= size, ...(helperState.oldRead ? {} : { mtime_ms: mtimeMs }) }; // oldRead: a helper from before reads carried the time
     } finally { await handle.close(); }
   },
+  async make({ root, name }) { const at = join(helperState.grants.get(root), name); await mkdir(at); const token = randomBytes(8).toString('hex'); helperState.grants.set(token, at); return { root: token, name, path: at }; }, // folder_make: the project's own folder inside the chosen one
   async mkdir({ root, path }) { const at = resolve(root, path), fresh = await absent(at); await mkdir(at, { recursive: true }); return { created: fresh }; },
   async write_begin({ root, path, size }) {
     const target = resolve(root, path), token = randomBytes(8).toString('hex');
@@ -344,18 +346,16 @@ test('helper folders are linked, saved and rehydrated from IndexedDB; Chrome han
   const disk = globalThis.overleafLocalDisk;
   await disk.create('disk', false, 'proj', [{ path: 'main.tex', content: 'hello' }], 'main.tex', 'pdflatex', []);
   const record = records.get('n1');
-  assert.equal(record.root, base); assert.equal(record.dir.native.length, 16); assert.equal(record.dir instanceof NativeDirectory, false);
-  assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'hello');
-  helperState.picks.push(base);
-  await assert.rejects(disk.create('disk', false, 'again', [{ path: 'x.tex', content: 'x' }], 'x.tex', 'pdflatex', []), /already linked/);
+  assert.equal(record.root, join(base, 'proj'), 'a new project gets its own folder inside the chosen one'); assert.equal(record.dir.native.length, 16); assert.equal(record.dir instanceof NativeDirectory, false);
+  assert.equal(await readFile(join(base, 'proj', 'main.tex'), 'utf8'), 'hello');
   const saved = await globalThis.overleafLocalProjects.save({ workspace: 'n1', path: 'main.tex', content: 'hello' }, 'edited');
-  assert.equal(saved.content, 'edited'); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'edited');
+  assert.equal(saved.content, 'edited'); assert.equal(await readFile(join(base, 'proj', 'main.tex'), 'utf8'), 'edited');
   // No helper: Chrome's own picker is used exactly as before.
   const chrome = directory(); chrome.queryPermission = async () => 'granted'; let asked = 0;
   globalThis.showDirectoryPicker = async () => { asked++; return chrome; };
   helperState.lost = true; t.after(() => { helperState.lost = false; delete globalThis.showDirectoryPicker; });
   await disk.create('disk', false, 'proj2', [{ path: 'main.tex', content: 'chrome' }], 'main.tex', 'pdflatex', []);
-  assert.equal(asked, 1); assert.equal(await textOf(await chrome.getFileHandle('main.tex')), 'chrome');
+  assert.equal(asked, 1); assert.equal(await textOf(await (await chrome.getDirectoryHandle('proj2')).getFileHandle('main.tex')), 'chrome', 'Chrome\'s picker: the same own folder');
 });
 
 test('pickMain: main.tex, else the shallowest .tex that starts a document, else the first .tex', () => {

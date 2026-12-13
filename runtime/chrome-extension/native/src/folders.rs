@@ -289,6 +289,16 @@ impl Folders {
                 data.truncate(have);
                 Ok(json!({"data": STANDARD.encode(&data), "size": meta.len(), "mtime_ms": mtime_ms(&meta), "eof": offset + have as u64 >= meta.len()})) // mtime: the page needs no separate stat
             },
+            // A new project goes into its own folder, named after it, inside the folder the person chose (user, 13 Dec 2026: choosing Downloads
+            // did nothing, because the project's files clashed with what Downloads holds); " 2", " 3", … when the name is taken
+            "folder_make" => {
+                let name: String = arg(value, "name")?.trim().chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':')).take(100).collect();
+                let name = name.trim_start_matches('.').trim(); let name = if name.is_empty() { "LaTeX project" } else { name };
+                let target = (1..=50).map(|n| root.join(if n == 1 { name.to_string() } else { format!("{name} {n}") })).find(|p| fs::symlink_metadata(p).is_err())
+                    .ok_or(("invalid", "Too many folders with this name here".to_string()))?;
+                fs::create_dir(&target).map_err(io_err)?;
+                self.grant(&target)
+            },
             "folder_mkdir" => {
                 let (mut current, mut created) = (root.to_path_buf(), false);
                 for name in parts(arg(value, "path")?)? {
@@ -418,6 +428,15 @@ impl Folders {
             self.call("folder_write_commit", json!({"token": token, "before": before, "hash": format!("{:x}", Sha256::digest(bytes))}))
         }
         fn temps(&self) -> usize { fs::read_dir(&self.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".latex-local-")).count() }
+    }
+    #[test]
+    fn a_new_project_gets_its_own_folder_inside_the_chosen_one() {
+        let mut rig = rig("make"); fs::write(rig.root.join("main.tex"), "theirs").unwrap(); // rig.root is home/Downloads
+        let made = rig.call("folder_make", json!({"name": "My Thesis"})).unwrap(); assert_eq!(made["path"], json!(rig.root.join("My Thesis").to_str()));
+        assert!(rig.root.join("My Thesis").is_dir() && made["root"].is_string());
+        assert_eq!(rig.call("folder_make", json!({"name": "My Thesis"})).unwrap()["path"], json!(rig.root.join("My Thesis 2").to_str()), "a taken name gets 2");
+        assert_eq!(rig.call("folder_make", json!({"name": "../.x/y"})).unwrap()["name"], "x y".replace(' ', ""), "no path tricks: separators dropped, no leading dot");
+        assert_eq!(fs::read_to_string(rig.root.join("main.tex")).unwrap(), "theirs", "nothing in the chosen folder is touched");
     }
     #[test]
     fn an_imported_file_is_worked_on_where_it_is() {
