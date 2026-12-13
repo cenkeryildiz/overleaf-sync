@@ -50,10 +50,24 @@ impl Sha1 {
         self.h.iter().map(|x| format!("{x:08x}")).collect()
     }
 }
+/// The files a snapshot is made of: path -> (Git blob id, bytes). `None` bytes: a file the browser did not send because this computer's
+/// record of its last verified save shows GitHub already holds it (see `Github::cache`); its blob is in the tree of that save.
+type Desired<'a> = BTreeMap<&'a str, (String, Option<&'a [u8]>)>;
 /// True when the tree holds exactly the desired files.
-fn same(tree: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>) -> bool { tree.len() == desired.len() && desired.iter().all(|(p, (id, _))| tree.get(*p).is_some_and(|(r, _)| r == id)) }
+fn same(tree: &BTreeMap<String, (String, u64)>, desired: &Desired) -> bool { tree.len() == desired.len() && desired.iter().all(|(p, (id, _))| tree.get(*p).is_some_and(|(r, _)| r == id)) }
 /// The id Git gives a file: SHA-1 of "blob <size>\0" and the bytes.
 pub(super) fn blob_id(bytes: &[u8]) -> String { let mut s = Sha1::new(); s.update(format!("blob {}\0", bytes.len()).as_bytes()); s.update(bytes); s.finish() }
+
+/// A blob answer of the Git Data API as verified bytes: base64, the size the tree listed, and the Git id it was asked by.
+fn blob_bytes(status: u16, answer: &Value, id: &str, size: u64) -> Result<Vec<u8>, String> {
+    if status != 200 || answer["encoding"] != "base64" { return Err(format!("GitHub could not return a file ({status})")); }
+    let bytes = STANDARD.decode(answer["content"].as_str().unwrap_or("").replace('\n', "")).map_err(|_| "Invalid GitHub response")?;
+    if bytes.len() as u64 != size || blob_id(&bytes) != id { return Err("A file from GitHub did not match its checksum; nothing was opened".into()); }
+    Ok(bytes)
+}
+/// Blobs are fetched in batches of overlapping requests; a batch holds at most this many files and bytes, so memory stays near the size of the project.
+const BATCH_FILES: usize = 64;
+const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 
 fn is_sha(value: &str) -> bool { value.len() == 40 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) }
 pub(super) fn branch_ok(value: &str) -> bool { !value.is_empty() && value.len() <= 100 && !value.contains("..") && !value.starts_with(['/', '.', '-']) && !value.ends_with(['/', '.']) && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) }
@@ -68,10 +82,13 @@ fn path_ok(path: &str) -> Result<(), String> {
 /// Split a bound project's repository name into its two validated parts.
 pub(super) fn parts(full: &str) -> Result<(&str, &str), String> { full.split_once('/').filter(|(o, n)| valid_login(o) && valid_name(n)).ok_or_else(|| "Invalid repository".to_string()) }
 
-pub(super) struct File { size: usize, sha256: String, pub(super) bytes: Vec<u8> }
+/// `reuse`: the blob id GitHub already holds for exactly this content (path, size and SHA-256 equal to the last verified save), when no bytes are needed.
+pub(super) struct File { size: usize, sha256: String, pub(super) bytes: Vec<u8>, reuse: Option<String> }
 /// One snapshot being uploaded by the browser in chunks; kept in memory (at most 96 MiB), dropped by commit, a new begin or an error.
 /// `expect`/`merge` (GH-06): a resolution, built on the head `expect` and closing the listed conflict commits (they become its other parents).
-pub struct Staged { pub(super) project: String, pub(super) files: BTreeMap<String, File>, total: usize, expect: Option<String>, merge: Vec<String>, generation: u64 }
+pub struct Staged { pub(super) project: String, pub(super) files: BTreeMap<String, File>, total: usize, expect: Option<String>, merge: Vec<String>, generation: u64, known_digest: Option<String> }
+/// The last verified save of a project, as this computer recorded it: the snapshot digest and, per path, (SHA-256, Git blob id).
+struct Cache { digest: String, files: BTreeMap<String, (String, String)> }
 /// One snapshot fetched from GitHub, verified, and handed to the browser in chunks.
 pub struct Pulled { files: BTreeMap<String, Vec<u8>> }
 
@@ -139,7 +156,9 @@ impl Github {
         let merge = commit_list(&value["merge"])?;
         if merge.len() > MAX_MERGE || (!merge.is_empty() && expect.is_none()) { return Err("Invalid conflict resolution".into()); }
         let generation = remove::generation(&self.read_journal()[project]); // GH-08: a disconnect or deletion in between makes this save refuse
-        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0, expect, merge, generation };
+        let mut staged = Staged { project: project.to_string(), files: BTreeMap::new(), total: 0, expect, merge, generation, known_digest: None };
+        let known = self.cache(project, &self.read_journal()[project]);
+        staged.known_digest = known.as_ref().map(|k| k.digest.clone());
         for entry in entries {
             let path = field(entry, "path")?; path_ok(path)?;
             let size = entry["size"].as_u64().and_then(|s| usize::try_from(s).ok()).ok_or("Invalid file size")?;
@@ -147,13 +166,16 @@ impl Github {
             if path == MARKER || !is_sha256(digest) || staged.files.contains_key(path) { return Err(format!("{path}: invalid or duplicate snapshot file")); }
             if size > MAX_FILE { return Err(self.fail("quota", None, &format!("{path} is larger than GitHub's 100 MiB file limit; nothing was uploaded"))); }
             staged.total = staged.total.checked_add(size).filter(|t| *t <= MAX_TOTAL).ok_or_else(|| self.fail("quota", None, "The snapshot is larger than 96 MiB; nothing was uploaded"))?;
-            staged.files.insert(path.to_string(), File { size, sha256: digest.to_string(), bytes: Vec::new() });
+            let reuse = known.as_ref().and_then(|k| k.files.get(path)).filter(|(d, _)| d == digest).map(|(_, id)| id.clone());
+            staged.files.insert(path.to_string(), File { size, sha256: digest.to_string(), bytes: Vec::new(), reuse });
         }
         if !staged.files.contains_key(SNAPSHOT) { return Err("The snapshot has no manifest".into()); }
         for path in staged.files.keys() { // a file and a folder cannot share a name
             let mut at = 0; while let Some(i) = path[at..].find('/') { at += i; if staged.files.contains_key(&path[..at]) { return Err(format!("{path}: a file and a folder have the same name")); } at += 1; }
         }
-        self.push = Some(staged); Ok(json!({"ready": true}))
+        // The browser sends bytes only for these; a browser that does not know `need` sends every file, which is accepted as before.
+        let need: Vec<&String> = staged.files.iter().filter(|(_, f)| f.reuse.is_none() && f.size > 0).map(|(p, _)| p).collect();
+        let reply = json!({"ready": true, "need": need}); self.push = Some(staged); Ok(reply)
     }
     pub(super) fn push_chunk(&mut self, value: &Value) -> Result<Value, String> {
         let staged = self.push.as_mut().ok_or("No staged snapshot")?;
@@ -168,13 +190,24 @@ impl Github {
     /// Everything after the upload: pin the parent, send only the missing files, make the tree and commit, move the ref without force, read it all back.
     pub(super) fn push_commit(&mut self) -> Result<Value, String> {
         let staged = self.push.take().ok_or("No staged snapshot")?; let project = staged.project.as_str();
-        for file in staged.files.values() { if file.bytes.len() != file.size || sha256_hex(&file.bytes) != file.sha256 { return Err("Incomplete or mismatched snapshot files; nothing was uploaded".into()); } }
-        let digest = serde_json::from_slice::<Value>(&staged.files[SNAPSHOT].bytes).ok().and_then(|m| m["digest"].as_str().filter(|d| is_sha256(d)).map(String::from)).ok_or("Invalid snapshot manifest")?;
+        for file in staged.files.values() { // a file is either sent whole and checked, or not sent at all and known to GitHub (re-checked below)
+            let whole = file.bytes.len() == file.size;
+            if (whole && sha256_hex(&file.bytes) != file.sha256) || (!whole && !(file.bytes.is_empty() && file.reuse.is_some())) { return Err("Incomplete or mismatched snapshot files; nothing was uploaded".into()); }
+        }
+        let manifest = &staged.files[SNAPSHOT]; // not sent when it is exactly the saved one: its digest is then the record's
+        let digest = if manifest.bytes.len() == manifest.size { serde_json::from_slice::<Value>(&manifest.bytes).ok().and_then(|m| m["digest"].as_str().filter(|d| is_sha256(d)).map(String::from)) } else { staged.known_digest.clone() }.ok_or("Invalid snapshot manifest")?;
         let marker = json!({"format": "latex-local-project", "version": 1, "project": project}).to_string().into_bytes();
-        let mut desired: BTreeMap<&str, (String, &[u8])> = staged.files.iter().map(|(p, f)| (p.as_str(), (blob_id(&f.bytes), f.bytes.as_slice()))).collect();
-        desired.insert(MARKER, (blob_id(&marker), &marker));
-
-        let entry = self.bound(project)?; let (full, branch) = self.repository(project, &entry, true)?;
+        let entry = self.bound(project)?;
+        let mut desired: Desired = BTreeMap::new();
+        if staged.files.values().any(|f| f.bytes.len() != f.size) { // the record may not have changed since this save began
+            let known = self.cache(project, &entry);
+            if known.as_ref().map(|k| &k.digest) != staged.known_digest.as_ref() || staged.files.iter().any(|(p, f)| f.bytes.len() != f.size && known.as_ref().and_then(|k| k.files.get(p)).map(|(d, id)| (d, Some(id))) != Some((&f.sha256, f.reuse.as_ref()))) { return Err("This computer's record of the last save changed; nothing was uploaded. Save again".into()); }
+        }
+        for (path, file) in &staged.files {
+            desired.insert(path.as_str(), match (&file.reuse, file.bytes.len() == file.size) { (Some(id), false) => (id.clone(), None), _ => (blob_id(&file.bytes), Some(file.bytes.as_slice())) });
+        }
+        desired.insert(MARKER, (blob_id(&marker), Some(&marker)));
+        let (full, branch) = self.repository(project, &entry, true)?;
         let head = self.head(&full, &branch)?;
         let (_, remote) = self.tree(&full, &head)?;
         let mut journal = self.read_journal();
@@ -185,7 +218,8 @@ impl Github {
         if staged.merge.iter().any(|m| !open.iter().any(|(_, sha)| sha == m)) { return Err(self.fail("conflict", None, "This conflict was already resolved on GitHub. Nothing was uploaded; look again")); }
         let settle = |gh: &Github, journal: &mut Value, commit: &str| -> Result<(), String> {
             journal[project]["head"] = json!(commit); journal[project]["digest"] = json!(digest); journal[project]["saved"] = json!(now());
-            journal[project].as_object_mut().unwrap().remove("pending"); gh.write_journal(journal)
+            journal[project].as_object_mut().unwrap().remove("pending"); gh.write_journal(journal)?;
+            gh.remember(project, commit, &digest, &staged.files, &desired); Ok(()) // best effort: without the record the next save sends every file
         };
         if staged.merge.is_empty() && same(&remote, &desired) { // nothing to commit (or an earlier attempt already landed); a resolution always commits, so the conflict becomes its parent
             settle(self, &mut journal, &head)?;
@@ -193,9 +227,9 @@ impl Github {
         }
         let ours = entry["head"] == head || entry["pending"]["commit"] == head;
         let fresh = entry["head"].is_null() && remote.keys().all(|p| p == "README.md" || p == MARKER); // the repository exactly as creating it left it
-        if staged.expect.is_none() && !ours && !fresh { return Err(self.preserve(&full, &entry, &head, &remote, &desired, &digest)); }
+        if staged.expect.is_none() && !ours && !fresh { return Err(self.preserve(project, &full, &entry, &head, &remote, &desired, &digest)); }
 
-        let tree = self.upload(&full, &remote, &desired)?;
+        let tree = self.upload(project, &full, &remote, &desired)?;
         let parents: Vec<&String> = std::iter::once(&head).chain(&staged.merge).collect();
         let message = if staged.merge.is_empty() { format!("LaTeX Local snapshot {}", &digest[..12]) } else { format!("LaTeX Local snapshot {} (resolves {} conflict{})", &digest[..12], staged.merge.len(), if staged.merge.len() == 1 { "" } else { "s" }) };
         let (status, c) = self.api("POST", &format!("/repos/{full}/git/commits"), Some(&json!({"message": message, "tree": tree, "parents": parents})))?;
@@ -211,7 +245,7 @@ impl Github {
                 journal[project].as_object_mut().unwrap().remove("pending"); self.write_journal(&journal)?;
                 if staged.expect.is_some() { return Err(self.fail("conflict", None, MOVED)); }
                 let head = self.head(&full, &branch)?; let (_, remote) = self.tree(&full, &head)?;
-                return Err(self.preserve(&full, &entry, &head, &remote, &desired, &digest));
+                return Err(self.preserve(project, &full, &entry, &head, &remote, &desired, &digest));
             },
             403 | 404 => return Err(self.fail("permission", None, "GitHub did not allow updating the repository (a protected branch or lost access); nothing was published")),
             s => return Err(format!("GitHub refused the update ({s}); nothing was published")),
@@ -223,25 +257,30 @@ impl Github {
         settle(self, &mut journal, &commit)?;
         // the resolved conflicts are now parents of the head, so their branches only duplicate history; a branch left behind is harmless
         let closed = open.iter().filter(|(_, sha)| staged.merge.contains(sha)).filter(|(name, _)| self.api("DELETE", &format!("/repos/{full}/git/refs/heads/{name}"), None).is_ok_and(|(s, _)| s == 204)).count();
-        Ok(json!({"pushed": true, "commit": commit, "digest": digest, "files": desired.len(), "uploaded_bytes": staged.total, "resolved": staged.merge.len(), "closed": closed}))
+        Ok(json!({"pushed": true, "commit": commit, "digest": digest, "files": desired.len(), "uploaded_bytes": staged.files.values().map(|f| f.bytes.len()).sum::<usize>(), "resolved": staged.merge.len(), "closed": closed}))
     }
 
     /// Send the blobs GitHub does not have yet (compared with `remote`), then make the complete tree. Returns the tree id.
-    fn upload(&self, full: &str, remote: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>) -> Result<String, String> {
+    fn upload(&self, project: &str, full: &str, remote: &BTreeMap<String, (String, u64)>, desired: &Desired) -> Result<String, String> {
         for (path, (id, bytes)) in desired {
+            let Some(bytes) = bytes else { continue }; // not sent: GitHub holds it already (the tree below proves it)
             if remote.get(*path).is_some_and(|(r, _)| r == id) { continue; }
             let (status, r) = self.api("POST", &format!("/repos/{full}/git/blobs"), Some(&json!({"content": STANDARD.encode(bytes), "encoding": "base64"})))?;
             if status != 201 || r["sha"] != json!(id) { return Err(self.refused(status, &r, &format!("GitHub did not store {path} as sent"))); }
         }
         let rows: Vec<Value> = desired.iter().map(|(p, (id, _))| json!({"path": p, "mode": "100644", "type": "blob", "sha": id})).collect();
         let (status, t) = self.api("POST", &format!("/repos/{full}/git/trees"), Some(&json!({"tree": rows})))?;
-        t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).map(String::from).ok_or_else(|| self.refused(status, &t, "GitHub refused the file list"))
+        t["sha"].as_str().filter(|s| status == 201 && is_sha(s)).map(String::from).ok_or_else(|| {
+            let unsent = desired.values().any(|(_, bytes)| bytes.is_none());
+            if status == 422 && unsent { self.forget(project); } // a file we did not send is not on GitHub after all: the next save sends everything
+            self.refused(status, &t, if status == 422 && unsent { "GitHub does not hold a file this computer expected it to; the next save sends every file" } else { "GitHub refused the file list" })
+        })
     }
 
     /// GH-06: the snapshot could not be saved over a newer head. Keep it on GitHub as a commit on its own branch (parent: the version this computer
     /// last had in common with GitHub, else the head it met), never on the main branch. The branch is named by the snapshot digest, so a repeated
     /// attempt finds the same branch instead of making another. Always a `conflict` failure; the message says whether GitHub holds the version now.
-    fn preserve(&self, full: &str, entry: &Value, head: &str, remote: &BTreeMap<String, (String, u64)>, desired: &BTreeMap<&str, (String, &[u8])>, digest: &str) -> String {
+    fn preserve(&self, project: &str, full: &str, entry: &Value, head: &str, remote: &BTreeMap<String, (String, u64)>, desired: &Desired, digest: &str) -> String {
         let name = format!("{CONFLICTS}{}", &digest[..16]);
         let kept = (|| -> Result<(), String> {
             let found = |gh: &Github| -> Result<Option<bool>, String> { // None: no such branch; Some(same content?)
@@ -251,7 +290,7 @@ impl Github {
                 Ok(Some(same(&gh.tree(full, sha)?.1, desired)))
             };
             match found(self)? { Some(true) => return Ok(()), Some(false) => return Err("a different version already has its name".into()), None => {} }
-            let tree = self.upload(full, remote, desired)?;
+            let tree = self.upload(project, full, remote, desired)?;
             let base = entry["head"].as_str().filter(|h| is_sha(h)).unwrap_or(head);
             let login = self.credentials().map(|c| c["login"].clone()).unwrap_or(Value::Null);
             let record = json!({"format": "latex-local-conflict", "version": 1, "digest": digest, "base": entry["head"].as_str().filter(|h| is_sha(h)), "head": head, "by": login, "at": now()});
@@ -266,6 +305,24 @@ impl Github {
             Err(e) => self.fail("conflict", None, &format!("{CHANGED}. This computer's version is kept only here for now ({}); it is offered to GitHub again on the next save", e.trim_end_matches('.'))),
         }
     }
+
+    /// This computer's record of its last verified save of a project: for each file, the SHA-256 of its content and the Git blob id GitHub holds for
+    /// it, in the commit named in the record. It is used only while that commit is the head this computer has recorded for the project (the
+    /// journal's `head`), so a disconnect, a new repository or any head this computer did not itself verify makes a save send every file.
+    fn cache(&self, project: &str, entry: &Value) -> Option<Cache> {
+        let head = entry["head"].as_str().filter(|h| is_sha(h))?;
+        let record: Value = serde_json::from_slice(&fs::read(self.cache_path(project)?).ok()?).ok()?;
+        if record["commit"] != head { return None; }
+        let files = record["files"].as_object()?.iter().map(|(p, v)| Some((p.clone(), (v[0].as_str().filter(|d| is_sha256(d))?.to_string(), v[1].as_str().filter(|i| is_sha(i))?.to_string())))).collect::<Option<_>>()?;
+        Some(Cache { digest: record["digest"].as_str().filter(|d| is_sha256(d))?.to_string(), files })
+    }
+    pub(super) fn cache_path(&self, project: &str) -> Option<PathBuf> { valid_project(project).then(|| self.journal.with_file_name("github-files").join(format!("{project}.json"))) }
+    /// Record the verified snapshot `commit` holds (the marker is made by the helper each time and is left out).
+    fn remember(&self, project: &str, commit: &str, digest: &str, staged: &BTreeMap<String, File>, desired: &Desired) {
+        let files: serde_json::Map<String, Value> = staged.iter().filter_map(|(p, f)| Some((p.clone(), json!([f.sha256, desired.get(p.as_str())?.0])))).collect();
+        if let Some(path) = self.cache_path(project) { let _ = self.write_private(&path, &json!({"commit": commit, "digest": digest, "files": files})); }
+    }
+    pub(super) fn forget(&self, project: &str) { if let Some(path) = self.cache_path(project) { let _ = fs::remove_file(path); } }
 
     /// The open conflict branches of a repository, by name and commit: (list, truncated).
     fn conflict_refs(&self, full: &str) -> Result<(Vec<(String, String)>, bool), String> {
@@ -303,10 +360,7 @@ impl Github {
 
     fn blob(&self, full: &str, id: &str, size: u64) -> Result<Vec<u8>, String> {
         let (status, r) = self.api("GET", &format!("/repos/{full}/git/blobs/{id}"), None)?;
-        if status != 200 || r["encoding"] != "base64" { return Err(format!("GitHub could not return a file ({status})")); }
-        let bytes = STANDARD.decode(r["content"].as_str().unwrap_or("").replace('\n', "")).map_err(|_| "Invalid GitHub response")?;
-        if bytes.len() as u64 != size || blob_id(&bytes) != id { return Err("A file from GitHub did not match its checksum; nothing was opened".into()); }
-        Ok(bytes)
+        blob_bytes(status, &r, id, size)
     }
     /// Fetch the latest snapshot into memory, verified against its manifest; the browser then reads it in chunks. Nothing local changes.
     /// `{project}` reads the repository bound to that project; `{repository_id}` (GH-04) reads one that is not linked yet, read-only, to open it
@@ -360,13 +414,24 @@ impl Github {
             if let Some(big) = wanted.iter().find(|w| w.1 > max) { return Err(format!("{} is larger than {} bytes, more than is read here", big.0, max)); }
         }
         let mut total = manifest_bytes.len(); let mut files = BTreeMap::new();
+        let mut plan: Vec<(&String, u64, &String, &String)> = Vec::new(); // path, size, SHA-256 of the manifest, blob id of the tree: everything is checked before any file is fetched
         for (path, size, digest) in &wanted {
             let (id, listed_size) = plain(path).ok_or_else(|| format!("{path} is missing from the repository"))?;
-            if listed_size != size || files.contains_key(path) { return Err(format!("{path} does not match the snapshot manifest")); }
+            if listed_size != size || plan.iter().any(|p| p.0 == path) { return Err(format!("{path} does not match the snapshot manifest")); }
             total = total.checked_add(*size as usize).filter(|t| *t <= MAX_TOTAL).ok_or("The snapshot is larger than 96 MiB")?;
-            let bytes = self.blob(&full, id, *size)?;
-            if sha256_hex(&bytes) != *digest { return Err(format!("{path} does not match the snapshot manifest; nothing was opened")); }
-            files.insert(path.clone(), bytes);
+            plan.push((path, *size, digest, id));
+        }
+        let mut rest = plan.as_slice();
+        while !rest.is_empty() { // overlapped requests per batch; the answers are verified in manifest order, so the first failure is the same as one by one
+            let (mut count, mut bytes) = (0, 0u64);
+            while count < rest.len().min(BATCH_FILES) && (count == 0 || bytes + rest[count].1 <= BATCH_BYTES) { bytes += rest[count].1; count += 1; }
+            let (batch, tail) = rest.split_at(count); rest = tail;
+            let paths: Vec<String> = batch.iter().map(|(_, _, _, id)| format!("/repos/{full}/git/blobs/{id}")).collect();
+            for ((path, size, digest, id), (status, answer)) in batch.iter().zip(self.api_many(&paths)?) {
+                let bytes = blob_bytes(status, &answer, id, *size)?;
+                if sha256_hex(&bytes) != **digest { return Err(format!("{path} does not match the snapshot manifest; nothing was opened")); }
+                files.insert((*path).clone(), bytes);
+            }
         }
         files.insert(SNAPSHOT.into(), manifest_bytes);
         let ignored: Vec<&String> = remote.keys().filter(|p| only.is_none() && !files.contains_key(*p) && p.as_str() != MARKER).take(20).collect();

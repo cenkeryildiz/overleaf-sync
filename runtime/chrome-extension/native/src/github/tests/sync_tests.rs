@@ -66,6 +66,82 @@ pub(super) const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{arti
     let g = fake.git.borrow(); assert_eq!(g.commits[&g.head].1, vec![first], "parent pinned to the head this computer knew");
     let _ = fs::remove_dir_all(dir);
 }
+/// What the browser does now: the manifest, then only the bytes `push_begin` asks for. Returns the paths whose bytes were sent.
+fn stage_needed(gh: &mut Github, files: &[(&str, &[u8])], n: u32) -> Result<Vec<String>, String> {
+    let listed = |f: &(&str, &[u8])| json!({"path": f.0, "size": f.1.len(), "sha256": hash(f.1)});
+    let manifest = json!({"digest": digest(n), "files": files.iter().map(listed).collect::<Vec<_>>(), "history": null, "pdf": null, "review": null}).to_string().into_bytes();
+    let mut all: Vec<(&str, &[u8])> = files.to_vec(); all.push((".latex-local/snapshot.json", &manifest));
+    let begun = gh.handle("github_push_begin", &json!({"project": P, "files": all.iter().map(listed).collect::<Vec<_>>()}))?;
+    let need: Vec<String> = begun["need"].as_array().expect("the helper says which files it needs").iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    for (path, bytes) in &all { if need.iter().any(|n| n == path) { for (i, chunk) in bytes.chunks(7).enumerate() { gh.handle("github_push_chunk", &json!({"path": path, "offset": i * 7, "data": STANDARD.encode(chunk)}))?; } } }
+    Ok(need)
+}
+#[test] fn a_second_save_sends_and_uploads_only_the_changed_file() {
+    let (mut gh, fake, dir) = bound();
+    assert_eq!(stage_needed(&mut gh, &BASE, 1).unwrap().len(), 3, "the first save needs every file (and the manifest)"); gh.handle("github_push_commit", &json!({})).unwrap();
+    let blobs = calls(&fake, "POST blobs");
+    let edited: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{book}\n"), BASE[1]];
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap(), [".latex-local/snapshot.json", "main.tex"], "figs/a.png is exactly what was saved: its bytes do not cross");
+    let r = gh.handle("github_push_commit", &json!({})).unwrap(); assert_eq!(r["pushed"], true);
+    assert_eq!(r["uploaded_bytes"], json!(edited[0].1.len() + gh_manifest_len(&edited, 2)), "only the sent bytes count");
+    assert_eq!(calls(&fake, "POST blobs") - blobs, 2, "the edited file and the new manifest are uploaded");
+    { let g = fake.git.borrow(); let tree = &g.trees[&g.commits[&g.head].0]; let id = |p: &str| tree.iter().find(|(q, _)| q == p).unwrap().1.clone();
+      assert_eq!((id("figs/a.png"), id("main.tex")), (blob_id(BASE[1].1), blob_id(edited[0].1)), "the unchanged file keeps its blob in the new tree"); }
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap(), Vec::<String>::new(), "nothing changed: no bytes at all");
+    assert_eq!(gh.handle("github_push_commit", &json!({})).unwrap()["unchanged"], true);
+    let more: [(&str, &[u8]); 3] = [("main.tex", edited[0].1), ("new.tex", b"new\n"), BASE[1]];
+    assert_eq!(stage_needed(&mut gh, &more, 3).unwrap(), [".latex-local/snapshot.json", "new.tex"], "a new file is sent, the others are not"); gh.handle("github_push_commit", &json!({})).unwrap();
+    gh.handle("github_pull", &json!({"project": P})).unwrap(); // the saved snapshot opens again, every file verified against the manifest
+    for (path, bytes) in more { let c = gh.handle("github_pull_read", &json!({"path": path, "offset": 0})).unwrap(); assert_eq!(STANDARD.decode(c["data"].as_str().unwrap()).unwrap(), bytes, "{path}"); }
+    let _ = fs::remove_dir_all(dir);
+}
+fn gh_manifest_len(files: &[(&str, &[u8])], n: u32) -> usize {
+    json!({"digest": digest(n), "files": files.iter().map(|f| json!({"path": f.0, "size": f.1.len(), "sha256": hash(f.1)})).collect::<Vec<_>>(), "history": null, "pdf": null, "review": null}).to_string().len()
+}
+#[test] fn without_a_matching_record_every_file_is_asked_for_and_a_page_that_sends_everything_still_works() {
+    let (mut gh, fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap();
+    let all = || -> usize { 3 }; // main.tex, figs/a.png, the manifest
+    let edited: [(&str, &[u8]); 2] = [("main.tex", b"x\n"), BASE[1]];
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap().len(), 2, "record in force"); gh.handle("github_push_abort", &json!({})).unwrap();
+    let mut journal = gh.read_journal(); let head = journal[P]["head"].clone(); journal[P]["head"] = json!("d".repeat(40)); gh.write_journal(&journal).unwrap();
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap().len(), all(), "a head this computer did not record: the record does not apply"); gh.handle("github_push_abort", &json!({})).unwrap();
+    journal[P]["head"] = head; gh.write_journal(&journal).unwrap();
+    fs::remove_file(gh.cache_path(P).unwrap()).unwrap();
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap().len(), all(), "no record: everything"); gh.handle("github_push_commit", &json!({})).unwrap();
+    assert!(gh.cache_path(P).unwrap().is_file(), "the save writes the record again");
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap(), Vec::<String>::new()); gh.handle("github_push_abort", &json!({})).unwrap();
+    gh.handle("github_unlink", &json!({"project": P})).unwrap(); assert!(!gh.cache_path(P).unwrap().exists(), "ending the link forgets the record");
+    let _ = (fake, fs::remove_dir_all(dir));
+}
+#[test] fn files_that_were_not_sent_must_still_be_known_at_commit_and_on_github() {
+    let (mut gh, fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap();
+    let edited: [(&str, &[u8]); 2] = [("main.tex", b"x\n"), BASE[1]];
+    stage_needed(&mut gh, &edited, 2).unwrap(); fs::remove_file(gh.cache_path(P).unwrap()).unwrap(); // the record vanished between the manifest and the commit
+    let before = calls(&fake, "POST blobs");
+    assert!(gh.handle("github_push_commit", &json!({})).unwrap_err().contains("record of the last save changed")); assert_eq!(calls(&fake, "POST blobs"), before, "nothing uploaded");
+    push(&mut gh, &BASE, 1).unwrap(); // (the full path rebuilds the record)
+    stage_needed(&mut gh, &edited, 2).unwrap(); // a partly sent file is still incomplete
+    gh.push.as_mut().unwrap().files.get_mut("figs/a.png").unwrap().bytes.push(1);
+    assert!(gh.handle("github_push_commit", &json!({})).unwrap_err().contains("Incomplete"));
+    // a blob the record names is gone from GitHub: the save fails closed, forgets the record, and the next save sends everything
+    stage_needed(&mut gh, &edited, 2).unwrap(); fake.force.borrow_mut().push(("POST trees".into(), (422, json!({})))); // GitHub does not know a blob the record names
+    assert!(gh.handle("github_push_commit", &json!({})).unwrap_err().contains("sends every file")); assert!(!gh.cache_path(P).unwrap().exists());
+    assert_eq!(stage_needed(&mut gh, &edited, 2).unwrap().len(), 3); assert_eq!(gh.handle("github_push_commit", &json!({})).unwrap()["pushed"], true);
+    let _ = fs::remove_dir_all(dir);
+}
+#[test] fn pull_fetches_many_files_in_batches_and_verifies_every_one() {
+    let (mut gh, fake, dir) = bound();
+    let files: Vec<(String, Vec<u8>)> = (0..200).map(|i| (format!("dir{}/f{i}.tex", i % 7), format!("file {i}\n").repeat(1 + i % 5).into_bytes())).collect();
+    let borrowed: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    push(&mut gh, &borrowed, 1).unwrap(); let before = calls(&fake, "GET blobs");
+    let r = gh.handle("github_pull", &json!({"project": P})).unwrap(); assert_eq!(r["files"].as_array().unwrap().len(), 201); // + manifest
+    assert_eq!(calls(&fake, "GET blobs") - before, 202, "marker, manifest and each file once");
+    for (path, bytes) in &files { let c = gh.handle("github_pull_read", &json!({"path": path, "offset": 0})).unwrap(); assert_eq!(STANDARD.decode(c["data"].as_str().unwrap()).unwrap(), *bytes, "{path}"); }
+    // all or nothing: one altered blob in the middle of a batch fails the whole pull and keeps nothing
+    let victim = blob_id(&files[100].1); fake.git.borrow_mut().blobs.get_mut(&victim).unwrap()[0] ^= 1;
+    assert!(gh.handle("github_pull", &json!({"project": P})).unwrap_err().contains("did not match")); assert!(gh.pulled.is_none());
+    let _ = fs::remove_dir_all(dir);
+}
 #[test] fn a_head_moved_by_someone_else_refuses_without_force_and_keeps_local_state() {
     let (mut gh, fake, dir) = bound(); push(&mut gh, &BASE, 1).unwrap(); let mine = fake.git.borrow().head.clone();
     *fake.race.borrow_mut() = true; // the other push lands between our read and our ref update
@@ -173,19 +249,16 @@ pub(super) const BASE: [(&str, &[u8]); 2] = [("main.tex", b"\\documentclass{arti
       let rows: Vec<(String, String)> = g.trees[&tree].iter().map(|(p, s)| (p.clone(), if p == MARKER { id.clone() } else { s.clone() })).collect(); g.trees.insert("3".repeat(40), rows); g.commits.insert("c".repeat(40), ("3".repeat(40), vec![head])); g.head = "c".repeat(40); }
     assert!(gh.handle("github_pull", &json!({"project": P})).unwrap_err().contains("different project")); let _ = fs::remove_dir_all(dir);
 }
-#[test] fn a_large_request_body_goes_through_a_private_file_and_arrives_intact() {
+#[test] fn a_large_request_body_arrives_intact_with_the_token_in_the_header_only() {
     let body = "x".repeat(2 * 1024 * 1024); let want = body.len();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || { use std::io::Read; let (mut s, _) = listener.accept().unwrap(); let mut got = Vec::new(); let mut buf = [0u8; 65536];
         loop { let n = s.read(&mut buf).unwrap(); got.extend_from_slice(&buf[..n]); let text = String::from_utf8_lossy(&got).to_string();
             if let Some((head, rest)) = text.split_once("\r\n\r\n") { if rest.len() >= want + 2 { s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap(); return (head.to_string(), rest.len()); } } } });
-    let before = fs::read_dir(std::env::temp_dir()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("latex-local-gh-")).count();
-    let (status, _) = Curl.call("POST", &format!("http://127.0.0.1:{port}/b"), Some("SECRET-TOKEN"), Some(&json!(body))).unwrap();
-    let (head, len) = server.join().unwrap(); assert_eq!(status, 201); assert!(head.contains("Authorization: Bearer SECRET-TOKEN") && len == want + 2); // the JSON string adds two quotes
-    let after = fs::read_dir(std::env::temp_dir()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("latex-local-gh-")).count();
-    assert!(after <= before, "the spool folder is removed");
+    let (status, _) = Ureq::new().call("POST", &format!("http://127.0.0.1:{port}/b?x=1"), Some("SECRET-TOKEN"), Some(&json!(body))).unwrap();
+    let (head, len) = server.join().unwrap(); assert_eq!(status, 201); assert!(head.contains("authorization: Bearer SECRET-TOKEN") || head.contains("Authorization: Bearer SECRET-TOKEN")); assert!(len == want + 2); // the JSON string adds two quotes
+    assert!(!head.lines().next().unwrap().contains("SECRET"), "the token is not in the request line");
 }
-
 #[test] fn the_public_review_log_travels_as_one_snapshot_member_and_comes_back_verified() {
     let (mut gh, _fake, dir) = bound();
     let files: [(&str, &[u8]); 2] = [("main.tex", b"text\n"), (REVIEW, b"{\"format\":\"latex-local-review\",\"version\":1,\"entries\":[]}")];

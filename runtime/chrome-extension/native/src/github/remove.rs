@@ -38,7 +38,7 @@ impl Github {
     /// End the link: the entry shrinks to its bumped generation, then a save staged for this project is dropped.
     fn end_link(&mut self, project: &str, journal: &mut Value) -> Result<(), String> {
         journal[project] = json!({"generation": generation(&journal[project]) + 1});
-        self.write_journal(journal)?;
+        self.write_journal(journal)?; self.forget(project);
         if self.push.as_ref().is_some_and(|s| s.project == project) { self.push = None; }
         Ok(())
     }
