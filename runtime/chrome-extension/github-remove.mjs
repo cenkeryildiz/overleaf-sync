@@ -63,7 +63,8 @@ export function removeDialog({ host, store, project, title, sync = null, done = 
     let info;
     try { info = await removal(host, project); }
     catch (error) { body.replaceChildren(el('p', { textContent: error.message }), button('Close', close)); return; }
-    const choices = info.plan.choices, first = choices.find(c => c.id === 'stop' && c.allowed) ?? choices[0]; // the choice that deletes nothing, when there is one
+    // user, 13 Dec 2026: a project deleted on GitHub is not kept here, so "Delete on GitHub and keep it here" is not offered (removeProject still accepts it)
+    const choices = info.plan.choices.filter(c => c.id !== 'github_keep'), first = choices.find(c => c.id === 'stop' && c.allowed) ?? choices[0]; // the choice that deletes nothing, when there is one
     const radios = choices.map(c => {
       const input = el('input', { type: 'radio', name: 'remove-choice', value: c.id, disabled: !c.allowed, checked: c === first, onchange: update });
       return el('div', {}, el('label', {}, input, ` ${c.label}`), ...(c.allowed ? [] : [el('div', { className: 'project-meta', textContent: c.why })]));

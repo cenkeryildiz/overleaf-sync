@@ -24,14 +24,16 @@ export async function findProjects(host, store) {
 }
 
 /**
- * Delete one listed repository on GitHub; the local project, if any, stays. The helper deletes only a linked repository, so an unlinked one is
- * linked first (no download) and the link is taken back when the deletion did not start. Owner and typed name are checked again by the helper.
+ * Delete one listed repository on GitHub, and its project on this computer too (user, 13 Dec 2026: a project saved to GitHub is not kept here
+ * once it is deleted there). The helper deletes only a linked repository, so an unlinked one is linked first (no download) and the link is taken
+ * back when the deletion did not start. Owner and typed name are checked again by the helper; the local copy goes only after GitHub confirms.
  */
-export async function deleteRow(host, row, typed) {
+export async function deleteRow(host, store, row, typed) {
   const { entry } = row, project = entry.project, { removal, removeProject } = await import('./github-remove.mjs');
   const linked = ['bound', 'deleting'].includes((await removal(host, project)).state);
   if (!linked) await host.github('adopt', { project, repository_id: entry.repository_id });
-  try { return await removeProject({ host, store: null, project, choice: 'github_keep', typed }); }
+  const here = (await store.list()).some(p => p.id === project);
+  try { return await removeProject({ host, store, project, choice: here ? 'github_delete' : 'github_keep', typed }); }
   catch (error) {
     if (!linked && (await removal(host, project).catch(() => null))?.state === 'bound') await host.github('unlink', { project }).catch(() => {});
     throw error;
@@ -109,8 +111,8 @@ export function githubProjects(store, native, host, go = id => location.assign('
     const [owner, name] = entry.full_name.split('/');
     if (row.action !== 'inspect' && login && owner.toLowerCase() === login.toLowerCase()) { // only the owner may delete; the helper checks again
       const typed = el('input', { type: 'text', placeholder: name, spellcheck: false, autocomplete: 'off', ariaLabel: `Type ${name} to delete it on GitHub` });
-      const confirm = el('div', { className: 'project-meta', hidden: true }, `Deletes the repository on GitHub for everyone. A copy on this computer stays. Type ${name} to confirm: `, typed,
-        act('Delete on GitHub', async () => { await deleteRow(host, row, typed.value); line.remove(); say(`Deleted ${entry.full_name} on GitHub.`); }),
+      const confirm = el('div', { className: 'project-meta', hidden: true }, `Deletes the repository on GitHub for everyone, and the project on this computer. Type ${name} to confirm: `, typed,
+        act('Delete', async () => { await deleteRow(host, store, row, typed.value); line.remove(); document.querySelector(`#chooser-list .project-row[data-project="${CSS.escape(entry.project)}"]`)?.remove(); say(`Deleted ${entry.full_name}.`); }),
         el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { confirm.hidden = true; } }));
       info.append(el('button', { type: 'button', className: 'ghost', textContent: 'Delete…', onclick: () => { confirm.hidden = false; typed.focus(); } }), confirm);
     }

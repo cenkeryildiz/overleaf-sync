@@ -144,9 +144,11 @@ test('deleting a listed repository links it only for the deletion, and takes tha
     if (op === 'delete') { if (refuse) throw Error('GitHub refused'); state = null; return { deleted: true }; }
     throw Error('unexpected ' + op);
   } };
-  const row = { entry: { project: Q, repository_id: 10, full_name: 'ada/paper' } };
-  await assert.rejects(deleteRow(host, row, 'wrong'), /exactly/); assert.equal(state, null, 'a wrong name: the temporary link is taken back');
-  refuse = true; await assert.rejects(deleteRow(host, row, 'paper'), /refused/); assert.equal(state, null);
-  refuse = false; assert.equal((await deleteRow(host, row, 'paper')).deletedOnGithub, true);
-  state = 'bound'; refuse = true; await assert.rejects(deleteRow(host, row, 'paper'), /refused/); assert.equal(state, 'bound', 'an existing link is never taken away');
+  const row = { entry: { project: Q, repository_id: 10, full_name: 'ada/paper' } }, noLocal = { list: async () => [] };
+  await assert.rejects(deleteRow(host, noLocal, row, 'wrong'), /exactly/); assert.equal(state, null, 'a wrong name: the temporary link is taken back');
+  refuse = true; await assert.rejects(deleteRow(host, noLocal, row, 'paper'), /refused/); assert.equal(state, null);
+  refuse = false; assert.equal((await deleteRow(host, noLocal, row, 'paper')).deletedOnGithub, true);
+  state = 'bound'; refuse = true; await assert.rejects(deleteRow(host, noLocal, row, 'paper'), /refused/); assert.equal(state, 'bound', 'an existing link is never taken away');
+  refuse = false; const removed = [], here = { list: async () => [{ id: Q }], remove: async id => { removed.push(id); } };
+  assert.equal((await deleteRow(host, here, row, 'paper')).removedHere, true); assert.deepEqual(removed, [Q], 'deleted on GitHub: the copy here goes too');
 });
