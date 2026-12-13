@@ -111,6 +111,31 @@ impl Folders {
         }
         path.strip_prefix("/Volumes").is_ok_and(|rel| rel.components().count() >= 2)
     }
+    /// Where an imported file is worked on. A .tex in its own folder: that folder, in place (`main` names the file). A .tex lying loose in
+    /// Downloads, Desktop, Documents or the home folder (whole folders too big to be a project): a new folder named after it beside it, holding a
+    /// copy; the original is not touched. A ZIP: a new empty folder named after it beside it, to unpack into; `source` grants the ZIP's folder for reading.
+    fn place(&mut self, file: &Path) -> Res<Value> {
+        let file = fs::canonicalize(file).map_err(|_| ("not_found", "File unavailable".to_string()))?;
+        let (Some(parent), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return fail("invalid", "Unsupported file") };
+        if !fs::symlink_metadata(&file).map_err(io_err)?.is_file() { return fail("invalid", "Choose a file"); }
+        let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext != "tex" && ext != "zip" { return fail("invalid", "Choose a .tex file or a ZIP project"); }
+        let general = parent == self.home || (parent.parent() == Some(self.home.as_path()) && ["Downloads", "Desktop", "Documents"].iter().any(|n| parent.ends_with(n)));
+        if ext == "tex" && !general {
+            let mut out = self.grant(parent)?; out["main"] = json!(file.to_str()); out["mode"] = json!("in_place"); return Ok(out);
+        }
+        let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && !s.starts_with('.')).unwrap_or("project");
+        let target = (1..=50).map(|n| parent.join(if n == 1 { stem.to_string() } else { format!("{stem} {n}") })).find(|p| fs::symlink_metadata(p).is_err())
+            .ok_or(("invalid", "Too many folders with this name next to the file".to_string()))?;
+        if !self.allowed(&target) { return fail("denied", "This file's folder cannot hold a project folder"); }
+        fs::create_dir(&target).map_err(io_err)?;
+        if ext == "tex" {
+            fs::copy(&file, target.join(name)).map_err(io_err)?;
+            let mut out = self.grant(&target)?; out["main"] = json!(target.join(name).to_str()); out["mode"] = json!("copy"); return Ok(out);
+        }
+        let source = self.grant(parent)?;
+        let mut out = self.grant(&target)?; out["mode"] = json!("zip"); out["source"] = source["root"].clone(); out["file"] = json!(name); Ok(out)
+    }
     fn grants(&self) -> Map<String, Value> {
         fs::read(&self.store).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
@@ -148,6 +173,13 @@ impl Folders {
     }
     fn run(&mut self, op: &str, value: &Value) -> Res<Value> {
         match op {
+            // Import from the Mac (user, 13 Dec 2026: work where the file is): the helper's own file dialog, then `place`
+            "folder_choose_file" => {
+                let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose file with prompt \"Choose a .tex file or a ZIP project\" of type {\"tex\", \"zip\"})"]).output()
+                    .map_err(|_| ("io", "File picker unavailable".to_string()))?;
+                if !picked.status.success() { return fail("denied", "File selection canceled"); }
+                self.place(Path::new(String::from_utf8_lossy(&picked.stdout).trim()))
+            },
             "folder_choose" => {
                 let picked = std::process::Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Choose your LaTeX project folder\")"]).output()
                     .map_err(|_| ("io", "Folder picker unavailable".to_string()))?;
@@ -308,6 +340,20 @@ impl Folders {
             self.call("folder_write_commit", json!({"token": token, "before": before, "hash": format!("{:x}", Sha256::digest(bytes))}))
         }
         fn temps(&self) -> usize { fs::read_dir(&self.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".latex-local-")).count() }
+    }
+    #[test]
+    fn an_imported_file_is_worked_on_where_it_is() {
+        let mut rig = rig("place"); let home = rig.base.join("home");
+        let own = home.join("Papers/thesis"); fs::create_dir_all(&own).unwrap(); fs::write(own.join("main.tex"), "x").unwrap();
+        let r = rig.folders.place(&own.join("main.tex")).unwrap(); assert_eq!((r["mode"].as_str(), r["path"].as_str()), (Some("in_place"), own.to_str()));
+        fs::write(rig.root.join("main.tex"), "loose").unwrap(); // rig.root is home/Downloads
+        let r = rig.folders.place(&rig.root.join("main.tex")).unwrap(); assert_eq!(r["mode"], "copy");
+        assert_eq!(fs::read_to_string(rig.root.join("main/main.tex")).unwrap(), "loose"); assert!(rig.root.join("main.tex").exists(), "the original stays");
+        assert_eq!(rig.folders.place(&rig.root.join("main.tex")).unwrap()["path"], json!(rig.root.join("main 2").to_str()), "a taken name gets 2");
+        fs::write(rig.root.join("paper.zip"), "PK").unwrap();
+        let z = rig.folders.place(&rig.root.join("paper.zip")).unwrap(); assert_eq!((z["mode"].as_str(), z["file"].as_str()), (Some("zip"), Some("paper.zip")));
+        assert!(rig.root.join("paper").is_dir() && z["source"].is_string());
+        fs::write(rig.root.join("notes.txt"), "n").unwrap(); assert!(rig.folders.place(&rig.root.join("notes.txt")).is_err());
     }
     #[test]
     fn temporary_copy_is_written_granted_replaced_and_removed_only_whole() {

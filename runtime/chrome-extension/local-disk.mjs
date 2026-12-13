@@ -113,8 +113,8 @@ export async function connect(api) {
     });
   }
 
-  async function createLocal(native, name, resources, main, compiler, folders) {
-    const dir = await chooseDirectory();
+  async function createLocal(native, name, resources, main, compiler, folders, given = null) {
+    const dir = given ?? await chooseDirectory();
     return locked('bind', async () => {
       for (const candidate of await all()) if (await same(candidate.dir, dir)) throw Error('This folder is already linked. Open its existing project instead.');
       // Check every destination before making the browser recovery or the first disk file.
@@ -192,6 +192,22 @@ export async function connect(api) {
       await put(link);
     }),
     status: text => linked.has(location.hash.slice(1)) ? text.replace('Saved in this browser', 'Saved to your project folder') : text,
+    /**
+     * Import from the Mac through the helper's file dialog (user, 13 Dec 2026: work where the file is, no folder question). A .tex opens its
+     * folder in place (or a new folder beside it holding a copy, when it lies loose in Downloads and similar); a ZIP unpacks into a new folder
+     * beside it. Resolves the project id, undefined when the person cancels, or null without the helper (the browser's own import is used).
+     */
+    async importNative(native) {
+      const host = await helper(); let picked;
+      try { picked = await host.folder('choose_file'); }
+      catch (error) { if (/cancel/i.test(error.message) && !error.lost) return undefined; if (error.lost || !error.kind) return null; throw error; }
+      const dir = nativeRoot(host, picked.root, picked.name, picked.path);
+      if (picked.mode !== 'zip') return openFolder(dir, native, picked.main);
+      const zip = await (await nativeRoot(host, picked.source, '', '').getFileHandle(picked.file)).getFile();
+      const read = await readProject([new File([zip], picked.file)]); read.main = pickMain(read.resources);
+      if (!read.main) throw Error('The ZIP needs a supported text .tex main document');
+      return createLocal(native, picked.name, read.resources, read.main, 'pdflatex', read.folders || [], dir);
+    },
     create: (destination, ...args) => destination === 'github' ? createGitHub(...args) : createLocal(...args),
     // Temporary Mac copies of GitHub projects (user, 13 Dec 2026): the helper wrote the files into ~/Library/Caches/LaTeX Local/projects/<id>.
     /** Link the project `id` to the folder the helper just wrote; `originals` are the exact bytes written, so no file is read back. */

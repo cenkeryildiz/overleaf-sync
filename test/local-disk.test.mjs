@@ -387,3 +387,4 @@ test('a new project saved to GitHub needs no second screen: the repository takes
   assert.equal(records.get('g1').temp, true); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'hi', 'the files are in the temporary Mac folder');
   assert.deepEqual(removed, []);
 });
+

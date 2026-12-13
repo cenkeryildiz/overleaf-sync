@@ -210,7 +210,11 @@
         next.onclick = () => { if (!next.disabled) { at = Math.min(steps.length - 1, at + 1); show(); } };
         form.addEventListener('keydown', event => { if (event.key === 'Enter' && !next.hidden && event.target.tagName !== 'BUTTON') { event.preventDefault(); next.click(); } }); // Enter moves on; on the name step it submits
         blankCard.button.onclick = () => open('blank');
-        if (importCard) importCard.button.onclick = () => open('import');
+        // With the helper, Import works where the file is: no steps and no folder question (local-disk.mjs importNative); otherwise the steps below
+        if (importCard) importCard.button.onclick = async () => {
+          try { const id = await globalThis.overleafLocalDisk.importNative(bundled); if (id === null) open('import'); else if (id) location.assign('/recovery/native-workspace.html#' + id); }
+          catch (error) { report(error.message, true); }
+        };
         input.onchange = async () => {
           next.disabled = true; imported = undefined;
           try {
