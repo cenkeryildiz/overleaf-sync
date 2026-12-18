@@ -284,7 +284,7 @@ function facade(ctx) {
       claimed.delete(session);
       const c = epochs.get(session), adopt = run('collab.p2p_adopt', { hasClaim: !!c, epoch: c?.epoch, ctxEpoch: ctx.epoch, key: c?.key, me: ctx.identity.key, replicaDocs: replica.docs.size }); // throws when the coordinator proved nothing
       if (adopt.refuse) { await session.send({ t: 'member', epoch: ctx.claim }).catch(() => {}); throw Error(adopt.refuse); }
-      if (adopt.catchUp) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged); }
+      if (adopt.catchUp) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged, result.forked); }
       ctx.epoch = c.epoch; ctx.claim = c;
       replica.track(session, docs);
     };

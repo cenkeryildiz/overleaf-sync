@@ -87,6 +87,9 @@ pub fn call(group: &str, op: &str, a: &Value) -> crate::Output {
         // longer reaches back to its head) | diverged (its head is not an entry of ours: a fork) | fill from index `from`.
         ("replica", "plan") => {
             let (theirs_v, v) = (nat(&a["theirs"]["v"]).unwrap_or(0), nat(&a["v"]).unwrap_or(0));
+            // Same version, another head: a fork (S4-06), not "nothing to send". A coordinator further ahead cannot be checked from its head alone.
+            let head = a["ids"].as_array().and_then(|l| l.last()).and_then(Value::as_str);
+            if theirs_v == v && head.is_some() && head != a["theirs"]["at"].as_str() { return ok(json!({"action": "diverged"})); }
             if theirs_v >= v { return ok(json!({"action": "skip"})); }
             let first = nat(&a["first"]).unwrap_or(v + 1) as i64;
             let i = theirs_v as i64 - first + 1;
@@ -214,6 +217,9 @@ mod tests {
         assert_eq!(tree(json!({"kind": "doc", "path": "m.tex"}))["join"], "m.tex");
         let plan = |theirs_v: u64, at: &str, v: u64, first: Value, ids: Value| t("replica_plan", json!({"theirs": {"v": theirs_v, "at": at}, "v": v, "first": first, "base": "b0", "ids": ids})).unwrap();
         assert_eq!(plan(5, "x", 5, json!(1), json!([]))["action"], "skip");
+        assert_eq!(plan(4, "i4", 4, json!(1), json!(["i1", "i2", "i3", "i4"]))["action"], "skip");
+        assert_eq!(plan(4, "other", 4, json!(1), json!(["i1", "i2", "i3", "i4"]))["action"], "diverged"); // same version, another head
+        assert_eq!(plan(6, "other", 4, json!(1), json!(["i1", "i2", "i3", "i4"]))["action"], "skip");
         assert_eq!(plan(2, "i2", 4, json!(1), json!(["i1", "i2", "i3", "i4"])), json!({"action": "fill", "from": 2}));
         assert_eq!(plan(2, "other", 4, json!(1), json!(["i1", "i2", "i3", "i4"]))["action"], "diverged");
         assert_eq!(plan(1, "i1", 4, json!(3), json!(["i3", "i4"]))["action"], "refused");

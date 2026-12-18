@@ -470,6 +470,7 @@ try {
       });
       lanEvents.onAccess = () => { for (const listener of shareWatch) void listener(); };
       onSharing.push(lanEvents.onAccess);
+      lanEvents.onFork = (paths, forked = []) => import('/extension/copy-merge.mjs').then(m => m.offerFork(context, forked)).catch(error => console.warn('[copy] fork card unavailable:', error.message)); // S4-06: this group's text after a room split
       if (joined) import('/extension/copy-merge.mjs').then(m => m.offer(context, joined)).catch(error => console.warn('[copy] merge-back unavailable:', error.message)); // SU-11: offline changes of a copy of this room
       if (history.available) history.all('suggestions').then(waiting => { if (waiting.length) return context.suggestions(); }).catch(() => {});
     }

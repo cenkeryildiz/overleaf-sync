@@ -63,10 +63,10 @@ export class Replica {
   /**
    * Handover catch-up, before joinSession resumes on a new coordinator (its beforeAdopt hook): for every document where this
    * member holds confirmed entries the coordinator lacks, and the coordinator's head is one of ours, send them ('fill').
-   * Returns { filled, refused, diverged } paths. The coordinator accepts fills only while it has committed nothing of its own.
+   * Returns { filled, refused, diverged } paths, and `forked`: [{path, text}] this member's text of each diverged document. The coordinator accepts fills only while it has committed nothing of its own.
    */
   async catchUp(session) {
-    const out = { filled: [], refused: [], diverged: [] };
+    const out = { filled: [], refused: [], diverged: [], forked: [] };
     const ask = async path => { const reply = this.#wait(`doc\0${path}`); await session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); return reply; };
     await Promise.all([...this.docs].map(async ([path, d]) => {
       const theirs = await ask(path);
@@ -74,7 +74,7 @@ export class Replica {
       const plan = run('collab.replica_plan', { theirs: { v: theirs.v, at: theirs.at }, v: d.v, first: d.log[0]?.v ?? null, base: d.base ?? null, ids: d.log.map(e => e.id) });
       if (plan.action === 'skip') return;
       if (plan.action === 'refused') { out.refused.push(path); return; } // our log no longer reaches back to their head
-      if (plan.action === 'diverged') { out.diverged.push(path); return; } // their head is not an entry of ours: a fork
+      if (plan.action === 'diverged') { out.diverged.push(path); out.forked.push({ path, text: d.text }); return; } // their head is not an entry of ours: a fork; our text is kept for the merge card (S4-06)
       const i = plan.from; // index of our entry right after their head
       const filled = this.#wait(`fill\0${path}`);
       await session.send({ t: 'update', k: 'fill', path, entries: d.log.slice(i) }).catch(() => {});

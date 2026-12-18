@@ -61,6 +61,27 @@ export async function offer(context, joined, store = globalThis.overleafLocalPro
   openPanel('offline', 'Your offline changes').body.replaceChildren(...found.map(item => section(context, store, item)));
 }
 
+/**
+ * S4-06: an internet room split while people were apart, and this member's group edited the same files as the room's. `forked` ([{path, text}])
+ * is this group's text of those files, kept in this tab only. The card is the copy card above with no stored base: the merge plan sees every file
+ * as changed on both sides, so identical text needs nothing and differing text keeps both versions (the room's file, and this group's beside it).
+ */
+const NO_BASE = '0'.repeat(64); // matches no real digest
+export async function offerFork(context, forked) {
+  const differs = forked.filter(f => typeof f?.text === 'string' && f.text !== context.text(f.path));
+  if (!differs.length) return;
+  const mine = await describe(differs.map(f => ({ path: f.path, content: f.text }))), room = Object.fromEntries(differs.map(f => [f.path, { sha256: NO_BASE, text: context.text(f.path) ?? '' }]));
+  const { changes } = run('ot.copy_changes', { base: room, mine: mine.side }); // shown against the room's text now
+  const item = { fork: true, name: 'Your group’s version', record: { base: Object.fromEntries(differs.map(f => [f.path, { sha256: NO_BASE }])) }, shown: room, mine, changes };
+  openPanel('offline', 'The room split').body.replaceChildren(section(context, null, item));
+}
+function download(item) {
+  for (const [path, bytes] of item.mine.bytes) {
+    const a = el('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'text/plain' })), download: path.split('/').pop() }); a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  }
+}
+
 const summary = c => c.kind === 'edited' ? `+${c.added} −${c.removed} lines` : c.kind;
 /** Base text against the copy's text: the differing middle, cut to what a panel can show. */
 function between(before = '', after = '') {
@@ -75,14 +96,15 @@ function section(context, store, item) {
     const slot = el('div'); let shown = false;
     const open = el('button', { type: 'button', className: 'olx-more', textContent: `${row.path} · ${summary(row)}`, 'aria-expanded': 'false', onclick: () => {
       shown = !shown; open.setAttribute('aria-expanded', String(shown)); if (!shown) return slot.replaceChildren();
-      const before = item.record.base[row.path], after = item.mine.side[row.path];
+      const before = (item.shown ?? item.record.base)[row.path], after = item.mine.side[row.path];
       if ((before && !('text' in before)) || (after && !('text' in after))) return slot.replaceChildren(el('p', { className: 'olx-note', textContent: 'This is not a text file, so no lines are shown.' }));
       const one = between(before?.text, after?.text);
-      slot.replaceChildren(change(one), el('p', { className: 'olx-note', textContent: `Removed lines (−) were in the room version you took; added lines (+) are in your copy.${one.cut ? ' A long difference is shown cut.' : ''}` }));
+      slot.replaceChildren(change(one), el('p', { className: 'olx-note', textContent: `${item.fork ? 'Removed lines (−) are in the room now; added lines (+) are in your group’s version.' : 'Removed lines (−) were in the room version you took; added lines (+) are in your copy.'}${one.cut ? ' A long difference is shown cut.' : ''}` }));
     } });
     return el('div', {}, open, slot);
   });
-  const keep = action('Keep separate', 'quiet', async () => {
+  const keep = item.fork ? action('Dismiss', 'quiet', () => { say(['Dismissed. The room keeps its version; your group’s version was not merged.']); finished(); }, 'Dismiss your group’s version')
+    : action('Keep separate', 'quiet', async () => {
     try { await store.setMeta(item.project, KEY, { ...item.record, declined: item.key }); say(['Left as it is. Your copy stays separate, and you will not be asked again for these changes.']); finished(); }
     catch (error) { say([error.message], true); }
   }, `Keep ${item.name} separate from the room`);
@@ -90,11 +112,14 @@ function section(context, store, item) {
     keep.disabled = go.disabled = true; say(['Merging…']);
     try { say(await bring(context, store, item)); finished(); } catch (error) { say([error.message], true); keep.disabled = go.disabled = false; }
   }, `Merge the offline changes of ${item.name} into the room`);
+  const save = item.fork ? action('Download my version', 'quiet', () => download(item), 'Download your group’s version of these files') : null;
   const finished = () => { keep.hidden = go.hidden = true; };
+  const files = `${item.changes.length} file${item.changes.length === 1 ? '' : 's'}`;
   return el('section', {}, el('h3', { textContent: item.name }),
-    el('p', { className: 'olx-note', textContent: `${item.changes.length} file${item.changes.length === 1 ? '' : 's'} changed in this copy since you took it from this room. They are not in the room yet.` }), ...rows,
+    el('p', { className: 'olx-note', textContent: item.fork ? `This room split while people were apart, and ${files} differ between your group and the room. The room now shows its version; yours is held only in this tab until you merge, download or dismiss it.`
+      : `${files} changed in this copy since you took it from this room. They are not in the room yet.` }), ...rows,
     el('p', { className: 'olx-note', textContent: 'Merging adds them as ordinary edits on top of what the room has now. Where someone changed the same part, both versions are kept.' }),
-    result, el('div', { className: 'olx-suggest-row' }, el('div', { className: 'olx-glass olx-acts' }, keep, go)));
+    result, el('div', { className: 'olx-suggest-row' }, el('div', { className: 'olx-glass olx-acts' }, ...(save ? [save] : []), keep, go)));
 }
 
 /**
@@ -111,7 +136,7 @@ async function bring(context, store, item) {
     : op.kind === 'edit' ? { kind: 'text', path: op.path, text: op.text } : { kind: 'remove', from: op.from });
   for (const op of ops) if (op.kind === 'text' && context.text(op.path) !== room.side[op.path]?.text) throw Error(`${op.path} changed while the merge was prepared. Nothing was applied; merge again`);
   await context.applyIncoming(ops);
-  await store.setMeta(item.project, KEY, { ...item.record, base: kept(item.mine.side), declined: null, at: Date.now() }).catch(() => {}); // the merge is done either way
+  if (!item.fork) await store.setMeta(item.project, KEY, { ...item.record, base: kept(item.mine.side), declined: null, at: Date.now() }).catch(() => {}); // the merge is done either way
   const names = list => list.map(path => `“${path}”`).join(', '), edits = ops.filter(op => op.kind !== 'remove').length;
   const both = plan.conflicts.filter(c => c.kind === 'both-changed'), alone = plan.conflicts.filter(c => c.kind === 'changed-deleted');
   return [ops.length ? `Brought into the room: ${edits} file${edits === 1 ? '' : 's'} added or changed${ops.length > edits ? `, ${ops.length - edits} removed` : ''}.` : 'The room already holds these changes.',

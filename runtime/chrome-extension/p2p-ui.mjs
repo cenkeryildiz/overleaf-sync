@@ -155,7 +155,7 @@ export async function joinInternet({ link, passcode, username, events, offerReop
     onLost: (reason, info) => events.onLost?.(reason, { ...info, continueHere: info.reopen ? () => room.continueHere() : undefined }),
     onTransferOffer: offer => offerBanner(room, offer), onMembers: () => panelEvents.render?.(),
     onRole: role => { events.onRole?.(role); panelEvents.render?.(); }, onRemoved: () => events.onEnd?.('The owner removed you from this room'),
-    onFork: paths => events.onFork?.(paths),
+    onFork: (paths, forked) => events.onFork?.(paths, forked),
     onPath: (path, why) => { onStatus(pathText(path, why)); events.onPath?.(path, why); panelEvents.render?.(); } };
   let room;
   try { room = await joinInternetRoom({ link, passcode, username, events: wrapped }); }
