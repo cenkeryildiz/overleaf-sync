@@ -24,11 +24,15 @@ impl Github {
         let branch = repo["default_branch"].as_str().filter(|b| branch_ok(b)).ok_or("GitHub did not name the repository's main branch")?;
         Ok((full.to_string(), branch.to_string()))
     }
-    /// The marker of a repository's default branch: None when it has none (not a LaTeX Local repository) or cannot be read.
+    /// The marker a repository's contents answer carries: None when there is none (not a LaTeX Local repository) or it cannot be read.
+    fn marker_in(status: u16, content: &Value) -> Option<Value> {
+        if status != 200 || content["size"].as_u64().is_none_or(|n| n > MARKER_MAX) { return None; }
+        content["content"].as_str().and_then(|c| STANDARD.decode(c.replace('\n', "")).ok()).and_then(|b| serde_json::from_slice(&b).ok())
+    }
+    /// The marker of a repository's default branch (see `marker_in`).
     fn marker_of(&self, full: &str) -> Result<Option<Value>, String> {
         let (status, content) = self.api("GET", &format!("/repos/{full}/contents/{MARKER}"), None)?;
-        if status != 200 || content["size"].as_u64().is_none_or(|n| n > MARKER_MAX) { return Ok(None); }
-        Ok(content["content"].as_str().and_then(|c| STANDARD.decode(c.replace('\n', "")).ok()).and_then(|b| serde_json::from_slice(&b).ok()))
+        Ok(Self::marker_in(status, &content))
     }
 
     /// Repositories of the account and those it collaborates on that carry a LaTeX Local marker, with what the marker says. Nothing is opened or linked.
@@ -37,10 +41,15 @@ impl Github {
         for page in 1..=PAGES {
             let (status, list) = self.api("GET", &format!("/user/repos?affiliation=owner,collaborator&sort=pushed&per_page=100&page={page}"), None)?;
             let list = list.as_array().filter(|_| status == 200).ok_or_else(|| format!("GitHub could not list your repositories ({status})"))?;
+            let mut repos = Vec::new();
             for repo in list {
                 let (Some(id), Some(full)) = (repo["id"].as_u64(), repo["full_name"].as_str().filter(|f| parts(f).is_ok())) else { continue };
-                listed += 1; if !seen.insert(id) { continue; }
-                let Some(marker) = self.marker_of(full)? else { continue };
+                listed += 1; if seen.insert(id) { repos.push((id, full, repo)); }
+            }
+            // the page's marker requests overlap (api_many: bounded, answers in the listing's order), so 200 repositories take seconds, not minutes
+            let paths: Vec<String> = repos.iter().map(|(_, full, _)| format!("/repos/{full}/contents/{MARKER}")).collect();
+            for ((id, full, repo), (status, content)) in repos.into_iter().zip(self.api_many(&paths)?) {
+                let Some(marker) = Self::marker_in(status, &content) else { continue };
                 let (state, project) = marker_state(&marker);
                 if state == "none" { continue; }
                 found.push(json!({"repository_id": id, "full_name": full, "private": repo["private"] == true, "pull": repo["permissions"]["pull"] != false, "push": repo["permissions"]["push"] != false, "marker": state, "project": project}));

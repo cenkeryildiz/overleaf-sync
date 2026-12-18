@@ -59,9 +59,12 @@ impl Ureq {
 impl Http for Ureq {
     fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> { self.send(method, url, token, body) }
     fn get_many(&self, urls: &[String], token: Option<&str>) -> Vec<Result<(u16, Value), String>> {
-        in_parallel(urls, PARALLEL, |url| self.send("GET", url, token, None), |answer| !matches!(answer, Ok((200, _))))
+        in_parallel(urls, PARALLEL, |url| self.send("GET", url, token, None), stops)
     }
 }
+/// Whether a batch should stop asking after this answer: a failure or a refusal (sign-in, limit, server) does; a plain 404 (a repository without
+/// a marker, a file that is gone) is an answer like any other, so discovery over 200 repositories keeps its overlap.
+fn stops(answer: &Result<(u16, Value), String>) -> bool { !matches!(answer, Ok((status, _)) if *status < 400 || *status == 404) }
 /// `work` over every item with at most `limit` running at once; results in the items' order. After an item for which `bad` is true, the items not
 /// started yet are skipped (their slot says "Stopped"), so a failing batch does not go on asking.
 fn in_parallel<T: Sync, R: Send>(items: &[T], limit: usize, work: impl Fn(&T) -> Result<R, String> + Sync, bad: impl Fn(&Result<R, String>) -> bool + Sync) -> Vec<Result<R, String>> {
@@ -302,7 +305,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     use super::*;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     #[derive(Default)] struct Fake { log: RefCell<Vec<String>>, repos: RefCell<HashMap<String, Value>>, files: RefCell<HashMap<String, String>>, tokens: RefCell<Vec<String>>, polls: RefCell<u32>, lose_create: RefCell<bool>,
-        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People>, removal: RefCell<remove_tests::Removal> }
+        git: RefCell<Git>, lose: RefCell<Vec<String>>, force: RefCell<Vec<(String, (u16, Value))>>, race: RefCell<bool>, tamper: RefCell<bool>, people: RefCell<people_tests::People>, removal: RefCell<remove_tests::Removal>, batches: RefCell<Vec<usize>> }
     struct H(Rc<Fake>); struct S(Rc<RefCell<Option<String>>>);
     impl Store for S { fn get(&self) -> Option<String> { self.0.borrow().clone() } fn set(&self, v: &str) -> Result<(), String> { *self.0.borrow_mut() = Some(v.into()); Ok(()) } fn delete(&self) { *self.0.borrow_mut() = None; } }
     /// The Git Data API of the repository ada/thesis: blobs, trees, commits and one branch, with the faults the tests inject.
@@ -358,6 +361,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
     }
     fn full_name(key: &str, repo: &Value) -> String { repo["full_name"].as_str().map(String::from).unwrap_or_else(|| if key.contains('/') { key.into() } else { format!("ada/{key}") }) }
     impl Http for H {
+        fn get_many(&self, urls: &[String], token: Option<&str>) -> Vec<Result<(u16, Value), String>> { self.0.batches.borrow_mut().push(urls.len()); urls.iter().map(|url| self.call("GET", url, token, None)).collect() }
         fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, Value), String> {
             let f = &self.0; f.log.borrow_mut().push(format!("{method} {url}"));
             let authed = token.is_some_and(|t| f.tokens.borrow().last().map(String::as_str) == Some(t));
@@ -537,6 +541,10 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key
         let started = std::time::Instant::now(); let answers = http.get_many(&urls, Some("T")); let took = started.elapsed();
         assert!(answers.iter().all(|a| matches!(a, Ok((200, _)))) && answers.len() == 12);
         drop(http); let (_, peak) = server.join().unwrap(); assert!(peak > 1 && peak <= PARALLEL, "overlapped but bounded: {peak}"); assert!(took < Duration::from_millis(12 * 40), "faster than one by one: {took:?}");
+    }
+    #[test] fn a_batch_goes_on_after_a_404_but_stops_on_refusals_and_failures() {
+        assert!(!stops(&Ok((200, json!({})))) && !stops(&Ok((404, json!({})))));
+        assert!(stops(&Ok((401, json!({})))) && stops(&Ok((403, json!({})))) && stops(&Ok((429, json!({})))) && stops(&Ok((502, json!({})))) && stops(&Err("down".into())));
     }
     #[test] fn a_tls_handshake_that_cannot_be_trusted_fails_as_unreachable_and_never_sends_the_token() {
         use std::io::Read;
