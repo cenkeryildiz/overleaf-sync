@@ -1024,7 +1024,7 @@ try {
         bar = document.createElement('div'); bar.className = 'olx-disk-missing'; bar.setAttribute('role', 'alert');
         bar.append(Object.assign(document.createElement('span'), { textContent: `${gone.join(', ')} ${one ? 'was' : 'were'} deleted from the project folder. This tab still has ${one ? 'it' : 'them'}.` }),
           act(one ? 'Put it back' : 'Put them back', async () => { await disk.restore(project.id, gone); status('Saved to your project folder.'); await check(); }),
-          act('Remove from project', async () => { await disk.forget(project.id, gone); location.reload(); }));
+          act('Remove from project', async () => { await disk.forget(project.id, gone); try { for (const key of ['doc.open_id.', 'open-tabs:']) localStorage.removeItem(key + clientProject); } catch { /* not kept */ } location.reload(); })); // the editor reopens the last document: a removed one leaves it blank
         document.body.append(bar);
       } catch (error) { console.warn('[disk] check:', error.message); }
       finally { checking = false; }
