@@ -140,6 +140,11 @@ export function githubSync({ host, project, store, snapshot, apply = null, room 
     },
     stop() { stopped = true; timers.clear(timer); abort?.abort(); },
     state,
+    /** True while GitHub may lack this project's current state: nothing unsaved is recorded, or the page's full snapshot equals GitHub's digest. Never throws (unknown counts as unsaved). */
+    async pending() {
+      if (!record) return true; if (record.since === null) return false;
+      try { const entry = (await host.github('status')).projects?.find(p => p.project === project); return entry?.digest !== (await buildSnapshot(await snapshot())).digest; } catch { return true; }
+    },
     get queue() { return record; },
     get idle() { return chain; },
   };

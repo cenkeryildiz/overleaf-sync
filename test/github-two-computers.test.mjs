@@ -156,7 +156,7 @@ test('GH-08: "this computer only" never deletes the repository, and a deletion b
   await assert.rejects(removeProject({ host: b.host, store: storeB, project: ID, choice: 'github_delete', typed: 'thesis', zip, sync: b }), /Only ada/); assert.equal(zipped.length, 0, 'refused before anything changed'); assert.equal(storeB.removed.length, 0);
   await removeProject({ host: b.host, store: storeB, project: ID, choice: 'computer', zip, sync: b });
   assert.deepEqual([repo.deleted ?? false, storeB.removed, zipped.length, b.host.state.projects.length], [false, [ID], 1, 0], 'B is gone here, GitHub is not deleted'); assert.equal(storeA.all.has(ID), true);
-  assert.equal(repo.commits, 1); a.edit('main.tex', 'A goes on\n'); await a.saveNow(); assert.equal(repo.commits, 2, 'A still saves after B removed its copy');
+  assert.equal(repo.commits, 1); a.edit('main.tex', 'A goes on\n'); assert.equal(await a.pending(), true, 'an edit GitHub lacks'); await a.saveNow(); assert.equal(repo.commits, 2, 'A still saves after B removed its copy'); assert.equal(await a.pending(), false, 'saved');
   // A: wrong name sends nothing; a failed ZIP stops everything; the right name deletes on GitHub and keeps both local copies
   await assert.rejects(removeProject({ host: a.host, store: storeA, project: ID, choice: 'github_keep', typed: 'Thesis', zip, sync: a }), /exactly/); assert.equal(repo.deleted, undefined);
   await assert.rejects(removeProject({ host: a.host, store: storeA, project: ID, choice: 'github_keep', typed: 'thesis', zip: async () => { throw Error('ZIP failed'); }, sync: a }), /ZIP failed/); assert.equal(repo.deleted, undefined, 'a failed copy stops before GitHub is asked');

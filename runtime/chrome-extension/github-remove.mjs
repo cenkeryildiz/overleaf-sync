@@ -48,10 +48,11 @@ export async function zipCopy(store, project, title = 'project') {
 
 /** True when this linked project holds changes GitHub does not have, by the saver's own queue record (github-sync.mjs, key `github`): `since` is set by the
  *  first unsaved change (and on reopening, until a save proves nothing is missing) and cleared only by a save GitHub confirmed. No record: unknown, so warn. */
-export async function unsavedChanges(host, store, project) {
+export async function unsavedChanges(host, store, project, sync = null) {
   const entry = (await host.github('status')).projects?.find(p => p.project === project && p.state === 'bound');
   if (!entry) return false;
-  const record = await store.getMeta(project, 'github').catch(() => null);
+  if (sync?.linked && sync.pending) return sync.pending(); // the open page's saver compares its full snapshot with GitHub
+  const record = await Promise.resolve(store.getMeta?.(project, 'github')).catch(() => null);
   return !record || record.since != null;
 }
 
@@ -78,7 +79,7 @@ export async function removeProject({ host, store, project, choice, typed = '', 
   if (!picked?.allowed) throw Error(picked?.why || 'Choose one of the options');
   const github = choice.startsWith('github_');
   if (github) run('github.remove_confirm', { typed, name: info.name });
-  if (choice === 'computer' && info.linked && !discard && await unsavedChanges(host, store, project)) throw Object.assign(Error('This project has changes that are not on GitHub yet'), { kind: 'unsaved' });
+  if (choice === 'computer' && info.linked && !discard && await unsavedChanges(host, store, project, sync)) throw Object.assign(Error('This project has changes that are not on GitHub yet'), { kind: 'unsaved' });
   if (zip) await zip(); // nothing has changed yet: a failed copy stops here
   if (github) { await host.github('delete', { project, confirm: typed }); await sync?.end(); }
   else if (info.linked) { await host.github('unlink', { project }); await sync?.end(); }
