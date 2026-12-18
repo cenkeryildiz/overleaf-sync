@@ -11,6 +11,8 @@ export function pickMain(files) {
   const tex = files.filter(f => typeof f.content === 'string' && /\.tex$/i.test(f.path)), depth = f => f.path.split('/').length;
   return (tex.find(f => f.path === 'main.tex') ?? tex.filter(f => /^[^%\n]*\\documentclass/m.test(f.content) && /\\begin\s*\{document\}/.test(f.content)).sort((x, y) => depth(x) - depth(y))[0] ?? tex[0])?.path;
 }
+/** True when the bytes start with a UTF-8 byte order mark. A text file keeps it as `bom: true` beside its BOM-less content (folder stamps, ZIP and file imports, GitHub pulls). */
+export const hasBom = bytes => bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191;
 export const digest = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(n => n.toString(16).padStart(2, '0')).join('');
 export function bytesOf(file, stamp = {}) {
   if (typeof file.content !== 'string') return Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
@@ -112,7 +114,7 @@ export async function stampsFor(resources, originals, hashes) {
     const text = typeof resource.content === 'string' ? resource.content : '';
     const hash = await digest(bytes);
     if (hashes?.get(resource.path) && hashes.get(resource.path) !== hash) throw Error(`${resource.path} changed while the folder was being opened. Open it again.`);
-    stamps[resource.path] = { hash, bom: bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191,
+    stamps[resource.path] = { hash, bom: hasBom(bytes),
       crlf: text.includes('\r\n') && !/(^|[^\r])\n/.test(text) };
   }
   return stamps;

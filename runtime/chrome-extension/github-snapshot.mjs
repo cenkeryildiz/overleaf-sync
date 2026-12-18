@@ -7,6 +7,7 @@
 // Uploads and downloads go through this computer's helper (native/src/github/sync.rs); this page never sees a token.
 import { sanitize, LIMITS as REVIEW_LIMITS } from './review.mjs';
 import { run } from './core.mjs';
+import { bytesOf as bytesOfFile, hasBom } from './local-disk-core.mjs'; // the folder projects' BOM mechanism: `bom` on a file puts EF BB BF back in front of its text
 // The manifest, digest, review file and manifest checks are the latex-core `github.*` operations (runtime/core/src/github.rs); this file reads and hashes the bytes.
 const META = '.latex-local/', HISTORY = META + 'history.json', PDF = META + 'output.pdf', REVIEW = META + 'review.json', SNAPSHOT = META + 'snapshot.json', RAW = 270000;
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -29,7 +30,7 @@ export const digestOf = async manifest => run('github.digest', manifest).digest;
 export async function buildSnapshot(source) {
   const { main, compiler, files } = source, bytesOf = new Map(), facts = [];
   for (const file of Array.isArray(files) ? files : []) { // sizes and hashes only; the rules (names, limits, order) are the core's
-    const ok = (typeof file.content === 'string') !== (typeof file.data === 'string'), bytes = !ok ? null : typeof file.content === 'string' ? encode(file.content) : unb64(file.data);
+    const ok = (typeof file.content === 'string') !== (typeof file.data === 'string'), bytes = !ok ? null : bytesOfFile(file, { bom: file.bom });
     facts.push(bytes ? { path: file.path, ok, size: bytes.length, sha256: await sha256(bytes) } : { path: file.path, ok });
     if (bytes && typeof file.path === 'string') bytesOf.set(file.path, bytes);
   }
@@ -80,7 +81,7 @@ export async function fetchFile(host, path) {
 export function resource(path, bytes) {
   try {
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (!content.includes('\0') && content.isWellFormed() && content.length <= 2000000) return { path, content };
+    if (!content.includes('\0') && content.isWellFormed() && content.length <= 2000000) return { path, content, ...(hasBom(bytes) ? { bom: true } : {}) }; // the decoder drops a byte order mark: `bom` keeps it
   } catch { /* binary */ }
   return { path, data: b64(bytes) };
 }

@@ -5,7 +5,7 @@
 //!   zip.checkInput       {count, total}: the files handed to an import
 //!   zip.planImport       {archive, entries:[{name, ill, size, encrypted, symlink, mode}]} -> {items:[{i, kind, path}], folders}
 //!   zip.classify         bytes -> {text}: whether a file is kept as source text (valid UTF-8, no NUL, at most 2,000,000 characters)
-//!   zip.checkExport      {files:[{path, ill, text, data}]|null, history} -> {history: member name or null}
+//!   zip.checkExport      {files:[{path, ill, text, data}]|null, history, review} -> {history, review: member names or null}
 //!   zip.checkExportSize  {sizes:[bytes per file]}
 //! `ill` is true when the JavaScript string had a lone surrogate (JSON cannot carry one; the caller sends it repaired).
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ const MAX_EXPORT: usize = 80 * 1024 * 1024; // unsaved recovery text may exceed 
 const HISTORY_BYTES: f64 = 12.0 * 1024.0 * 1024.0;
 const MAX_TEXT_CHARS: usize = 2_000_000;
 const HISTORY: &str = ".latex-local/history.json";
+const REVIEW: &str = ".latex-local/review.json"; // written into a copy for reading (the removal backup); an import never turns it into a project file
 // A GitHub snapshot also carries these; they describe the snapshot and are never project files.
 const MARKER: &str = ".latex-local/project.json";
 const SNAPSHOT_ONLY: [&str; 4] = [MARKER, ".latex-local/snapshot.json", ".latex-local/output.pdf", ".latex-local/review.json"];
@@ -55,7 +56,7 @@ fn plan_import(args: &Value) -> Result<Value, String> {
         if !safe(path) || ill(entry) || keys.contains(&k) || count >= MAX_ENTRIES { return Err(PATHS.into()) }
         count += 1; keys.insert(k.clone());
         if !archive { items.push(json!({"i": i, "kind": "file", "path": path})); continue }
-        if snapshot && SNAPSHOT_ONLY.contains(&path) { continue }
+        if (snapshot && SNAPSHOT_ONLY.contains(&path)) || (path == REVIEW && !directory) { continue }
         let size = size_of(&entry["size"]);
         if path == HISTORY && !directory {
             // anything wrong with the history member means no history, not a failed import
@@ -95,7 +96,8 @@ fn check_export(args: &Value) -> Result<Value, String> {
     }
     if keys.iter().any(|k| proper_prefixes(k).any(|p| keys.contains(p))) { return Err("Invalid project file".into()) }
     let wanted = args["history"].as_bool().unwrap_or(false) && files.len() < MAX_ENTRIES && !files.iter().any(|f| f["path"] == HISTORY);
-    Ok(json!({"history": wanted.then_some(HISTORY)}))
+    let review = args["review"].as_bool().unwrap_or(false) && files.len() + usize::from(wanted) < MAX_ENTRIES && !files.iter().any(|f| f["path"] == REVIEW);
+    Ok(json!({"history": wanted.then_some(HISTORY), "review": review.then_some(REVIEW)}))
 }
 
 pub fn call(name: &str, args: &Value, bytes: &[u8]) -> crate::Output {
@@ -207,6 +209,11 @@ mod tests {
         assert_eq!(ok(vec![f("a/b.tex"), json!({"path": "a/c", "data": true})], true).unwrap()["history"], HISTORY);
         assert!(ok(vec![f("a")], false).unwrap()["history"].is_null() && ok(vec![f(HISTORY)], true).unwrap()["history"].is_null());
         assert!(ok((0..1000).map(|i| f(&format!("f{i}"))).collect(), true).unwrap()["history"].is_null());
+        let with_review = |files: Vec<Value>| check_export(&json!({"files": files, "history": false, "review": true})).unwrap()["review"].clone();
+        assert_eq!(with_review(vec![f("a")]), REVIEW, "the review log gets its own member");
+        assert!(with_review(vec![f(REVIEW)]).is_null() && ok(vec![f("a")], false).unwrap()["review"].is_null(), "never over a project file, and only when asked");
+        let archive = plan(true, vec![entry("main.tex"), entry(REVIEW)]).unwrap();
+        assert_eq!(paths(&archive), ["main.tex"], "an import leaves the review log out of the project");
         let mb = 1024 * 1024;
         assert!(call("checkExportSize", &json!({"sizes": [40 * mb, 40 * mb]}), &[]).is_ok());
         assert!(call("checkExportSize", &json!({"sizes": [40 * mb, 40 * mb + 1]}), &[]).is_err() && call("checkExportSize", &json!({"sizes": [-1]}), &[]).is_err());

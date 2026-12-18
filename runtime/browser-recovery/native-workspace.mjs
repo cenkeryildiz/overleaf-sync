@@ -5,6 +5,7 @@ import { LocalCompiler, fingerprint, navigation, forward, backward } from './pro
 // LAN sharing (standalone only): `lan` is the owner's running room or the participant's session; both offer join/edit/cursor.
 const lanEvents = {}, joined = globalThis.overleafStandalone && /^#(join|room)=/.test(location.hash) ? await (await import('/extension/lan-ui.mjs')).joinForm(location.hash.slice(1), lanEvents) : null;
 await globalThis.overleafDiskReady;
+const { hasBom, bytesOf } = await import('/extension/local-disk-core.mjs'); // a text file's byte order mark travels as `bom` beside its text
 await globalThis.overleafCoreReady;   // latex-core decides what the local store and recovery copies accept
 const api = joined?.api ?? globalThis.overleafLocalProjects;
 let lan = joined?.shared ?? null, savedCopyAt = null, removedShown = false; // savedCopyAt: when this tab last saved a permitted copy (shown if the owner removes the guest)
@@ -367,7 +368,7 @@ try {
       // GH-02 (github-ui.mjs): pending edits are saved first, then everything a GitHub snapshot holds is read in one turn; a copy is always a NEW project.
       snapshot: async () => {
         await flush(); const list = resources(), imported = !!project.pdfImported;
-        return { main: project.main, compiler: project.compiler, folders: project.folders || [], files: list.map(({ path, content, data }) => content !== undefined ? { path, content } : { path, data }),
+        return { main: project.main, compiler: project.compiler, folders: project.folders || [], files: list.map(({ path, content, data, bom }) => content !== undefined ? { path, content, bom } : { path, data }),
           history: await history?.pack(list) ?? null,
           pdf: project.pdf ? { blob: project.pdf, imported, source: imported ? project.pdfDigest : project.outputDigest, stale: !imported && project.outputDigest !== await sourceKey(list, await packageSet()) } : null };
       },
@@ -580,7 +581,7 @@ try {
       return entity;
     }
     if (op.kind === 'put') {
-      const resource = op.file ?? (op.doc ? { path: op.path, content: new TextDecoder('utf-8', { fatal: true }).decode(op.bytes) } : { path: op.path, data: toBase64(op.bytes) });
+      const resource = op.file ?? (op.doc ? { path: op.path, content: new TextDecoder('utf-8', { fatal: true }).decode(op.bytes), ...(hasBom(op.bytes) ? { bom: true } : {}) } : { path: op.path, data: toBase64(op.bytes) });
       await change({ kind: 'put', file: resource });
       const saved = files.get(resource.path), parts = saved.path.split('/'), name = parts.pop(), previousFolders = new Set(folders.keys());
       const folder = ensureFolder(parts.join('/'));
@@ -683,7 +684,7 @@ try {
         init?.signal?.throwIfAborted();
         const doc = typeof resource.content === 'string';
         // Shared uploads travel as exact bytes; the owner and every peer rebuild the same resource from them.
-        const result = await fsChange({ kind: 'put', path: resource.path, doc, ...(lan ? { bytes: doc ? new TextEncoder().encode(resource.content) : Uint8Array.from(atob(resource.data), c => c.charCodeAt(0)) } : { file: resource }) });
+        const result = await fsChange({ kind: 'put', path: resource.path, doc, ...(lan ? { bytes: doc ? bytesOf(resource, resource) : Uint8Array.from(atob(resource.data), c => c.charCodeAt(0)) } : { file: resource }) });
         return Response.json({ success: true, ...result });
       } catch (error) { return Response.json({ success: false, error: error.message }, { status: 409 }); }
     }
@@ -810,7 +811,7 @@ try {
       try {
         await flush(); const body = JSON.parse(init?.body ?? await input.clone().text()), state = await api.read(project.id);
         const name = typeof body.projectName === 'string' && body.projectName.trim() ? body.projectName.trim().slice(0, 200) : (project.name || project.main) + ' (copy)';
-        const id = await api.local(project.native, name, state.files.map(({ path, content, data }) => content !== undefined ? { path, content } : { path, data }), state.project.main, state.project.compiler, undefined, state.project.folders || []);
+        const id = await api.local(project.native, name, state.files.map(({ path, content, data, bom }) => content !== undefined ? { path, content, bom } : { path, data }), state.project.main, state.project.compiler, undefined, state.project.folders || []);
         location.assign('/recovery/native-workspace.html#' + id); location.reload(); // only the hash differs: reload to open the copy
         return new Promise(() => {}); // the page is replaced: the editor never sees an answer to follow
       } catch (error) { return Response.json({ message: error.message }, { status: 409 }); }

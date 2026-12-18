@@ -44,7 +44,7 @@ export async function deleteRow(host, store, row, typed) {
 async function sameContent(store, id, pulled) {
   const { project, files } = await store.read(id);
   const facts = source => buildSnapshot(source).then(({ manifest: m }) => JSON.stringify([m.main, m.compiler, m.folders, m.files]));
-  const local = await facts({ main: project.main, compiler: project.compiler, folders: project.folders || [], files: files.map(({ path, content, data }) => content !== undefined ? { path, content } : { path, data }) });
+  const local = await facts({ main: project.main, compiler: project.compiler, folders: project.folders || [], files: files.map(({ path, content, data, bom }) => content !== undefined ? { path, content, bom } : { path, data }) });
   return local === await facts({ main: pulled.main, compiler: pulled.compiler, folders: pulled.folders, files: pulled.resources });
 }
 
@@ -96,6 +96,7 @@ export function githubProjects(store, native, host, go = id => location.assign('
   };
   const entryRow = row => {
     const { entry } = row, line = el('div', { className: 'project-row' }), info = el('div', { className: 'project-main' }, el('strong', { textContent: entry.full_name }));
+    line.append(el('span', { className: 'project-icon', ariaHidden: 'true', textContent: 'TeX' }), info); // the same row as "Saved on this device": icon, name and meta line, then the buttons
     const note = el('div', { className: 'project-meta', textContent: row.reason || ({ open_existing: 'Already on this computer, linked.', open_copy: 'Not on this computer yet. Open downloads it from GitHub.', compare: 'A project with this id is already here; it is compared before linking.' })[row.action] || '' });
     const act = (label, work) => el('button', { type: 'button', textContent: label, className: 'ghost', onclick: async event => {
       const button = event.currentTarget; button.disabled = true; note.textContent = 'Working…';
@@ -107,17 +108,17 @@ export function githubProjects(store, native, host, go = id => location.assign('
       return done.linkError ? { note: `Opened here, but not linked: ${done.linkError}. Open it from this list again to link it.`, go: undefined } : { go: done.id };
     });
     info.append(note);
-    if (row.action !== 'inspect') { const button = open('Open'); button.className = 'primary'; info.append(button); }
+    if (row.action !== 'inspect') { const button = open('Open'); button.className = 'primary'; line.append(button); }
     const [owner, name] = entry.full_name.split('/');
     if (row.action !== 'inspect' && login && owner.toLowerCase() === login.toLowerCase()) { // only the owner may delete; the helper checks again
       const typed = el('input', { type: 'text', placeholder: name, spellcheck: false, autocomplete: 'off', ariaLabel: `Type ${name} to delete it on GitHub` });
       const confirm = el('div', { className: 'project-meta', hidden: true }, `Deletes the repository on GitHub for everyone, and the project on this computer. Type ${name} to confirm: `, typed,
         act('Delete', async () => { await deleteRow(host, store, row, typed.value); line.remove(); document.querySelector(`#chooser-list .project-row[data-project="${CSS.escape(entry.project)}"]`)?.remove(); say(`Deleted ${entry.full_name}.`); }),
         el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { confirm.hidden = true; } }));
-      info.append(el('button', { type: 'button', className: 'ghost', textContent: 'Delete…', onclick: () => { confirm.hidden = false; typed.focus(); } }), confirm);
+      info.append(confirm); line.append(el('button', { type: 'button', className: 'ghost', textContent: 'Delete…', ariaLabel: `Delete ${entry.full_name}`, onclick: () => { confirm.hidden = false; typed.focus(); } }));
     }
     info.append(el('a', { href: `https://github.com/${entry.full_name}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'View on GitHub', className: 'project-meta' }));
-    line.append(info); return line;
+    return line;
   };
   find.onclick = show;
   return Object.assign(el('section', { className: 'library-section', ariaLabel: 'Projects on GitHub' }, el('h2', { className: 'section-title', textContent: 'Projects on GitHub' }), find, status, list), { refresh: show });

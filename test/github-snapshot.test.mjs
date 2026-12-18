@@ -111,3 +111,15 @@ test('opening a copy creates a new local project with the pulled settings, and s
   assert.deepEqual(made[1], ['pdf', 'newid', 10]); assert.equal(done.id, 'newid'); assert.equal(done.pdf, true);
   assert.equal(done.history, false, 'no browser storage in this test: reported as not restored, not thrown');
 });
+
+test('a UTF-8 byte order mark survives pull -> save: the pulled file keeps `bom`, and GitHub gets the very same bytes back', async () => {
+  const host = fakeRepoHost(PROJECT);
+  const first = await buildSnapshot({ main: 'main.tex', compiler: 'pdflatex', files: [{ path: 'main.tex', content: '\\documentclass{article}\n', bom: true }] });
+  await pushSnapshot(host, PROJECT, first);
+  const stored = [...host.repo.files.get('main.tex')]; assert.deepEqual(stored.slice(0, 4), [0xEF, 0xBB, 0xBF, 0x5C], 'the bytes on GitHub start with the mark');
+  const pulled = await pullSnapshot(host, PROJECT);
+  assert.deepEqual(pulled.resources[0], { path: 'main.tex', content: '\\documentclass{article}\n', bom: true });
+  const again = await buildSnapshot({ main: pulled.main, compiler: pulled.compiler, folders: pulled.folders, files: pulled.resources });
+  assert.equal(again.digest, first.digest, 'saving what was pulled is no change on GitHub'); assert.equal((await pushSnapshot(host, PROJECT, again)).unchanged, true);
+  assert.notEqual((await buildSnapshot({ main: 'main.tex', compiler: 'pdflatex', files: [{ path: 'main.tex', content: '\\documentclass{article}\n' }] })).digest, first.digest, 'without the flag the bytes differ');
+});

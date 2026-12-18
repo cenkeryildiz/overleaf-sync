@@ -73,3 +73,13 @@ test('truncated or garbage archives fail cleanly', async () => {
   await fails(new Blob([Buffer.from('PK\x03\x04 not a real archive')]), /./);
   assert.equal((await importZip(good)).error, undefined);
 });
+
+test('a UTF-8 byte order mark is kept on import and written back on export; the review log is a backup member an import leaves out', async () => {
+  const raw = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('caf\u00e9\n')]);
+  const got = await importZip(zip([{ name: 'main.tex', data: raw }, { name: 'plain.tex', data: 'x' }, { name: 'refs.bib', data: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('y')]) }]));
+  assert.deepEqual(got.resources, [{ path: 'main.tex', content: 'caf\u00e9\n', bom: true }, { path: 'plain.tex', content: 'x' }, { path: 'refs.bib', content: '\ufeffy', bom: true }], 'only the first mark is the file\'s own');
+  const out = await projectZip(got.resources, undefined, '{"format":"latex-local-review"}'), body = Buffer.from(await out.arrayBuffer());
+  assert.ok(body.includes(raw), 'the exported bytes are the imported bytes'); assert.ok(body.includes('.latex-local/review.json'), 'the review log member is written');
+  const back = await importZip(out); assert.deepEqual(back.resources, got.resources, 'import -> export -> import is exact, and the review member is no project file');
+  assert.deepEqual((await importZip(zip([{ name: 'main.tex', data: 'x' }, { name: '.latex-local/review.json', data: '{}' }]))).resources.map(r => r.path), ['main.tex']);
+});
