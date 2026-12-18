@@ -3,11 +3,14 @@
 // remove from this computer only; stop saving to GitHub and keep it here; delete on GitHub and keep it here (owner); delete on GitHub and here (owner).
 // Which choices an account may use is latex-core `github.remove_*`; the helper (native/src/github/remove.rs) checks the owner and the typed name against
 // GitHub's current answer by repository id, journals before every request, and refuses any save staged before the link ended. Rules kept here:
-// - a ZIP copy (on by default) is made before anything changes, and a failed copy stops everything;
+// - a ZIP copy (on by default) holds the files, the edit history and the review log, is made before anything changes, and a failed copy stops everything;
+// - "this computer only" never drops changes GitHub does not have yet silently: the person saves them first or goes on knowingly (user, 18 Dec 2026);
 // - local files are removed only after the step before them is certain: a GitHub deletion must be confirmed (404, an outage or a lost answer leave the
 //   project here, shown as unfinished with Retry), and other people's copies and unrelated repositories are never touched;
 // - nothing here creates a repository.
 import { run } from './core.mjs';
+import { buildSnapshot, pushSnapshot, reviewJson } from './github-snapshot.mjs';
+import { sanitize } from './review.mjs';
 
 const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
 const button = (textContent, onclick, className = 'ghost') => el('button', { type: 'button', textContent, onclick, className });
@@ -20,27 +23,57 @@ export async function removal(host, project) {
   return { ...info, plan: run('github.remove_plan', { state: info.state ?? null, owner: info.owner ?? null, me: info.me ?? null, reachable: info.reachable === true, name: info.name ?? '' }) };
 }
 
-/** A ZIP of the project's files and edit history, downloaded by the browser. Throws when the copy cannot be made, so nothing is removed after it. */
-export async function zipCopy(store, project, title = 'project') {
-  const { files } = await store.read(project);
-  const history = await import('./history.mjs').then(async m => { const h = new m.History(project, () => null); await h.open(files); return h.pack(files); }).catch(() => null); // a project without readable history is still saved
-  const bytes = await import('/recovery/project-zip.mjs').then(m => m.projectZip(files, history));
+/** The project's saved edit history as the JSON text a ZIP or snapshot carries. Throws when it cannot be read: a copy must not silently lack it. */
+export async function historyOf(project, files) {
+  const { History } = await import('./history.mjs'), h = new History(project, () => null); await h.open(files);
+  const text = await h.pack(files);
+  if (typeof text !== 'string') throw Error('The edit history could not be read or is too large to include');
+  return text;
+}
+
+/** The ZIP of the project's files (with their byte order marks), edit history and review log. `history`/`build` are replaceable for tests. */
+export async function zipBytes(store, project, { history = historyOf, build = (...args) => import('/recovery/project-zip.mjs').then(m => m.projectZip(...args)) } = {}) {
+  const { files } = await store.read(project), log = sanitize(await store.getMeta(project, 'review') ?? []);
+  const bytes = await build(files, await history(project, files), log.length ? reviewJson(log) : undefined);
   if (!bytes?.size) throw Error('The ZIP copy came out empty');
+  return bytes;
+}
+
+/** A ZIP of the project downloaded by the browser. Throws when the copy cannot be made, so nothing is removed after it. */
+export async function zipCopy(store, project, title = 'project') {
+  const bytes = await zipBytes(store, project);
   const url = URL.createObjectURL(bytes), link = el('a', { href: url, download: `${title.replace(/[^\w.-]+/g, '_').slice(0, 80) || 'project'}.zip` });
   document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/** True when this linked project holds changes GitHub does not have: the saver's own comparison (this computer's snapshot digest against the one GitHub last confirmed). */
+export async function unsavedChanges(host, store, project) {
+  const entry = (await host.github('status')).projects?.find(p => p.project === project && p.state === 'bound');
+  if (!entry) return false;
+  const { project: p, files } = await store.read(project);
+  return buildSnapshot({ main: p.main, compiler: p.compiler, folders: p.folders || [], files }).then(snap => snap.digest !== entry.digest, () => true); // a project that cannot be stored is not saved either
+}
+
+/** "Save to GitHub first": the open project's own saver when this page has one, else one save of what is stored here (files, edit history and review log; a PDF is not part of it). */
+export async function saveFirst({ host, store, project, sync = null }) {
+  if (sync?.linked) { const done = await sync.saveNow(); if (!done?.ok) throw Error(done?.message || 'Saving to GitHub did not finish'); return; }
+  const { project: p, files } = await store.read(project), log = sanitize(await store.getMeta(project, 'review') ?? []);
+  await pushSnapshot(host, project, await buildSnapshot({ main: p.main, compiler: p.compiler, folders: p.folders || [], files, history: await historyOf(project, files), review: log }));
+}
+
 /**
  * Carry out one choice ('computer', 'stop', 'github_keep', 'github_delete'). Every check is made again from the helper's current answer.
- * `sync` (github-sync.mjs, when this page runs one for the project) stops its queue once the link has ended. `zip()` runs first. A GitHub deletion
+ * `sync` (github-sync.mjs, when this page runs one for the project) stops its queue once the link has ended. `zip()` runs first.
+ * Removing a linked project from this computer only throws an error of kind `unsaved` while GitHub lacks its changes; `discard: true` is the person's answer to go on. A GitHub deletion
  * that GitHub did not confirm throws (the project stays linked and unfinished, Retry applies); one that was confirmed but whose local removal
  * failed throws a message saying so.
  */
-export async function removeProject({ host, store, project, choice, typed = '', zip = null, sync = null }) {
+export async function removeProject({ host, store, project, choice, typed = '', zip = null, sync = null, discard = false }) {
   const info = await removal(host, project), picked = info.plan.choices.find(c => c.id === choice);
   if (!picked?.allowed) throw Error(picked?.why || 'Choose one of the options');
   const github = choice.startsWith('github_');
   if (github) run('github.remove_confirm', { typed, name: info.name });
+  if (choice === 'computer' && info.linked && !discard && await unsavedChanges(host, store, project)) throw Object.assign(Error('This project has changes that are not on GitHub yet'), { kind: 'unsaved' });
   if (zip) await zip(); // nothing has changed yet: a failed copy stops here
   if (github) { await host.github('delete', { project, confirm: typed }); await sync?.end(); }
   else if (info.linked) { await host.github('unlink', { project }); await sync?.end(); }
@@ -72,14 +105,20 @@ export function removeDialog({ host, store, project, title, sync = null, done = 
     const picked = () => dialog.querySelector('input[name="remove-choice"]:checked')?.value;
     const copy = el('input', { type: 'checkbox', checked: true }), typed = el('input', { type: 'text', ariaLabel: 'Repository name', spellcheck: false, autocomplete: 'off', oninput: () => update() });
     const copyRow = el('label', {}, copy, ' Download a ZIP copy first'), typedRow = el('label', {}, `To delete it on GitHub, type its name there (${info.name ?? ''}): `, typed);
-    const go = button(info.plan.deleting ? 'Retry' : 'Remove', async () => {
+    // user, 18 Dec 2026: changes GitHub does not have are never dropped silently: save them first, or go on knowingly
+    const warn = kept => { say(''); body.replaceChildren(el('p', { textContent: 'This project has changes that are not on GitHub yet. Removing it from this computer would lose them.' }),
+      button('Save to GitHub first', async () => { say('Saving to GitHub…'); try { await saveFirst({ host, store, project, sync }); await attempt(false, kept); } catch (error) { say(`Not saved: ${error.message}`); } }, 'primary'),
+      button('Remove anyway', () => attempt(true, kept)), button('Cancel', close)); };
+    const attempt = async (discard, kept = { choice: picked(), typed: typed.value, zipFirst: copy.checked }) => { // the answers are kept: the warning replaces the choices
+      const { choice, zipFirst } = kept;
       go.disabled = true; say('Working…');
       try {
-        const r = await removeProject({ host, store, project, choice: picked(), typed: typed.value, zip: copy.checked && picked() !== 'stop' ? zip : null, sync });
+        const r = await removeProject({ host, store, project, choice, typed: kept.typed, zip: zipFirst && choice !== 'stop' ? zip : null, sync, discard });
         body.replaceChildren(el('p', { textContent: r.deletedOnGithub ? 'Deleted on GitHub. Copies other people have are not deleted.' : r.removedHere ? 'Removed from this computer.' : 'This project no longer saves to GitHub.' }), button('Close', close));
         say(''); if (r.removedHere) done(r);
-      } catch (error) { await render(); say(`Not finished: ${error.message}`); }
-    }, 'primary');
+      } catch (error) { if (error.kind === 'unsaved') return warn(kept); await render(); say(`Not finished: ${error.message}`); }
+    };
+    const go = button(info.plan.deleting ? 'Retry' : 'Remove', () => attempt(false), 'primary');
     function update() { const github = picked()?.startsWith('github_'); typedRow.hidden = !github; copyRow.hidden = picked() === 'stop'; go.disabled = !picked() || (github && typed.value !== info.name); }
     const unfinished = info.plan.deleting ? [el('p', { textContent: 'Deleting on GitHub did not finish. It is not shown as deleted until GitHub confirms it. Retry, or take the deletion back.' }), button('Take the deletion back', async () => { try { await resumeSaving(host, project); await render(); } catch (error) { say(error.message); } })] : [];
     body.replaceChildren(...unfinished, ...radios, copyRow, typedRow, el('p', { className: 'library-note', textContent: 'Copies other people have, on their computers or in their GitHub accounts, are not deleted.' }), go, button('Cancel', close));

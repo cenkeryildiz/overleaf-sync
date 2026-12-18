@@ -164,7 +164,7 @@
             const files = plan.files.map(({ src, path, revision, changed }) => {
               if (src.prev !== undefined) return changed ? { ...previous[src.prev], path, revision } : previous[src.prev];
               if (src.deleted) return { ...current.deleted[src.deleted[0]].files[src.deleted[1]], revision };
-              return { path: upload.path, ...(typeof upload.content === 'string' ? { content: upload.content, doc: newId(), base: { text: upload.content, version: 0 } } : { data: upload.data }), workspace: current.id, revision: 0, localOnly: true };
+              return { path: upload.path, ...(typeof upload.content === 'string' ? { content: upload.content, ...(upload.bom ? { bom: true } : {}), doc: newId(), base: { text: upload.content, version: 0 } } : { data: upload.data }), workspace: current.id, revision: 0, localOnly: true };
             });
             const next = { ...current, structure: plan.structure, main: plan.main, compiler: plan.compiler, bytes: plan.bytes, deletedBytes: plan.deletedBytes, folders: plan.folders,
               deleted: plan.deleted.map(entry => entry.keep !== undefined ? current.deleted[entry.keep] : { id: entry.id, files: entry.files.map(index => previous[index]), folders: entry.folders, removedAt: entry.removedAt }) };

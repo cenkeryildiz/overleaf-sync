@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import * as core from '../runtime/browser-recovery/core.mjs';
 import { fakeAccount, fakeStore } from './fixtures/github-fake-account.mjs';
+import { removeProject, removeDialog, zipBytes, saveFirst, unsavedChanges } from '../runtime/chrome-extension/github-remove.mjs';
+import { buildSnapshot } from '../runtime/chrome-extension/github-snapshot.mjs';
+import { projectZip } from '../runtime/browser-recovery/project-zip.mjs';
 
 const Q = '11111111-1111-4111-8111-111111111111', R = '22222222-2222-4222-8222-222222222222', LOCAL = '33333333-3333-4333-8333-333333333333';
 const BINARY = Buffer.from([0, 1, 2, 255, 254]).toString('base64');
@@ -151,4 +154,64 @@ test('deleting a listed repository links it only for the deletion, and takes tha
   state = 'bound'; refuse = true; await assert.rejects(deleteRow(host, noLocal, row, 'paper'), /refused/); assert.equal(state, 'bound', 'an existing link is never taken away');
   refuse = false; const removed = [], here = { list: async () => [{ id: Q }], remove: async id => { removed.push(id); } };
   assert.equal((await deleteRow(host, here, row, 'paper')).removedHere, true); assert.deepEqual(removed, [Q], 'deleted on GitHub: the copy here goes too');
+});
+
+// ---- 18 Dec 2026: the GitHub list looks like "Saved on this device"; the ZIP copy before a removal is complete; unsaved changes are never dropped silently.
+const REVIEW = [{ k: 'chat', seq: 1, by: 'ada', at: 1700000000000, id: '0'.repeat(32) + '.r1', text: 'hello' }];
+const linkedHost = ({ digest, calls = [] } = {}) => ({ calls, github: async (op, args) => { calls.push(op);
+  if (op === 'removal') return { state: 'bound', linked: true, reachable: true, owner: 'ada', me: 'ada', name: 'paper' };
+  if (op === 'status') return { projects: [{ project: Q, state: 'bound', digest }] };
+  if (op === 'unlink') return {};
+  throw Error('unexpected ' + op); } });
+const projectStore = (files, removed = []) => ({ removed, read: async () => ({ project: { main: 'main.tex', compiler: 'pdflatex', folders: [] }, files }), getMeta: async (_, key) => key === 'review' ? REVIEW : null, remove: async id => { removed.push(id); } });
+
+test('the GitHub rows have the structure of the Saved rows: icon, name and meta line, then Open and the secondary Delete… beside it', async () => {
+  class Node { constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; } append(...n) { this.children.push(...n); } replaceChildren(...n) { this.children = n; } all() { return [this, ...this.children.flatMap(c => c.all?.() ?? [])]; } }
+  globalThis.document = { createElement: tag => new Node(tag) };
+  const account = fakeAccount(), store = fakeStore(); await account.add({ id: 10, name: 'grace/paper', project: Q, source: source() });
+  const original = account.github; account.github = async (op, args) => { const r = await original(op, args); return op === 'status' ? { ...r, login: 'grace' } : r; }; // the owner sees Delete…
+  const section = githubProjects(store, native, account, () => {}); section.all().find(n => n.tag === 'button').onclick(); await new Promise(r => setTimeout(r, 30));
+  const rowNode = section.all().find(n => n.className === 'project-row'), kids = rowNode.children;
+  assert.deepEqual(kids.map(n => n.className), ['project-icon', 'project-main', 'primary', 'ghost'], 'icon, main block, then the buttons as direct children of the row');
+  assert.deepEqual(kids.slice(2).map(n => n.textContent), ['Open', 'Delete…']);
+  const main = kids[1].all(); assert.ok(main.some(n => n.tag === 'strong' && n.textContent === 'grace/paper') && main.some(n => n.className === 'project-meta') && main.some(n => n.tag === 'a' && n.textContent === 'View on GitHub'), 'name, meta line and the small link stay in the main block');
+  assert.ok(!main.some(n => n.tag === 'button' && ['Open', 'Delete…'].includes(n.textContent)), 'no action button inside the text block');
+  const css = readFileSync(new URL('../runtime/browser-recovery/project-workspace.css', import.meta.url), 'utf8');
+  assert.match(css, /#chooser-list \.project-row a::after/, 'the stretched link stays scoped to the saved list, so it cannot cover the GitHub rows\' buttons');
+  assert.doesNotMatch(css.replace(/#chooser-list \.project-row a/g, ''), /(^|[^\w-])\.project-row a::after/);
+});
+
+test('"Download a ZIP copy first" holds the files (byte order marks included), the edit history and the review log', async () => {
+  const files = [{ path: 'main.tex', content: 'x\n', bom: true }, { path: 'figs/a.bin', data: BINARY }];
+  const blob = await zipBytes(projectStore(files), Q, { history: async () => '{"entries":[],"authorship":[]}', build: projectZip }), body = Buffer.from(await blob.arrayBuffer());
+  assert.ok(body.includes(Buffer.from([0xEF, 0xBB, 0xBF, 0x78, 0x0A])), 'the file bytes carry their mark'); assert.ok(body.includes('.latex-local/history.json') && body.includes('.latex-local/review.json'), 'both members are written'); assert.ok(body.includes('"hello"'));
+  await assert.rejects(zipBytes(projectStore(files), Q, { history: async () => { throw Error('The edit history could not be read'); }, build: projectZip }), /edit history could not be read/, 'no copy is made without the history');
+});
+
+test('removing from this computer only: changes GitHub does not have stop it, saving first or continuing knowingly is the person\'s choice', async () => {
+  const files = [{ path: 'main.tex', content: 'a\n' }], saved = (await buildSnapshot({ main: 'main.tex', compiler: 'pdflatex', folders: [], files })).digest;
+  assert.equal(await unsavedChanges(linkedHost({ digest: saved }), projectStore(files), Q), false, 'the same digest GitHub holds: nothing to lose');
+  assert.equal(await unsavedChanges(linkedHost({ digest: 'f'.repeat(64) }), projectStore(files), Q), true);
+  const calls = [], host = linkedHost({ digest: 'f'.repeat(64), calls }), store = projectStore(files);
+  await assert.rejects(removeProject({ host, store, project: Q, choice: 'computer' }), error => error.kind === 'unsaved' && /not on GitHub yet/.test(error.message));
+  assert.deepEqual([store.removed, calls.includes('unlink')], [[], false], 'nothing was changed or unlinked');
+  await removeProject({ host: linkedHost({ digest: saved }), store, project: Q, choice: 'computer' }); assert.deepEqual(store.removed, [Q], 'saved: removed without a question');
+  const again = projectStore(files); await removeProject({ host, store: again, project: Q, choice: 'computer', discard: true }); assert.deepEqual(again.removed, [Q], 'the person went on knowingly');
+  await removeProject({ host, store: projectStore(files), project: Q, choice: 'stop' }); // stopping to save keeps the files, so it never asks
+  let saves = 0; await saveFirst({ host, store, project: Q, sync: { linked: true, saveNow: async () => { saves++; return { ok: true }; } } }); assert.equal(saves, 1, 'the open project\'s own saver does the save');
+  await assert.rejects(saveFirst({ host, store, project: Q, sync: { linked: true, saveNow: async () => ({ ok: false, message: 'GitHub could not be reached' }) } }), /could not be reached/);
+});
+
+test('the removal dialog offers "Save to GitHub first" and "Remove anyway" when GitHub lacks changes', async () => {
+  class N { constructor(tag) { this.tag = tag; this.children = []; } append(...n) { this.children.push(...n.filter(Boolean)); } replaceChildren(...n) { this.children = n.filter(Boolean); } setAttribute() {} close() {} remove() {} showModal() {}
+    querySelector() { return this.tag === 'dialog' ? { value: 'computer' } : null; } all() { return [this, ...this.children.flatMap(c => typeof c === 'string' ? [] : c.all())]; } }
+  const saved = globalThis.document; globalThis.document = { createElement: tag => new N(tag), body: new N('body') };
+  try {
+    const files = [{ path: 'main.tex', content: 'a\n' }], store = projectStore(files), host = linkedHost({ digest: 'f'.repeat(64) }), done = [];
+    const dialog = removeDialog({ host, store, project: Q, title: 'paper', zip: async () => {}, done: r => done.push(r), sync: { linked: true, saveNow: async () => ({ ok: true }), end: async () => {} } });
+    const wait = () => new Promise(r => setTimeout(r, 20)), buttons = () => dialog.all().filter(n => n.tag === 'button'), named = text => buttons().find(b => b.textContent === text);
+    await wait(); await named('Remove').onclick(); await wait();
+    assert.deepEqual(buttons().map(b => b.textContent), ['Save to GitHub first', 'Remove anyway', 'Cancel']); assert.deepEqual(store.removed, []);
+    await named('Remove anyway').onclick(); await wait(); assert.deepEqual(store.removed, [Q]); assert.equal(done.length, 1);
+  } finally { globalThis.document = saved; }
 });

@@ -9,10 +9,10 @@
 import { planMerge } from './p2p-reconcile.mjs';
 import { pullSnapshot, fetchFile, sha256, alone } from './github-snapshot.mjs';
 import { run } from './core.mjs';
+import { bytesOf as fileBytes } from './local-disk-core.mjs';
 
 const SNAPSHOT = '.latex-local/snapshot.json', LABEL = 'from GitHub';
-const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-export const bytesOf = file => typeof file.content === 'string' ? new TextEncoder().encode(file.content) : decode(file.data);
+export const bytesOf = file => fileBytes(file, { bom: file.bom });
 const filesOf = list => new Map(list.map(file => [file.path, bytesOf(file)]));
 
 /** The file digests {path: sha256} of the snapshot at `commit`, from its manifest only; {} when there is no common version or it holds no snapshot. */
