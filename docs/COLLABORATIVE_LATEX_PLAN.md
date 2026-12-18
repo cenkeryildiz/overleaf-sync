@@ -28,7 +28,7 @@ Notation: **verified** = a check was run and its result recorded here; **unverif
 | 1 — Offline editor | Create/import/edit, autocompile to a real PDF, word/math-level source↔PDF navigation, files, preferences, export, recovery, in-app TeX package install. | Complete for Chrome/macOS. Offline browser suites re-run 11 Dec pass; actual 18 Dec package compile suite passes (section 4). |
 | 2 — LAN collaboration and shared compilation | Share on this network with link + passcode + names; owner permissions; View right; opted-in participants compile for others; optional Python/R/Jupyter. | Built. Loopback suites pass (section 4). Two physical Macs: partial run on 28 Nov only; simultaneous edits/carets, shared compilation and every change since are not run on two Macs. |
 | 3 — Internet rooms | `#room=` link + passcode, verified snapshot, live editing, any online peer coordinates, owner-signed membership, each peer compiles locally. | Built; one-Mac real-service runs and loopback suites pass. Fork merge card implemented and coordinator catch-up race repaired on 18 Dec; two-network matrix, real split-room and hostile-peer canary runs open. |
-| 4 — Release and size | Lower memory use; per-library Cache/Offline; smaller package; later, download from GitHub Releases. | SIZE-02 (b) memory release done. SIZE-02 (a) Cache/Offline and SIZE-03 deduplicated tiers built and merged; packages and compiler-bundles suites pass on them; 18 Dec install-size measurement recorded (−46%), side-by-side RSS comparison outstanding. Rolling `latest` rebuilt, published and hash-verified on 18 Dec; final REL-01 physical checks still open. |
+| 4 — Release and size | Lower memory use; per-library Cache/Offline; smaller package; later, download from GitHub Releases. | SIZE-02 (b) memory release done. SIZE-02 (a) Cache/Offline and SIZE-03 deduplicated tiers built and merged; packages and compiler-bundles suites pass on them; 18 Dec install-size (−46%) and same-run RSS comparison passed (SIZE-02 accepted). Rolling `latest` rebuilt, published and hash-verified on 18 Dec; final REL-01 physical checks still open. |
 | 5 — VS Code AI agents | Claude Code, Codex or Copilot read and compile the open project and suggest edits; the history records typed vs AI text. | Built; `agents` suite 24/24 on 11 Dec; one live Claude Code run (8 Dec); shared-session copy/history growth suite passes 18 Dec; full real-agent acceptance (AG-06) open. |
 | 6 — Persistent GitHub projects | Private repository per project, automatic saves, discovery on a new computer, co-owners, conflict preservation, history and restore, removal/transfer, Settings by topic. | Built (GH-01…GH-09). GH-10 real-account run 15/15 (10 Dec); co-owner, transfer, conflict apply, restore and the GitHub UI in Chrome open. |
 | Desktop (DESKTOP-01, unweighted) | Open an original `.tex` from Finder/VS Code in Chrome and save back to its folder; new projects choose "This Mac" folder or private GitHub first. | Code merged (11 Dec). Real-browser original-file check passes on a synthetic folder. The macOS launcher/default installer has never been run; waits for the user (section 6). |
@@ -44,10 +44,10 @@ Notation: **verified** = a check was run and its result recorded here; **unverif
 | 1 — Offline editor | 154 | 154 | 100% |
 | 2 — LAN and shared compilation | 279 | 245 | 87.8% |
 | 3 — Internet rooms | 168 | 109.25 | 65.0% |
-| 4 — Release and size | 16 | 9 | 56.3% |
+| 4 — Release and size | 16 | 12 | 75.0% |
 | 5 — VS Code AI agents | 51 | 48.1 | 94.3% |
 | 6 — Persistent GitHub projects | 118 | 83.5 | 70.8% |
-| **Total** | **786** | **648.85** | **82.6%** |
+| **Total** | **786** | **651.85** | **82.9%** |
 
 Implementation alone (counting work whose only gap is testing as done): about 99.5%; not built is REL-01 (after the two-Mac tests) and the temporary agent-chat branch (section 6).
 
@@ -94,7 +94,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 | SU-11 | Copy merge-back and offline status | 5 | 50% | Built 10 Dec with a stable LAN project id. |
 | SU-12 | Real network matrix | 6 | 0% | Not run. |
 
-**Stage 4 (9/16):** REL-01 4 points, 0% (postponed). SIZE-02 12 points, 75%: part (b) memory release done and measured (idle footprint about 2.2 → 1.07 GiB; first compile after release +1.3–1.7 s); part (a) per-library Cache/Offline and SIZE-03 built 11 Dec, merged, `packages` (19) and `compiler-bundles` suites pass on the new build; the measured size/RSS comparison against the previous package is open (section 10.6).
+**Stage 4 (12/16):** REL-01 4 points, 0% (postponed). SIZE-02 12 points, 100% (18 Dec same-run comparison passed, section 12): part (b) memory release done and measured (idle footprint about 2.2 → 1.07 GiB; first compile after release +1.3–1.7 s); part (a) per-library Cache/Offline and SIZE-03 built 11 Dec, merged, `packages` (19) and `compiler-bundles` suites pass on the new build; the measured size/RSS comparison against the previous package is open (section 10.6).
 
 **Stage 5 (48.1/51):** AG-01…AG-05 (38) 100%. AG-06 (4) 50%: installer sets up Claude, Codex and VS Code; one live Claude Code run 8 Dec; full acceptance open. AG-07 (9) 90%: 18 Dec internet-room shared-copy and history growth tests pass; physical multi-device check remains.
 
@@ -715,3 +715,20 @@ P2P-HANDOVER-01/P2P-FINAL-01 (P2P-T05–T08, SU-04/05/07/09–12): loss-free han
 - Package from `44a6c20`, final test-only commit verified as identical application source; `SOURCE.txt` updated to the released source commit without another Colima extraction/build. Final actual package browser compile suite passed (first PDF 1,116 ms, warm update 309 ms). ZIP 287,909,823 B; 943 files checked against package byte-for-byte, safe archive paths and executable installer/helper. Secret scan checked six configured local credentials, new history, package contents and uncompressed gzip resources: no exact key matches or forbidden package paths; storage-key literals, vendor templates and existing placeholder `.env.example` in source are false positives.
 - Published rolling `latest`, both assets and tag verified. Anonymous public download SHA-256 `1c148e3d735c25e1b111fdbdb424bf43565048df8d59f91a38b290bf4451226d` matches package and `SHA256SUMS`. Colima stopped after disk trim.
 - Next: user downloads and loads the package, reruns helper installer (firewall), Finder integration, AG-06 live agents, two physical Macs and two networks, mixed-version rooms, and remaining real GitHub flows. SIZE-02 same-machine side-by-side in-use memory comparison remains open. Worktree `overleaf-agent-chat` untouched. No release-build or browser processes running.
+
+### Checkpoint — 2026-12-18T14:50+01:00 (Europe/Madrid), Claude — SIZE-02 accepted; Colima retired
+
+- Release state re-verified: tag `latest` = `72d2dc4`, assets uploaded 18 Dec 11:50 UTC, downloaded ZIP passes `SHA256SUMS`; HEAD `d9aeb91` differs only in this plan, so no rebuild was needed.
+- SIZE-02 same-machine comparison (Chromium 1194, `size-memory.browser.mjs` defaults, 2 runs each, serial): pre-SIZE-03 package built from `4b101e3^` with the same image digest (723,820,074 B, 941 files; measured with that commit's test file, which differs only in the project-creation clicks) vs the released ZIP (387 MB).
+
+| Metric (MiB / ms) | pre-SIZE-03 | released `latest` |
+|---|---:|---:|
+| RSS median / peak | 1,739–1,763 / 1,995–2,028 | 1,625–1,638 / 1,906–1,922 |
+| Footprint median / peak | 2,330–2,379 / 3,157–3,244 | 2,115–2,134 / 2,949–3,011 |
+| Footprint at end of idle | 1,847–1,867 | 1,150–1,162 |
+| Cold first PDF / 120-page first PDF | 1,151–1,180 / 2,385–2,562 | 1,027–1,034 / 2,052–2,085 |
+| Warm visible update | 305–316 | 198–203 |
+
+  Memory and latency fall on every measure; compile suites already passed on the released package (Codex, 12:52). SIZE-02 credit 75% → 100%.
+- Colima: used only for the `4b101e3^` build, disk trimmed and stopped; `~/.colima` (19 GB, all Docker images including the package source image `sha256:f2f69f35…`) deleted at the user's request. A future package build needs that participant image rebuilt or pulled first (Colima re-created from scratch).
+- Scratch worktree, packages and logs removed. Next: unchanged (user-side REL-01 physical checks, section 5).
