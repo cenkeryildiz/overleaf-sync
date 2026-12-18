@@ -154,12 +154,12 @@ test('measured: a 20 MB project transfers exactly; time and peak memory are repo
   // sendSnapshot with the current chunk size, as compile inputs and uploaded files travel; handleSnapshotRequest answers old peers with the legacy chunk (tested above).
   const { room, connect } = harness({ record: false, onMessage: (peer, message) => message.t === 'snapshot' && message.req === true ? sendSnapshot(room, peer, { files, main: null }) : null });
   const link = connect({ onMessage: message => { receiver.accept(message).then(p => { if (p) received = p; }, e => { failure = e; }); } });
-  await link.session.joined; collect(); const base = process.memoryUsage(); let peak = 0; // collected first: garbage left by earlier tests must not shift the baseline
-  const sampler = setInterval(() => { const m = process.memoryUsage(); peak = Math.max(peak, m.heapUsed + m.arrayBuffers + m.external - base.heapUsed - base.arrayBuffers - base.external); }, 2);
+  await link.session.joined; collect(); const base = process.memoryUsage(); let peak = 0, peakBuf = 0; // collected first: garbage left by earlier tests must not shift the baseline
+  const sampler = setInterval(() => { const m = process.memoryUsage(); peak = Math.max(peak, m.heapUsed + m.arrayBuffers + m.external - base.heapUsed - base.arrayBuffers - base.external); peakBuf = Math.max(peakBuf, m.arrayBuffers - base.arrayBuffers); }, 2);
   const started = performance.now(); await link.session.send({ t: 'snapshot', req: true }); await until(() => received || failure, 60_000);
   const seconds = (performance.now() - started) / 1000; clearInterval(sampler);
   assert.equal(failure, null); assert.ok(total >= 20 * 1024 * 1024 - 1);
   for (const [path, digest] of expected) assert.equal(sha(received.files.get(path)), digest, path);
-  console.error(`[lan-transfer] ${(total / 1048576).toFixed(1)} MiB, ${files.length} files: ${seconds.toFixed(2)} s (${(total / 1048576 / seconds).toFixed(1)} MiB/s), peak extra heap+buffers ${(peak / 1048576).toFixed(0)} MiB over the already-held source`);
-  assert.ok(seconds < 30); assert.ok(peak < 5 * total);   // RC-03: 3.2-3.8x measured over 6 runs (was 4.6-7.1x); real heap+external, counting each buffer once, is about 2x
+  console.error(`[lan-transfer] ${(total / 1048576).toFixed(1)} MiB, ${files.length} files: ${seconds.toFixed(2)} s (${(total / 1048576 / seconds).toFixed(1)} MiB/s), peak extra heap+buffers ${(peak / 1048576).toFixed(0)} MiB over the already-held source; buffers ${(peakBuf / 1048576).toFixed(0)} MiB`);
+  assert.ok(seconds < 30); assert.ok(peakBuf < 3 * total, `buffers ${peakBuf}`);   // RC-03 guards extra copies: buffers 1.3-1.8x over 10 runs (18 Dec); heap+buffers is reported only, its uncollected garbage varies with GC timing (3.1-5.4x)
 });
