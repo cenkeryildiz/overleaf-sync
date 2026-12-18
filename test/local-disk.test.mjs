@@ -478,3 +478,61 @@ test('helper folder: an older helper whose reads carry no time still gives the s
   assert.deepEqual([fresh.text, old.text, fresh.time], ['same bytes', 'same bytes', old.time]);
   assert.deepEqual([old.calls.length, old.calls.at(-1)], [fresh.calls.length + 1, 'stat'], 'the older helper costs exactly one stat more');
 });
+
+// ---- Import works where the file is (13 Dec 2026): the page side of importNative, with the helper's place() played by a fake over a temp "home" ----
+test('Import: a .tex in its own folder opens in place, a loose .tex or a ZIP gets a new folder beside it, the original is never touched, cancel and a missing helper are told apart', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'll-import-')); t.after(() => rm(home, { recursive: true, force: true }));
+  const thesis = join(home, 'thesis'), downloads = join(home, 'Downloads');
+  await mkdir(thesis); await mkdir(downloads);
+  await writeFile(join(thesis, 'main.tex'), '\\documentclass{article}\\begin{document}Main\\end{document}'); await writeFile(join(thesis, 'chapter.tex'), 'Chapter');
+  await writeFile(join(downloads, 'notes.tex'), 'Loose notes');
+  const zipped = JSON.stringify([{ path: 'main.tex', content: '\\documentclass{article}\\begin{document}Zip\\end{document}' }, { path: 'sections/a.tex', content: 'A' }]);
+  await writeFile(join(downloads, 'paper.zip'), zipped);
+  // The Web Worker that reads a project: files in, resources out (the ZIP here is JSON; the real reader is zip-worker.mjs).
+  globalThis.Worker = class { postMessage(files) { setImmediate(async () => this.onmessage({ data: files.length === 1 && /\.zip$/i.test(files[0].name)
+    ? { resources: JSON.parse(await files[0].text()), folders: ['sections'] } : { resources: await Promise.all(files.map(async f => ({ path: f.name, content: await f.text() }))), folders: [] } })); } terminate() {} };
+  // native/src/folders.rs place(): general folders (home, Downloads, Desktop, Documents) never become a project themselves.
+  const chosen = [];
+  ops.choose_file = async () => {
+    const file = chosen.shift(); if (!file) throw fault('denied', 'File selection canceled');
+    const parent = dirname(file), name = basename(file), stem = name.replace(/\.[^.]+$/, ''), zip = /\.zip$/i.test(name);
+    const grant = async path => { const root = randomBytes(8).toString('hex'); helperState.grants.set(root, path); return { root, name: basename(path), path }; };
+    if (!zip && parent !== home && parent !== downloads) return { ...await grant(parent), main: file, mode: 'in_place' };
+    const target = join(parent, stem); await mkdir(target);
+    if (!zip) { await writeFile(join(target, name), await readFile(file)); return { ...await grant(target), main: join(target, name), mode: 'copy' }; }
+    return { ...await grant(target), mode: 'zip', source: (await grant(parent)).root, file: name };
+  };
+  t.after(() => { delete ops.choose_file; delete globalThis.Worker; });
+  const made = []; let counter = 0;
+  const api = { local: async (native, name, resources, main, compiler, _, folders) => { const id = 'i' + ++counter; made.push({ id, name, resources, main, folders }); return id; },
+    read: async id => { const m = made.find(p => p.id === id); return { project: { id, main: m.main, folders: m.folders || [] }, files: m.resources.map(r => ({ ...r, workspace: id })) }; },
+    save: async (file, text) => ({ ...file, content: text }), change: async () => {}, remove: async () => {} };
+  await connect(api); const disk = globalThis.overleafLocalDisk;
+  const before = async dir => (await readdir(dir)).sort();
+
+  // 1. A .tex inside its own folder: that folder opens in place with the chosen file as main; nothing is created or copied.
+  chosen.push(join(thesis, 'chapter.tex'));
+  const first = await disk.importNative(false);
+  assert.equal(first, 'i1'); assert.equal(made[0].main, 'chapter.tex'); assert.equal(made[0].name, 'thesis');
+  assert.deepEqual(made[0].resources.map(r => r.path).sort(), ['chapter.tex', 'main.tex']);
+  assert.equal(records.get('i1').root, thesis); assert.deepEqual(await before(thesis), ['chapter.tex', 'main.tex']); assert.deepEqual(await before(home), ['Downloads', 'thesis']);
+
+  // 2. A loose .tex in Downloads: a new folder named after it holds a copy that becomes the project; the original stays where it was, unchanged.
+  chosen.push(join(downloads, 'notes.tex'));
+  const second = await disk.importNative(false);
+  assert.equal(second, 'i2'); assert.equal(made[1].main, 'notes.tex'); assert.equal(made[1].name, 'notes'); assert.equal(records.get('i2').root, join(downloads, 'notes'));
+  assert.equal(await readFile(join(downloads, 'notes', 'notes.tex'), 'utf8'), 'Loose notes'); assert.equal(await readFile(join(downloads, 'notes.tex'), 'utf8'), 'Loose notes');
+  assert.deepEqual(await before(downloads), ['notes', 'notes.tex', 'paper.zip']);
+
+  // 3. A ZIP: read through the helper's source grant, unpacked into a new folder beside it, with its sub-folder; the ZIP is untouched.
+  chosen.push(join(downloads, 'paper.zip'));
+  const third = await disk.importNative(false);
+  assert.equal(third, 'i3'); assert.equal(made[2].main, 'main.tex'); assert.equal(made[2].name, 'paper'); assert.deepEqual(made[2].folders, ['sections']);
+  assert.match(await readFile(join(downloads, 'paper', 'main.tex'), 'utf8'), /Zip/); assert.equal(await readFile(join(downloads, 'paper', 'sections', 'a.tex'), 'utf8'), 'A');
+  assert.equal(await readFile(join(downloads, 'paper.zip'), 'utf8'), zipped); assert.equal(records.get('i3').root, join(downloads, 'paper'));
+  assert.equal(made.length, 3);
+
+  // Cancel is silent (undefined, nothing made); a missing helper returns null so the page falls back to the browser's own import.
+  assert.equal(await disk.importNative(false), undefined); assert.equal(made.length, 3);
+  helperState.lost = true; try { assert.equal(await disk.importNative(false), null); } finally { helperState.lost = false; }
+});
