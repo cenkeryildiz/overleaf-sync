@@ -185,14 +185,16 @@ test('VS Code uses the installed launcher without changing unrelated JSONC setti
 // ---- Helper-backed folders: a fake native helper (the folder_* protocol of native/src/folders.rs) over a temp directory ----
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const fault = (kind, message) => Object.assign(Error(message), { kind });
+// The fake macOS helper shares one POSIX wire namespace, distinct from the host filesystem on every test runner.
+const wirePath = path => '/Volumes/Fixture/' + path.split(sep).filter(Boolean).join('/');
 const helperState = { grants: new Map(), staged: new Map(), picks: [], lost: false, beforeCommit: null, frames: [], calls: [], inlineMax: 262144, lieHash: null };
 async function absent(path) { try { await lstat(path); return false; } catch { return true; } }
 const ops = {
   async choose() { // one grant per folder
     const next = helperState.picks.shift(); if (!next) throw fault('io', 'Folder selection canceled');
-    const root = [...helperState.grants].find(([, path]) => path === next)?.[0] ?? randomBytes(8).toString('hex'); helperState.grants.set(root, next); return { root, name: basename(next), path: next };
+    const root = [...helperState.grants].find(([, path]) => path === next)?.[0] ?? randomBytes(8).toString('hex'); helperState.grants.set(root, next); return { root, name: basename(next), path: wirePath(next) };
   },
-  async check({ root }) { const path = helperState.grants.get(root); return { granted: !!path && !await absent(path), name: path && basename(path), path }; },
+  async check({ root }) { const path = helperState.grants.get(root); return { granted: !!path && !await absent(path), name: path && basename(path), path: path && wirePath(path) }; },
   async list({ root, dir }) {
     const base = resolve(root, dir, true), out = [];
     for (const e of await readdir(base, { withFileTypes: true })) {
@@ -212,7 +214,7 @@ const ops = {
       return { data: buffer.toString('base64'), size, eof: offset + buffer.length >= size, ...(helperState.oldRead ? {} : { mtime_ms: mtimeMs }) }; // oldRead: a helper from before reads carried the time
     } finally { await handle.close(); }
   },
-  async make({ root, name }) { const at = join(helperState.grants.get(root), name); await mkdir(at); const token = randomBytes(8).toString('hex'); helperState.grants.set(token, at); return { root: token, name, path: at }; }, // folder_make: the project's own folder inside the chosen one
+  async make({ root, name }) { const at = join(helperState.grants.get(root), name); await mkdir(at); const token = randomBytes(8).toString('hex'); helperState.grants.set(token, at); return { root: token, name, path: wirePath(at) }; }, // folder_make: the project's own folder inside the chosen one
   async mkdir({ root, path }) { const at = resolve(root, path), fresh = await absent(at); await mkdir(at, { recursive: true }); return { created: fresh }; },
   async write_begin({ root, path, size }) {
     const target = resolve(root, path), token = randomBytes(8).toString('hex');
@@ -286,7 +288,7 @@ const textOf = async handle => (await handle.getFile()).text();
 
 test('helper folder: create, edit, rename and remove files with the same safety as a Chrome handle', async t => {
   const { base, dir, stamps } = await picked(t);
-  assert.ok(dir instanceof NativeDirectory); assert.equal(dir.path, base); assert.equal(await dir.queryPermission({ mode: 'readwrite' }), 'granted');
+  assert.ok(dir instanceof NativeDirectory); assert.equal(dir.path, wirePath(base)); assert.equal(await dir.queryPermission({ mode: 'readwrite' }), 'granted'); assert.equal(dir.path, wirePath(base));
   const big = new Uint8Array(600000).map((_, i) => i * 7 % 256);
   const a = { path: 'main.tex', content: 'one' }, b = { path: 'sections/part.tex', content: 'İlk' }, image = { path: 'figs/big.png', data: Buffer.from(big).toString('base64') };
   await applyChanges(dir, stamps, [], [a, b, image]);
@@ -346,7 +348,7 @@ test('helper folders are linked, saved and rehydrated from IndexedDB; Chrome han
   const disk = globalThis.overleafLocalDisk;
   await disk.create('disk', false, 'proj', [{ path: 'main.tex', content: 'hello' }], 'main.tex', 'pdflatex', []);
   const record = records.get('n1');
-  assert.equal(record.root, join(base, 'proj'), 'a new project gets its own folder inside the chosen one'); assert.equal(record.dir.native.length, 16); assert.equal(record.dir instanceof NativeDirectory, false);
+  assert.equal(record.root, wirePath(join(base, 'proj')), 'a new project gets its own folder inside the chosen one'); assert.equal(record.dir.native.length, 16); assert.equal(record.dir instanceof NativeDirectory, false);
   assert.equal(await readFile(join(base, 'proj', 'main.tex'), 'utf8'), 'hello');
   const saved = await globalThis.overleafLocalProjects.save({ workspace: 'n1', path: 'main.tex', content: 'hello' }, 'edited');
   assert.equal(saved.content, 'edited'); assert.equal(await readFile(join(base, 'proj', 'main.tex'), 'utf8'), 'edited');
@@ -378,7 +380,7 @@ test('a GitHub project opened as a temporary Mac copy is linked without reading 
   const api = { read: async () => ({ project: { id: 'p1', folders: [] }, files: current }), save: async (file, text) => ({ ...file, content: text }),
     getMeta: async id => meta.get(id) ?? null, remove: async id => { removed.push(id); } };
   await connect(api); const disk = globalThis.overleafLocalDisk;
-  await disk.linkTemp('p1', { root: 't1', name: 'p1', path: base }, [{ path: 'main.tex', content: 'hello' }], new Map([['main.tex', new Blob([encode('hello')])]]));
+  await disk.linkTemp('p1', { root: 't1', name: 'p1', path: wirePath(base) }, [{ path: 'main.tex', content: 'hello' }], new Map([['main.tex', new Blob([encode('hello')])]]));
   assert.equal(records.get('p1').temp, true); assert.equal(records.get('p1').stamps['main.tex'].hash, await digest(encode('hello')));
   await globalThis.overleafLocalProjects.save(current[0], 'edited'); assert.equal(await readFile(join(base, 'main.tex'), 'utf8'), 'edited', 'edits reach the Mac folder');
   meta.set('p1', { since: 5, saved: { digest: 'd1' } }); assert.deepEqual(await disk.sweep(), [], 'unsaved edits: kept');
@@ -397,7 +399,7 @@ test('a new project saved to GitHub needs no second screen: the repository takes
     provision: async ({ project, name }) => { calls.push(['provision', name]); if (journal && journal !== name) throw fault('invalid', 'already being created as ' + journal);
       if (taken.has(name)) { journal = name; throw fault('invalid', `A repository named ${name} already exists`); } return { state: 'bound', name }; },
     unlink: async () => { calls.push(['unlink']); journal = null; return { unlinked: true }; },
-    temp: async ({ project }) => { helperState.grants.set('tg', base); return { root: 'tg', name: project, path: base }; },
+    temp: async ({ project }) => { helperState.grants.set('tg', base); return { root: 'tg', name: project, path: wirePath(base) }; },
   });
   t.after(() => { for (const op of ['status', 'provision', 'unlink', 'temp']) delete ops[op]; });
   let current = [], removed = [];
@@ -493,8 +495,6 @@ test('Import: a .tex in its own folder opens in place, a loose .tex or a ZIP get
     ? { resources: JSON.parse(await files[0].text()), folders: ['sections'] } : { resources: await Promise.all(files.map(async f => ({ path: f.name, content: await f.text() }))), folders: [] } })); } terminate() {} };
   // native/src/folders.rs place(): general folders (home, Downloads, Desktop, Documents) never become a project themselves.
   const chosen = [];
-  // The macOS helper sends slash-separated paths even when the test filesystem is Windows.
-  const wirePath = path => path.split(sep).join('/');
   ops.choose_file = async () => {
     const file = chosen.shift(); if (!file) throw fault('denied', 'File selection canceled');
     const parent = dirname(file), name = basename(file), stem = name.replace(/\.[^.]+$/, ''), zip = /\.zip$/i.test(name);
