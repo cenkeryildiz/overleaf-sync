@@ -33,6 +33,7 @@ fn second_computer() -> (Github, Rc<Fake>, PathBuf) {
     assert_eq!((paper["repository_id"].as_u64(), paper["project"].as_str(), paper["private"].as_bool(), paper["push"].as_bool()), (Some(2), Some(Q), Some(true), Some(true)));
     assert!(r["repositories"].as_array().unwrap().iter().find(|x| x["full_name"] == "grace/new").unwrap()["project"].is_null(), "an unknown schema names no project");
     assert!(fake.log.borrow()[before..].iter().all(|l| l.starts_with("GET")), "discovery only reads");
+    assert_eq!(*fake.batches.borrow(), [8], "the eight repositories' markers are asked for in one overlapping batch, not one by one");
     assert_eq!(gh.read_journal(), journal, "and links nothing");
     let _ = fs::remove_dir_all(dir);
 }
