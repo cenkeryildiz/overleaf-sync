@@ -21,33 +21,33 @@ Notation: **verified** = a check was run and its result recorded here; **unverif
 - **Helper-backed project folders (user, 12 Dec: "bigger fix").** Chrome refuses Downloads/Desktop/Documents/home as a project folder ("contains system files"). The folder card and new-project flow now ask the installed helper first (`native-folder.mjs` adapter over `folder_*` ops in `native/src/folders.rs`, `265747e` + `2274637`, merged `7d20365`): native macOS dialog, persistent grants in `folders.json` (0600) next to the settings, only folders the user picked (under $HOME except $HOME/~/Library/dotfolders, or `/Volumes/<x>/<y>`), no symlinks, staged write + atomic rename with before-hash conflict check. Without the helper (or an old helper) Chrome's picker is used as before. Checks: helper `folders::tests` 6/6; `local-disk`/`lan-compile`/`repository` node tests 50/50; real helper binary ↔ real JS adapter over native messaging (Downloads write, 700 KB chunked file, edit, rename, outside-edit conflict, symlink/`../`/unknown-token refusal, no temp leftovers) pass. Not verified: the real macOS dialog in Chrome (user try: install v4's helper, create a project in Downloads); parent-directory symlink swap race by a same-user process is only partly closed (final component `O_NOFOLLOW`). Older notes named build `d20627b` for the installed app; that is unverified and contradicted by `SOURCE.txt`.
 - Worktrees: only `~/overleaf-agent` and `~/overleaf-agent-chat` remain. `~/overleaf-s3`, `~/overleaf-s5-gap` and the old Kod checkout were removed on 18 Dec at the user's request without review; their uncommitted work is on kod_phases `archive/20261218/overleaf-sync/{s3,s5-gap,kod-old-checkout}` (remote IDs verified).
 
-## 2. Current state by stage (11 December 2026, evening)
+## 2. Current state by stage (18 December 2026)
 
 | Stage | What the user can do | State |
 |---|---|---|
-| 1 — Offline editor | Create/import/edit, autocompile to a real PDF, word/math-level source↔PDF navigation, files, preferences, export, recovery, in-app TeX package install. | Complete for Chrome/macOS. Offline browser suites re-run 11 Dec pass (section 4). |
+| 1 — Offline editor | Create/import/edit, autocompile to a real PDF, word/math-level source↔PDF navigation, files, preferences, export, recovery, in-app TeX package install. | Complete for Chrome/macOS. Offline browser suites re-run 11 Dec pass; actual 18 Dec package compile suite passes (section 4). |
 | 2 — LAN collaboration and shared compilation | Share on this network with link + passcode + names; owner permissions; View right; opted-in participants compile for others; optional Python/R/Jupyter. | Built. Loopback suites pass (section 4). Two physical Macs: partial run on 28 Nov only; simultaneous edits/carets, shared compilation and every change since are not run on two Macs. |
-| 3 — Internet rooms | `#room=` link + passcode, verified snapshot, live editing, any online peer coordinates, owner-signed membership, each peer compiles locally. | Built; one-Mac real-service runs and loopback suites pass; two-network matrix and hostile-peer canary run open. |
-| 4 — Release and size | Lower memory use; per-library Cache/Offline; smaller package; later, download from GitHub Releases. | SIZE-02 (b) memory release done. SIZE-02 (a) Cache/Offline and SIZE-03 deduplicated tiers built and merged; packages and compiler-bundles suites pass on them; the install-size/RSS comparison pass is not recorded. REL-01 postponed until the two-Mac tests pass. |
-| 5 — VS Code AI agents | Claude Code, Codex or Copilot read and compile the open project and suggest edits; the history records typed vs AI text. | Built; `agents` suite 24/24 on 11 Dec; one live Claude Code run (8 Dec); full real-agent acceptance (AG-06) open. |
+| 3 — Internet rooms | `#room=` link + passcode, verified snapshot, live editing, any online peer coordinates, owner-signed membership, each peer compiles locally. | Built; one-Mac real-service runs and loopback suites pass. Fork merge card implemented and coordinator catch-up race repaired on 18 Dec; two-network matrix, real split-room and hostile-peer canary runs open. |
+| 4 — Release and size | Lower memory use; per-library Cache/Offline; smaller package; later, download from GitHub Releases. | SIZE-02 (b) memory release done. SIZE-02 (a) Cache/Offline and SIZE-03 deduplicated tiers built and merged; packages and compiler-bundles suites pass on them; 18 Dec install-size measurement recorded (−46%), side-by-side RSS comparison outstanding. Rolling `latest` rebuild pending CI; final REL-01 physical checks still open. |
+| 5 — VS Code AI agents | Claude Code, Codex or Copilot read and compile the open project and suggest edits; the history records typed vs AI text. | Built; `agents` suite 24/24 on 11 Dec; one live Claude Code run (8 Dec); shared-session copy/history growth suite passes 18 Dec; full real-agent acceptance (AG-06) open. |
 | 6 — Persistent GitHub projects | Private repository per project, automatic saves, discovery on a new computer, co-owners, conflict preservation, history and restore, removal/transfer, Settings by topic. | Built (GH-01…GH-09). GH-10 real-account run 15/15 (10 Dec); co-owner, transfer, conflict apply, restore and the GitHub UI in Chrome open. |
 | Desktop (DESKTOP-01, unweighted) | Open an original `.tex` from Finder/VS Code in Chrome and save back to its folder; new projects choose "This Mac" folder or private GitHub first. | Code merged (11 Dec). Real-browser original-file check passes on a synthetic folder. The macOS launcher/default installer has never been run; waits for the user (section 6). |
 
-## 3. Completion ledger (recounted 11 December 2026)
+## 3. Completion ledger (updated 18 December 2026)
 
 **Rules:** weight = estimated total effort, relative points. Credit bands: 0% planned/absent; 25% reusable checked component, workflow not integrated; 50% complete workflow implemented, checks not passed; 75% integrated with partial checks and named gaps; 100% every assigned check passes. Earned = weight × credit; stage % = earned / weight; the total sums points. Credit changes only after an implementation or check result; a failed check lowers it. Weight history: 548 points (W7) → 635 (W8, 25 Nov: SU-01…SU-12, SIZE-02, REL-01) → 686 (W9, 1 Dec: Stage 5) → 786 (W10, 8 Dec: Stage 6 replaces S6-04). Unweighted work: the `latex-core` Rust migration, the one-helper merge (section 10.2), SIZE-03 (inside SIZE-02) and DESKTOP-01.
 
-**Credits were not changed on 11 December.** The 11 December runs were loopback/offline suites and did not complete any piece's assigned physical or real-service check, so the "built, untested" rows keep 50%; where a suite exercising the piece passed, the gap column says so only if the suite's own scope is recorded. Totals recomputed from the rows below.
+**18 Dec update:** S4-06 now has a user-visible fork merge card with component and loopback regression checks, so credit rises from 50% to 75%. Other credits remain conservative pending their assigned physical or real-service checks. **Credits were not changed on 11 December.** The 11 December runs were loopback/offline suites and did not complete any piece's assigned physical or real-service check, so the "built, untested" rows keep 50%; where a suite exercising the piece passed, the gap column says so only if the suite's own scope is recorded. Totals recomputed from the rows below.
 
 | Stage | Weight | Earned | % |
 |---|---:|---:|---:|
 | 1 — Offline editor | 154 | 154 | 100% |
 | 2 — LAN and shared compilation | 279 | 245 | 87.8% |
-| 3 — Internet rooms | 168 | 106.25 | 63.2% |
+| 3 — Internet rooms | 168 | 109.25 | 65.0% |
 | 4 — Release and size | 16 | 9 | 56.3% |
 | 5 — VS Code AI agents | 51 | 48.1 | 94.3% |
 | 6 — Persistent GitHub projects | 118 | 83.5 | 70.8% |
-| **Total** | **786** | **645.85** | **82.2%** |
+| **Total** | **786** | **648.85** | **82.6%** |
 
 Implementation alone (counting work whose only gap is testing as done): about 99.5%; not built is REL-01 (after the two-Mac tests) and the temporary agent-chat branch (section 6).
 
@@ -68,7 +68,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 | S5-06 | Packages for a selected native TeX | 10 | 75% | PKG-T04 from a helping participant's page, then reopen. |
 | SU-03 | Simpler LAN setup | 4 | 50% | Built 10 Dec (installer for all Chrome-family browsers, firewall only after typed consent, uninstaller, "Show QR code", campus note); install/uninstall on a clean profile not run. |
 
-**Stage 3 (106.25/168):**
+**Stage 3 (109.25/168):**
 
 | Piece | Deliverable | Weight | Credit | Remaining gap |
 |---|---|---:|---:|---|
@@ -77,7 +77,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 | S4-03 | Join by verified snapshot | 8 | 75% | Two-network run. |
 | S4-04 | Coordinator election and loss-free handover | 16 | 75% | Crash around acknowledgement on a real network. |
 | S4-05 | Owner-signed membership, transfer, backup, revocation | 14 | 75% | UI built 10 Dec (SU-06). |
-| S4-06 | Fork detection and explicit reconciliation | 12 | 50% | Two-group fork run; an internet-room fork is detected but has no user path (section 6, pending). |
+| S4-06 | Fork detection and explicit reconciliation | 12 | 75% | Merge card built; fork detection and catch-up regression pass. Two-group real network fork/merge remains open. |
 | S4-07 | Nobody online: reopen local copy, sync next meeting | 4 | 75% | "Offline" share pill built 10 Dec. |
 | S4-08 | Per-peer local compilation | 3 | 75% | Missing-package/absent-TeX cases in rooms. |
 | S4-09 | Security checks | 10 | 25% | ONLINE-SEC-01 canary run. |
@@ -96,7 +96,7 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 
 **Stage 4 (9/16):** REL-01 4 points, 0% (postponed). SIZE-02 12 points, 75%: part (b) memory release done and measured (idle footprint about 2.2 → 1.07 GiB; first compile after release +1.3–1.7 s); part (a) per-library Cache/Offline and SIZE-03 built 11 Dec, merged, `packages` (19) and `compiler-bundles` suites pass on the new build; the measured size/RSS comparison against the previous package is open (section 10.6).
 
-**Stage 5 (48.1/51):** AG-01…AG-05 (38) 100%. AG-06 (4) 50%: installer sets up Claude, Codex and VS Code; one live Claude Code run 8 Dec; full acceptance open. AG-07 (9) 90%: "Save a copy" in a shared session and disk growth untested.
+**Stage 5 (48.1/51):** AG-01…AG-05 (38) 100%. AG-06 (4) 50%: installer sets up Claude, Codex and VS Code; one live Claude Code run 8 Dec; full acceptance open. AG-07 (9) 90%: 18 Dec internet-room shared-copy and history growth tests pass; physical multi-device check remains.
 
 **Stage 6 (83.5/118):**
 
@@ -113,9 +113,11 @@ Implementation alone (counting work whose only gap is testing as done): about 99
 | GH-09 Settings redesign | 12 | 50% | Built 10 Dec; browser suites were updated to its tabs and pass (section 4); no design-acceptance run. |
 | GH-10 cross-feature qualification | 8 | 25% | 15/15 two-computer core run; rest open. |
 
-## 4. Verified test status (as of the evening of 11 December 2026)
+## 4. Verified test status (updated 18 December 2026)
 
-All runs on the owner's Mac with synthetic projects and disposable profiles; source at or after `b1586a8` unless stated. This replaces every earlier same-day list.
+**18 Dec:** local `npm ci`, typecheck, `npm test` (493 pass, 1 optional skip, 0 fail), validate pass after CI fixes. Actual standalone package compiler suite passes (first PDF 994 ms, warm update 298 ms). Prior GitHub CI failures fixed: fake import wire paths on Windows; handover race when a later reconnect holds acknowledged edits, with bounded catch-up barrier and missing-peer regression. Final CI pending.
+
+Earlier runs on the owner's Mac with synthetic projects and disposable profiles; source at or after `b1586a8` unless stated. This replaces every earlier same-day list.
 
 **Repository checks.** `npm test` 476 pass / 1 skip / 0 fail with line coverage (unit tests reach ~45% of runtime JavaScript lines; Rust not measured). Later commits touched tests, `native-workspace.mjs` (opened-PDF guard), the installer and this plan; the affected browser suites below were re-run.
 
@@ -699,3 +701,10 @@ P2P-HANDOVER-01/P2P-FINAL-01 (P2P-T05–T08, SU-04/05/07/09–12): loss-free han
 2. Release per `docs/RELEASE.md`: ZIP + `SHA256SUMS`, secret/source-map/unsafe-path scan of folder and ZIP, move tag `latest` to HEAD, `gh release upload latest … --clobber`, notes naming the commit, anonymous download hash check. (User asked for the rolling newest ZIP; confirm before replacing if unsure.)
 3. Update stage table/ledger (sections 2–4 still dated 11 Dec) with today's results.
 4. User: download `latest`, load unpacked in Chrome, run its installer (firewall answer for sharing), then the Finder `.tex` setup (DESKTOP-01), AG-06 real agents, two-Mac/online tests.
+
+### Checkpoint — 2026-12-18T12:35+01:00 (Europe/Madrid), Codex — resumed
+
+- Repository `/Users/macc/overleaf-agent`, branch `work/agents-20261201`, HEAD `5d3857d` (Claude’s final checkpoint commit, remote verified); current rolling release still `081fe59`. Build of committed source succeeded to `/Users/macc/overleaf-agent-release-5d3857d/extension` (942 files, 387,356,700 B). Colima started only for package extraction/build, disk trimmed and VM stopped verified. Candidate retained pending release checks.
+- Chrome headless on this Mac, actual package: `test/browser/chrome-extension-compile.browser.mjs` passed: editor 813 ms, first PDF 994 ms, warm visible compile 298 ms, exact export/reload, source preservation on missing package, retry, multifile bibliography and inverse/forward navigation, offline and no helper. Browser profile cleaned by test.
+- CI run 50285938024 failed on Windows (Import test fixture returns backslashes to the Mac-native path protocol) and macOS (SU-04 crash after acknowledgment, convergence timeout); Ubuntu passed. Previous run 50284936504 failed on the same Windows test. Release waits for corrections and CI. Lower-tier agent `latex_ci` owns scoped fixture and handover repair; main reviews, checks and releases.
+- Next: review agent diff, run focused and repository checks, commit intended source, scan new public history + final package; ensure CI green; rebuild final committed package if source changed, verify it, replace rolling release and anonymously hash-check download. No live browser or Colima process remains. Real multi-device/online and manual installation checks still await user availability.

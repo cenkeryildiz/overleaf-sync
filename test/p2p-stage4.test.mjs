@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Membership } from '../runtime/chrome-extension/p2p-membership.mjs';
 import { newIdentity, identityStore } from '../runtime/chrome-extension/p2p-identity.mjs';
 import { planMerge, keepName } from '../runtime/chrome-extension/p2p-reconcile.mjs';
-import { createInternetRoom, joinInternetRoom, reopenInternetRoom, STEP, LOSS } from '../runtime/chrome-extension/p2p-room.mjs';
+import { createInternetRoom, joinInternetRoom, reopenInternetRoom, STEP, LOSS, FILL_WINDOW } from '../runtime/chrome-extension/p2p-room.mjs';
 import { memorySignaling, mqttSignaling } from '../runtime/chrome-extension/p2p-signal.mjs';
 import { apply, transformX } from '../runtime/chrome-extension/lan-ot.mjs';
 import { RTC } from './p2p-fake-rtc.mjs';
@@ -318,7 +318,7 @@ for (const kind of ['before', 'after', 'partial', 'behind']) test(`SU-04: coordi
     if (kind === 'after' || kind === 'behind') await sendTo.call(room, peer, m);
     setTimeout(() => pcs.Ada.crash(), 30); // what was sent arrives, then the computer is gone
   };
-  if (kind === 'partial') { const { open } = pcs.Cy.signaling; pcs.Cy.signaling.open = async o => { await sleep(1500); return open(o); }; } // Dee reaches Bo before the author resends
+  if (kind === 'partial' || kind === 'after') { const { open } = pcs.Cy.signaling; pcs.Cy.signaling.open = async o => { await sleep(1500); return open(o); }; } // Dee reaches Bo before Cy can restore or resend the edit
   editors.Cy.submit([{ p: 0, i: '<Cy1>' }]); editors.Dee.submit([{ p: 0, i: '<Dee1>' }]);
   await until(() => rooms.Bo.role === 'coordinator' && rooms.Cy.epoch === 2 && rooms.Dee.epoch === 2, 'Bo takes over', 20000);
   for (const name of ['Bo', 'Cy', 'Dee']) editors[name].submit([{ p: editors[name].text.length, i: `<${name}9>` }]);
@@ -326,6 +326,18 @@ for (const kind of ['before', 'after', 'partial', 'behind']) test(`SU-04: coordi
   for (const name of ['Bo', 'Cy', 'Dee']) assert.ok(!editors[name].error, `${name}: no edit refused`);
   oracle(['Bo', 'Cy', 'Dee'].map(n => editors[n].text), rooms.Bo, ['<Cy1>', '<Dee1>', '<Bo9>', '<Cy9>', '<Dee9>']);
   await close({ Bo: rooms.Bo, Cy: rooms.Cy, Dee: rooms.Dee });
+});
+
+test('SU-04: a previously present member who stays offline cannot keep the others from resuming', async () => {
+  const { pcs, rooms, editors } = await handoverRoom(['Cy', 'Dee']);
+  try {
+    pcs.Dee.signaling.open = async () => { throw Error('Offline'); };
+    const started = Date.now(); pcs.Ada.crash(); pcs.Dee.crash();
+    editors.Cy.submit([{ p: 0, i: '<Cy1>' }]);
+    await until(() => rooms.Bo.role === 'coordinator' && editors.Cy.idle && editors.Bo.text === editors.Cy.text, 'resumed without Dee', FILL_WINDOW + 10000);
+    assert.ok(Date.now() - started >= FILL_WINDOW, 'the absent peer was expected until the fill window ended');
+    oracle([editors.Bo.text, editors.Cy.text], rooms.Bo, ['<Cy1>']);
+  } finally { await close(rooms); }
 });
 
 test('SU-04: graceful departure hands over at once, twice in a row; the departed coordinator is never ranked as its own successor', async () => {

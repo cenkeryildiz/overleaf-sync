@@ -65,8 +65,8 @@ export class Replica {
    * member holds confirmed entries the coordinator lacks, and the coordinator's head is one of ours, send them ('fill').
    * Returns { filled, refused, diverged } paths, and `forked`: [{path, text}] this member's text of each diverged document. The coordinator accepts fills only while it has committed nothing of its own.
    */
-  async catchUp(session) {
-    const out = { filled: [], refused: [], diverged: [], forked: [] };
+  async catchUp(session, afterFills = async () => {}) {
+    const out = { filled: [], refused: [], diverged: [], forked: [] }, waiting = [];
     const ask = async path => { const reply = this.#wait(`doc\0${path}`); await session.send({ t: 'update', k: 'join', path, ref: 'replica' }).catch(() => {}); return reply; };
     await Promise.all([...this.docs].map(async ([path, d]) => {
       const theirs = await ask(path);
@@ -79,7 +79,11 @@ export class Replica {
       const filled = this.#wait(`fill\0${path}`);
       await session.send({ t: 'update', k: 'fill', path, entries: d.log.slice(i) }).catch(() => {});
       if ((await filled)?.t === 'filled') { out.filled.push(path); return; }
-      // Members may fill only their own entries: the author of the entries we hold may be filling them now.
+      waiting.push([path, d]);
+    }));
+    await afterFills();
+    // Members may fill only their own entries: the author may need to resume to resend an unacknowledged edit.
+    await Promise.all(waiting.map(async ([path, d]) => {
       for (const end = Date.now() + this.limits.settle; Date.now() < end;) {
         await new Promise(resolve => setTimeout(resolve, 100));
         const now = await ask(path); if (now && now.v >= d.v) { out.filled.push(path); return; }

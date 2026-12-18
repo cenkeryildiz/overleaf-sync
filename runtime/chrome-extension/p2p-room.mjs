@@ -68,6 +68,12 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
   const { events } = ctx, sent = new Set(), order = new Map(); // order: member key -> first time seen, for the succession list
   const claim = { t: 'epoch', room: ctx.roomId, epoch: ctx.epoch, key: ctx.identity.key, sig: await ctx.identity.sign(epochBytes(ctx.roomId, ctx.epoch, ctx.identity.key)) };
   const fillUntil = Date.now() + FILL_WINDOW;
+  // Rejoining members must restore confirmed entries before any survivor resends its unconfirmed edits.
+  const pending = new Set(expect.filter(name => ctx.membership.members.some(m => m.name === name && coordinates(m))));
+  let release, fillTimer;
+  const settled = new Promise(resolve => { release = () => { clearTimeout(fillTimer); pending.clear(); resolve(); }; });
+  if (!pending.size) release();
+  else { fillTimer = setTimeout(release, FILL_WINDOW); fillTimer.unref?.(); }
   const signaling = standby ? { open: o => ctx.net.signaling.open({ ...o, standby }) } : ctx.net.signaling; // SU-04: no fresh listen
   let host; const helper = p2pHelper({ ...ctx.net, signaling, passcodes: () => [ctx.passcode, ...ctx.retired] });
   const succession = () => run('collab.p2p_succession', { me: ctx.identity.key, owner: ctx.membership.owner, entries: host.participants().map(p => ({ id: p.id, role: ctx.membership.member(p.id)?.role ?? null, order: order.get(p.id) })) });
@@ -101,6 +107,11 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
   const onMember = (peer, m) => (async () => {
     const from = host.participants().find(p => p.peer === peer);
     if (!from?.id) return;
+    if (m.caughtUp === true) {
+      pending.delete(from.name); if (!pending.size) release();
+      await settled;
+      return host.room.sendTo(peer, { t: 'member', caughtUp: true });
+    }
     if (Array.isArray(m.docs) && m.docs.length <= 64) {
       for (const doc of m.docs) {
         const result = await apply(doc).catch(() => 'forged');
@@ -127,16 +138,16 @@ async function coordinate(ctx, { source, seed = {}, client, standby, review = []
     onPeers: names => {
       for (const p of host?.participants() ?? []) if (!sent.has(p.peer)) {
         sent.add(p.peer); if (p.id && !order.has(p.id)) order.set(p.id, order.size);
-        host.room.sendTo(p.peer, { t: 'members', docs: ctx.membership.chain() }).then(() => host.room.sendTo(p.peer, claim)).then(() => host.room.sendTo(p.peer, passcodes())).catch(() => {});
+        host.room.sendTo(p.peer, { t: 'members', docs: ctx.membership.chain() }).then(() => host.room.sendTo(p.peer, { ...claim, catchingUp: pending.size > 0 })).then(() => host.room.sendTo(p.peer, passcodes())).catch(() => {});
       }
       for (const peer of [...sent]) if (!host.participants().some(p => p.peer === peer)) sent.delete(peer);
       if (host) announce();
       events.onPeers?.(names);
     },
-  });
+  }).catch(error => { release(); throw error; });
   ctx.retired = host.room.retired;
   const beat = setInterval(() => host.room.broadcast({ t: 'beat' }).catch(() => {}), HEARTBEAT); beat.unref?.();
-  const stop = host.stop; host.stop = (...a) => { clearInterval(beat); return stop(...a); };
+  const stop = host.stop; host.stop = (...a) => { release(); clearInterval(beat); return stop(...a); };
   return { host, helper, apply, succession };
 }
 
@@ -252,6 +263,7 @@ function facade(ctx) {
     replica = new Replica({ name: ctx.username });
     const epochs = new Map(); // session -> verified claim
     const claimed = new Map(); // session -> wakes beforeAdopt when that session's coordinator has proved its epoch
+    const caughtUp = new Map(); // session -> wakes once the successor has finished collecting confirmed entries
     let heard = Date.now(), watched = null;
     presenceNames = [];
     const tap = (m, session) => {
@@ -260,6 +272,7 @@ function facade(ctx) {
       if (m.t === 'presence' && Array.isArray(m.names)) presenceNames = m.names.filter(n => typeof n === 'string').slice(0, 64);
       if (m.t === 'members' && Array.isArray(m.docs) && m.docs.length <= 1000) members(m.docs, session).catch(() => {});
       else if (m.t === 'epoch') claim(m, session).catch(() => {});
+      else if (m.t === 'member' && m.caughtUp === true) caughtUp.get(session)?.();
       else if (m.t === 'passcodes' && (codes = quiet('collab.p2p_passcodes', { current: m.current, retired: m.retired }))) { ctx.passcode = codes.current; ctx.retired = codes.retired; standby?.then(s => s?.rekey([ctx.passcode, ...ctx.retired])).catch(() => {}); }
       else if (m.t === 'succession' && quiet('collab.p2p_keys', { keys: m.keys })) { ctx.succession = m.keys; syncStandby(); }
       else if (m.t === 'offer' && m.doc) events.onTransferOffer?.(m.doc);
@@ -284,7 +297,19 @@ function facade(ctx) {
       claimed.delete(session);
       const c = epochs.get(session), adopt = run('collab.p2p_adopt', { hasClaim: !!c, epoch: c?.epoch, ctxEpoch: ctx.epoch, key: c?.key, me: ctx.identity.key, replicaDocs: replica.docs.size }); // throws when the coordinator proved nothing
       if (adopt.refuse) { await session.send({ t: 'member', epoch: ctx.claim }).catch(() => {}); throw Error(adopt.refuse); }
-      if (adopt.catchUp) { const result = await replica.catchUp(session); if (result.diverged.length) events.onFork?.(result.diverged, result.forked); }
+      const afterFills = async () => {
+        if (!c.catchingUp) return;
+        let clock;
+        const ready = new Promise((resolve, reject) => {
+          caughtUp.set(session, resolve);
+          clock = setTimeout(() => reject(Error('The successor did not finish catching up')), FILL_WINDOW + 1000);
+        });
+        ready.catch(() => {});
+        try { await session.send({ t: 'member', caughtUp: true }); await ready; }
+        finally { clearTimeout(clock); caughtUp.delete(session); }
+      };
+      if (adopt.catchUp) { const result = await replica.catchUp(session, afterFills); if (result.diverged.length) events.onFork?.(result.diverged, result.forked); }
+      else await afterFills();
       ctx.epoch = c.epoch; ctx.claim = c;
       replica.track(session, docs);
     };
@@ -326,7 +351,7 @@ function facade(ctx) {
     const live = new Map([...replica.docs].filter(([path]) => docs.has(path) && project.files.has(path)).map(([path, d]) => [path, d.text]));
     const before = ctx.epoch, ready = await standby; standby = null; ctx.epoch = before + 1;
     // SU-09: the review log this member followed continues; members that were present stay listed (not flickering) until they rejoin or the grace ends
-    const extra = { review: ctl.review.entries(), expect: presenceNames.slice(1).filter(n => n !== ctx.username) };
+    const extra = { review: ctl.review.entries(), expect: presenceNames.slice(1).filter(n => n !== ctx.username && n !== presenceNames[0]) };
     try { await lead(memorySource(project, events, live), replica.seed(), ready?.alive ? ready : null, extra); return true; }
     catch (error) { ctx.epoch = before; if (/already open/.test(error.message)) return false; throw error; }
     finally { ready?.close(); } // not taken (refused, or no longer listening): the next succession message opens a new one
