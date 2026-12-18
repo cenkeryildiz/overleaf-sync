@@ -163,7 +163,7 @@ const linkedHost = ({ digest, calls = [] } = {}) => ({ calls, github: async (op,
   if (op === 'status') return { projects: [{ project: Q, state: 'bound', digest }] };
   if (op === 'unlink') return {};
   throw Error('unexpected ' + op); } });
-const projectStore = (files, removed = []) => ({ removed, read: async () => ({ project: { main: 'main.tex', compiler: 'pdflatex', folders: [] }, files }), getMeta: async (_, key) => key === 'review' ? REVIEW : null, remove: async id => { removed.push(id); } });
+const projectStore = (files, removed = [], queue = { since: null }, project = {}) => ({ removed, queue, read: async () => ({ project: { main: 'main.tex', compiler: 'pdflatex', folders: [], ...project }, files }), getMeta: async (_, key) => key === 'review' ? REVIEW : key === 'github' ? queue : null, setMeta: async (_, key, value) => { if (key === 'github') queue = value; }, remove: async id => { removed.push(id); } });
 
 test('the GitHub rows have the structure of the Saved rows: icon, name and meta line, then Open and the secondary Delete… beside it', async () => {
   class Node { constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; } append(...n) { this.children.push(...n); } replaceChildren(...n) { this.children = n; } all() { return [this, ...this.children.flatMap(c => c.all?.() ?? [])]; } }
@@ -189,17 +189,24 @@ test('"Download a ZIP copy first" holds the files (byte order marks included), t
 });
 
 test('removing from this computer only: changes GitHub does not have stop it, saving first or continuing knowingly is the person\'s choice', async () => {
-  const files = [{ path: 'main.tex', content: 'a\n' }], saved = (await buildSnapshot({ main: 'main.tex', compiler: 'pdflatex', folders: [], files })).digest;
-  assert.equal(await unsavedChanges(linkedHost({ digest: saved }), projectStore(files), Q), false, 'the same digest GitHub holds: nothing to lose');
-  assert.equal(await unsavedChanges(linkedHost({ digest: 'f'.repeat(64) }), projectStore(files), Q), true);
-  const calls = [], host = linkedHost({ digest: 'f'.repeat(64), calls }), store = projectStore(files);
+  const files = [{ path: 'main.tex', content: 'a\n' }], host = linkedHost(), calls = host.calls, unsaved = () => projectStore(files, [], { since: 1700000000000 });
+  assert.equal(await unsavedChanges(host, projectStore(files), Q), false, 'the saver\'s record says GitHub has it: nothing to lose');
+  assert.equal(await unsavedChanges(host, unsaved(), Q), true);
+  assert.equal(await unsavedChanges(host, projectStore(files, [], null), Q), true, 'no record: not known to be saved, so ask');
+  const store = unsaved();
   await assert.rejects(removeProject({ host, store, project: Q, choice: 'computer' }), error => error.kind === 'unsaved' && /not on GitHub yet/.test(error.message));
   assert.deepEqual([store.removed, calls.includes('unlink')], [[], false], 'nothing was changed or unlinked');
-  await removeProject({ host: linkedHost({ digest: saved }), store, project: Q, choice: 'computer' }); assert.deepEqual(store.removed, [Q], 'saved: removed without a question');
-  const again = projectStore(files); await removeProject({ host, store: again, project: Q, choice: 'computer', discard: true }); assert.deepEqual(again.removed, [Q], 'the person went on knowingly');
+  const clean = projectStore(files); await removeProject({ host, store: clean, project: Q, choice: 'computer' }); assert.deepEqual(clean.removed, [Q], 'saved: removed without a question');
+  const again = unsaved(); await removeProject({ host, store: again, project: Q, choice: 'computer', discard: true }); assert.deepEqual(again.removed, [Q], 'the person went on knowingly');
   await removeProject({ host, store: projectStore(files), project: Q, choice: 'stop' }); // stopping to save keeps the files, so it never asks
   let saves = 0; await saveFirst({ host, store, project: Q, sync: { linked: true, saveNow: async () => { saves++; return { ok: true }; } } }); assert.equal(saves, 1, 'the open project\'s own saver does the save');
   await assert.rejects(saveFirst({ host, store, project: Q, sync: { linked: true, saveNow: async () => ({ ok: false, message: 'GitHub could not be reached' }) } }), /could not be reached/);
+  // No open page: one save of what is stored, PDF included (never dropped from GitHub), and the record then says saved, so the removal goes on instead of asking again.
+  const pushed = [], pdf = new Blob([Uint8Array.from([37, 80, 68, 70])]), offline = projectStore(files, [], { since: 1, mode: 'auto' }, { pdf, outputDigest: 'a'.repeat(64) });
+  const pushing = { github: async (op, args) => { if (op === 'status') return { projects: [{ project: Q, state: 'bound' }] }; pushed.push([op, args]); return op === 'push_begin' ? {} : op === 'push_commit' ? { commit: 'c1', digest: 'd'.repeat(64) } : {}; } };
+  await saveFirst({ host: pushing, store: offline, project: Q, history: async () => null });
+  assert.ok(pushed.find(([op]) => op === 'push_begin')[1].files.some(f => f.path === '.latex-local/output.pdf'), 'the stored PDF is part of the save');
+  assert.equal(await unsavedChanges(pushing, offline, Q), false);
 });
 
 test('the removal dialog offers "Save to GitHub first" and "Remove anyway" when GitHub lacks changes', async () => {
@@ -207,7 +214,7 @@ test('the removal dialog offers "Save to GitHub first" and "Remove anyway" when 
     querySelector() { return this.tag === 'dialog' ? { value: 'computer' } : null; } all() { return [this, ...this.children.flatMap(c => typeof c === 'string' ? [] : c.all())]; } }
   const saved = globalThis.document; globalThis.document = { createElement: tag => new N(tag), body: new N('body') };
   try {
-    const files = [{ path: 'main.tex', content: 'a\n' }], store = projectStore(files), host = linkedHost({ digest: 'f'.repeat(64) }), done = [];
+    const files = [{ path: 'main.tex', content: 'a\n' }], store = projectStore(files, [], { since: 1 }), host = linkedHost(), done = [];
     const dialog = removeDialog({ host, store, project: Q, title: 'paper', zip: async () => {}, done: r => done.push(r), sync: { linked: true, saveNow: async () => ({ ok: true }), end: async () => {} } });
     const wait = () => new Promise(r => setTimeout(r, 20)), buttons = () => dialog.all().filter(n => n.tag === 'button'), named = text => buttons().find(b => b.textContent === text);
     await wait(); await named('Remove').onclick(); await wait();

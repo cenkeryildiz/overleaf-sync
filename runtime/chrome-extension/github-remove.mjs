@@ -46,19 +46,24 @@ export async function zipCopy(store, project, title = 'project') {
   document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/** True when this linked project holds changes GitHub does not have: the saver's own comparison (this computer's snapshot digest against the one GitHub last confirmed). */
+/** True when this linked project holds changes GitHub does not have, by the saver's own queue record (github-sync.mjs, key `github`): `since` is set by the
+ *  first unsaved change (and on reopening, until a save proves nothing is missing) and cleared only by a save GitHub confirmed. No record: unknown, so warn. */
 export async function unsavedChanges(host, store, project) {
   const entry = (await host.github('status')).projects?.find(p => p.project === project && p.state === 'bound');
   if (!entry) return false;
-  const { project: p, files } = await store.read(project);
-  return buildSnapshot({ main: p.main, compiler: p.compiler, folders: p.folders || [], files }).then(snap => snap.digest !== entry.digest, () => true); // a project that cannot be stored is not saved either
+  const record = await store.getMeta(project, 'github').catch(() => null);
+  return !record || record.since != null;
 }
 
-/** "Save to GitHub first": the open project's own saver when this page has one, else one save of what is stored here (files, edit history and review log; a PDF is not part of it). */
-export async function saveFirst({ host, store, project, sync = null }) {
+/** "Save to GitHub first": the open project's own saver when this page has one, else one save of what is stored here (files, edit history, review
+ *  log and the stored PDF, marked as possibly older than the source because its compile state is only known in the editor); then the queue record says saved. */
+export async function saveFirst({ host, store, project, sync = null, history = historyOf }) {
   if (sync?.linked) { const done = await sync.saveNow(); if (!done?.ok) throw Error(done?.message || 'Saving to GitHub did not finish'); return; }
-  const { project: p, files } = await store.read(project), log = sanitize(await store.getMeta(project, 'review') ?? []);
-  await pushSnapshot(host, project, await buildSnapshot({ main: p.main, compiler: p.compiler, folders: p.folders || [], files, history: await historyOf(project, files), review: log }));
+  const { project: p, files } = await store.read(project), log = sanitize(await store.getMeta(project, 'review') ?? []), imported = !!p.pdfImported;
+  const pdf = p.pdf ? { blob: p.pdf, imported, source: (imported ? p.pdfDigest : p.outputDigest) ?? null, stale: !imported } : null;
+  const snap = await buildSnapshot({ main: p.main, compiler: p.compiler, folders: p.folders || [], files, history: await history(project, files), review: log, pdf });
+  const r = await pushSnapshot(host, project, snap), record = await store.getMeta(project, 'github').catch(() => null);
+  if (record) await store.setMeta(project, 'github', { ...record, since: null, due: null, saved: { ...(record.saved || {}), digest: r.digest ?? snap.digest, at: Date.now() } });
 }
 
 /**
