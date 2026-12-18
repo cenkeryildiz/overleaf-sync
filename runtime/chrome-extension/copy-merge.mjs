@@ -18,7 +18,7 @@ import { el, action, openPanel, change } from './side-panel.mjs';
 
 const KEY = 'room', TEXT_BUDGET = 4 << 20, SHOWN = 300; // text kept in the record at most 4 MiB (the project store allows 12 MiB for it, escaping included)
 const encoder = new TextEncoder();
-const bytesOf = file => typeof file.content === 'string' ? encoder.encode(file.content) : Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
+const bytesOf = file => typeof file.content === 'string' ? encoder.encode((file.bom ? '\ufeff' : '') + file.content) : Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
 
 /** {side: {path: {sha256, text?}}, bytes: Map(path -> bytes)} for stored or snapshot files ({path, content | data}). */
 async function describe(files) {
